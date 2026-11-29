@@ -10,10 +10,10 @@
   --warn: #ffc23d;
   --bad: #ff4848;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --sans: "Titillium Web", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.35 var(--sans); overflow: hidden; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.35 var(--sans); overflow: hidden; }
 button, .btn {
   font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line);
   border-radius: 7px; padding: 6px 11px; cursor: pointer; white-space: nowrap; user-select: none;
@@ -206,21 +206,54 @@ button.link:hover { background: none; color: var(--text); }
 
 /* ---------- 3D view */
 #world3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
-#cams3d { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; gap: 4px; align-items: center;
-  background: rgba(10, 12, 16, .72); border: 1px solid rgba(255,255,255,.1); border-radius: 10px; padding: 4px; backdrop-filter: blur(6px); z-index: 3; flex-wrap: wrap; justify-content: center; max-width: calc(100% - 24px); }
-#cams3d button { background: transparent; border: 0; color: #c6cede; font: 600 12px/1 inherit; padding: 7px 10px; border-radius: 7px; cursor: pointer; }
-#cams3d button.on { background: #e8eaef; color: #111; }
-#cams3d .k { color: #8a93a6; font-size: 11px; padding: 0 8px; }
-#hud3d { position: absolute; left: 14px; bottom: 64px; color: #fff; pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,.7); z-index: 3; font-variant-numeric: tabular-nums; }
-#hud3d .h-name { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; }
-#hud3d .h-name i { width: 4px; height: 14px; border-radius: 2px; display: inline-block; }
-#hud3d .h-speed { font-size: 44px; font-weight: 800; line-height: 1; margin: 4px 0; }
-#hud3d .h-speed small { font-size: 13px; font-weight: 600; margin-left: 4px; opacity: .8; }
-#hud3d .h-bars { display: flex; gap: 8px; font-size: 10px; font-weight: 700; }
-#hud3d .h-bars span { position: relative; width: 80px; height: 14px; background: rgba(0,0,0,.45); border-radius: 3px; padding-left: 4px; line-height: 14px; overflow: hidden; }
-#hud3d .h-bars b { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(60, 220, 110, .65); z-index: -1; }
-#hud3d .h-bars .brk b { background: rgba(255, 60, 60, .7); }
-#hud3d .h-row { font-size: 12px; margin-top: 6px; font-weight: 600; }
+#world3d:active { cursor: grabbing; }
+/* camera switcher: quiet pill bar, bottom-left */
+#cams3d { position: absolute; left: 14px; top: 14px; display: flex; gap: 2px; padding: 3px; z-index: 4;
+  background: rgba(10,12,16,.62); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,.08); border-radius: 10px; }
+#cams3d button { background: transparent; border: 0; color: #b9c1d0; font: 600 12px/1 var(--sans); letter-spacing: .02em; padding: 7px 10px; border-radius: 7px; }
+#cams3d button:hover { background: rgba(255,255,255,.08); color: #fff; }
+#cams3d button.on { background: #fff; color: #0b0d12; }
+/* broadcast HUD: bottom centre */
+#hud3d { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 3; pointer-events: none; color: #fff;
+  font-family: var(--sans); font-variant-numeric: tabular-nums; display: flex; flex-direction: column; align-items: stretch; min-width: 360px; }
+#hud3d:empty { display: none; }
+#hud3d .h-id { display: flex; align-items: center; gap: 8px; height: 30px; background: rgba(10,12,16,.86); border-radius: 8px 8px 0 0; padding: 0 12px 0 0; overflow: hidden; }
+#hud3d .h-pos { background: #fff; color: #0b0d12; font-weight: 900; font-size: 16px; width: 32px; height: 30px; display: grid; place-items: center; }
+#hud3d .h-id i { width: 4px; height: 16px; border-radius: 1px; }
+#hud3d .h-id b { font-weight: 700; font-size: 15px; letter-spacing: .04em; flex: 1; }
+#hud3d .h-flag { font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 3px; background: #ffc23d; color: #111; }
+#hud3d .h-flag.drs { background: #2bd96b; }
+#hud3d .h-main { display: flex; align-items: center; gap: 16px; padding: 8px 14px; background: linear-gradient(180deg, rgba(22,25,33,.88), rgba(10,12,16,.88));
+  border-radius: 0 0 8px 8px; border-top: 2px solid var(--accent); }
+#hud3d .h-speed { display: flex; align-items: baseline; gap: 4px; min-width: 96px; }
+#hud3d .h-speed b { font-size: 34px; font-weight: 700; line-height: 1; }
+#hud3d .h-speed small, #hud3d small { font-size: 10px; font-weight: 600; color: #9aa3b5; letter-spacing: .08em; }
+#hud3d .h-gear { font-size: 26px; font-weight: 900; width: 30px; height: 36px; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.18); border-radius: 6px; }
+#hud3d .h-ped { display: flex; gap: 4px; height: 36px; }
+#hud3d .h-ped span { width: 7px; background: rgba(255,255,255,.12); border-radius: 2px; display: flex; align-items: flex-end; overflow: hidden; }
+#hud3d .h-ped i { width: 100%; background: #2bd96b; }
+#hud3d .h-ped .b i { background: #ff3b3b; }
+#hud3d .h-lap { display: flex; flex-direction: column; line-height: 1.1; min-width: 78px; }
+#hud3d .h-lap b { font-size: 18px; font-weight: 600; }
+#hud3d .h-tyre { display: flex; align-items: center; gap: 6px; }
+#hud3d .h-tyre b { width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--tc); display: grid; place-items: center; font-size: 13px; font-weight: 900; }
+/* minimap: top-right */
+#mini3d { position: absolute; right: 14px; top: 14px; width: 170px; height: 170px; z-index: 3; pointer-events: none; opacity: .92; filter: drop-shadow(0 2px 8px rgba(0,0,0,.5)); }
+#credit3d { position: absolute; right: 14px; bottom: 10px; z-index: 3; font-size: 10px; color: rgba(255,255,255,.55); text-shadow: 0 1px 2px #000; }
+#credit3d a { color: inherit; }
+/* 3D mode: hide 2D-only chrome so the view breathes */
+body.mode3d [data-toggle="follow"], body.mode3d [data-toggle="lidar"], body.mode3d [data-toggle="hitbox"],
+body.mode3d #legend, body.mode3d #stage > .hint, body.mode3d #cam-wrap { display: none !important; }
+.viewseg button { min-width: 44px; font-weight: 700; }
+@media (max-width: 760px) {
+  #hud3d { min-width: 0; left: 8px; right: 8px; transform: none; bottom: 8px; }
+  #hud3d .h-main { gap: 10px; padding: 6px 10px; }
+  #hud3d .h-speed b { font-size: 26px; }
+  #cams3d { left: 8px; right: 8px; top: 8px; overflow-x: auto; scrollbar-width: none; }
+  #cams3d button { padding: 7px 9px; }
+  #mini3d { width: 96px; height: 96px; right: 8px; top: 52px; }
+  #credit3d { display: none; }
+}
 .logindlg .lg-title { text-align: center; font-weight: 600; margin-top: -4px; }
 .logindlg .lg-switch { text-align: center; font-size: 12px; color: var(--muted); }
 .logindlg .lg-switch a { color: #fff; }
