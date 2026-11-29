@@ -132,9 +132,9 @@ class Track:
         self.pit_exit_s = 250.0
         self.pit_ramp = 95.0
         self.pit_len = (L - self.pit_entry_s) + self.pit_exit_s
-        self.box_spacing = 14.0
+        self.box_spacing = 12.5
         self.box_start_u = 120.0   # pit-path distance of first box
-        self.max_boxes = 20
+        self.max_boxes = 33         # 11 players x 3 cars
 
     # ---- helpers ----
     def wrap(self, s):
