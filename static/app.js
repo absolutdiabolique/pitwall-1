@@ -875,3 +875,7 @@ function tickCountdown() {
   el.querySelectorAll(".cd-lights i").forEach((d, i) => d.classList.toggle("on", i < lit));
 }
 setInterval(tickCountdown, 100);
+if (new URLSearchParams(location.search).has("signup")) {   // links from the rules page
+  history.replaceState(null, "", location.pathname);
+  setSignup(true); $("#login").hidden = false; $("#lg-user").focus();
+}
