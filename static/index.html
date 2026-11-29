@@ -29,6 +29,7 @@
       <label class="btn" title="Upload a .py file — it takes over your car immediately">Upload .py<input type="file" id="upload" accept=".py" hidden></label>
       <span class="who"><span class="sw" id="who-sw"></span><b id="who"></b><button class="link" id="logout">Log out</button></span>
     </div>
+    <button id="signupbtn">Sign up</button>
     <button class="primary" id="loginbtn">Log in</button>
   </div>
 </header>
@@ -95,10 +96,14 @@
 <div id="login" class="overlay" hidden>
   <form class="logindlg" id="loginform">
     <div class="logo">PIT<b>WALL</b></div>
-    <label>Username<input id="lg-user" autocomplete="username" spellcheck="false" autocapitalize="off"></label>
+    <div class="lg-title" id="lg-title" hidden></div>
+    <label>Username<input id="lg-user" autocomplete="username" spellcheck="false" autocapitalize="off" maxlength="16"></label>
     <label>Password<input id="lg-pass" type="password" autocomplete="current-password"></label>
+    <label id="lg-pass2-row" hidden>Confirm password<input id="lg-pass2" type="password" autocomplete="new-password"></label>
+    <div class="muted small" id="lg-hint" hidden>3–16 letters, numbers or _ · password 8+ characters. You get one car, driven by the script you upload.</div>
     <div class="ed-err" id="lg-err" hidden></div>
-    <div class="row"><button type="button" id="lg-cancel">Cancel</button><button type="submit" class="primary">Log in</button></div>
+    <div class="row"><button type="button" id="lg-cancel">Cancel</button><button type="submit" class="primary" id="lg-submit">Log in</button></div>
+    <div class="lg-switch" id="lg-switch">New here? <a href="#" id="lg-sw">Sign up</a></div>
   </form>
 </div>
 <div id="toast" hidden></div>

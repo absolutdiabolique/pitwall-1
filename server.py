@@ -12,6 +12,7 @@ import math
 import secrets
 import os
 import random
+import re
 import select
 import signal
 import subprocess
@@ -36,7 +37,10 @@ TEMPLATE_FILE = os.path.join(ROOT, "examples", "template.py")
 SANDBOX = os.path.join(ROOT, "sandbox.sb")
 STATIC = os.path.join(ROOT, "static")
 MAX_CODE = 200_000
-CARS_PER_PLAYER = 3
+CARS_PER_PLAYER = int(os.environ.get("PITWALL_CARS", "1"))   # cars per player, all running their one script
+MAX_ACCOUNTS = 20                  # one pit box each
+NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,15}$")
+RESERVED_NAMES = {"admin", "root", "pitwall", "system", "bot", "bots", "api", "null", "none", "undefined"}
 MIN_SPEED, MAX_SPEED = 0.1, 50.0   # admin sim-speed range
 SLOTS_FILE = os.path.join(DATA_DIR, "slots.json")   # each car's permanent (random) pit box
 REPLAY_DIR = os.path.join(DATA_DIR, "replay")      # full race recording: telemetry frames, events, cars, track
@@ -1177,7 +1181,7 @@ class Sim:
                     "lhit": "".join({"edge": "e", "wall": "w", "car": "c"}.get(k, "-") for k in c.lidar_hit),
                 })
             sparks, self.sparks = self.sparks, []
-            return {"t": round(self.t, 3), "paused": self.paused, "speed": self.speed, "rate": round(self.rate, 2), "start_at": self.start_at, "now": time.time(), "phase": self.phase,
+            return {"t": round(self.t, 3), "paused": self.paused, "speed": self.speed, "rate": round(self.rate, 2), "start_at": self.start_at, "now": time.time(), "phase": self.phase, "cars_per_player": CARS_PER_PLAYER,
                     "quali": self.quali, "qcur": self.quali_cur, "qorder": self.quali_order,
                     "qfly": bool(self.cars[self.quali_cur].flying) if self.quali_cur in self.cars else False, "cars": out, "sparks": sparks}
 
@@ -1306,7 +1310,17 @@ def check_pw(user, pw):
 
 
 SESS_LOCK = threading.Lock()
+ACC_LOCK = threading.Lock()
 FAILS = {}
+SIGNUPS = {}   # ip -> recent sign-up times
+
+
+def new_session(user):
+    tok = secrets.token_urlsafe(32)
+    with SESS_LOCK:
+        SESSIONS[hashlib.sha256(tok.encode()).hexdigest()] = user
+        save_json(SESSIONS_FILE, SESSIONS)
+    return {"token": tok, "user": user, "admin": bool(ACCOUNTS[user].get("admin"))}
 
 
 def session_user(handler):
@@ -1591,11 +1605,31 @@ class Handler(BaseHTTPRequestHandler):
             if not check_pw(user, str(data.get("password", ""))):
                 FAILS[user] = fails + [now]
                 return self._send(401, {"error": "wrong username or password"})
-            tok = secrets.token_urlsafe(32)
-            with SESS_LOCK:
-                SESSIONS[hashlib.sha256(tok.encode()).hexdigest()] = user
-                save_json(SESSIONS_FILE, SESSIONS)
-            return self._send(200, {"token": tok, "user": user, "admin": bool(ACCOUNTS[user].get("admin"))})
+            return self._send(200, new_session(user))
+        if path == "/api/signup":
+            user = str(data.get("user", "")).strip().lower()
+            pw = str(data.get("password", ""))
+            ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+            now = time.time()
+            recent = [t for t in SIGNUPS.get(ip, []) if now - t < 3600]
+            if len(recent) >= 5:
+                return self._send(429, {"error": "too many sign-ups from here, try again later"})
+            if not NAME_RE.match(user) or user in RESERVED_NAMES:
+                return self._send(400, {"error": "username: 3-16 characters, letters/numbers/_, starting with a letter"})
+            if not 8 <= len(pw) <= 128:
+                return self._send(400, {"error": "password must be at least 8 characters"})
+            salt = secrets.token_hex(16)
+            h = hash_pw(pw, salt)
+            with ACC_LOCK:
+                if user in ACCOUNTS:
+                    return self._send(409, {"error": "that username is taken"})
+                if len(ACCOUNTS) >= MAX_ACCOUNTS:
+                    return self._send(403, {"error": "the grid is full (%d players), ask sid" % MAX_ACCOUNTS})
+                ACCOUNTS[user] = {"admin": False, "color": None, "salt": salt, "hash": h, "created": round(now)}
+                save_json(ACCOUNTS_FILE, ACCOUNTS)
+            SIGNUPS[ip] = recent + [now]
+            event("info", "%s signed up" % user)
+            return self._send(200, new_session(user))
         if path == "/api/logout":
             auth = self.headers.get("Authorization", "")
             if auth.startswith("Bearer "):
@@ -1784,6 +1818,11 @@ def main():
         STATS.setdefault(k + "#1", STATS[k])
         del STATS[k]
     SLOTS.update(load_json(SLOTS_FILE, {}))
+    extra = [k for k in SLOTS if "#" in k and k.rsplit("#", 1)[1].isdigit() and int(k.rsplit("#", 1)[1]) > CARS_PER_PLAYER]
+    if extra:   # fewer cars per player now: free those boxes
+        for k in extra:
+            SLOTS.pop(k)
+        save_json(SLOTS_FILE, SLOTS)
     live = load_json(LIVE_FILE, {})
     SIM.start_at = float(live.get("start_at", 0) or 0)
     GRID_ID[0] = live.get("grid_id", "")

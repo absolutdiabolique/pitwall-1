@@ -164,7 +164,7 @@ def minutes_axis(ax, R):
 def best_lap(R):
     laps = clean(R["laps"])
     fig, ax = figure("Fastest lap so far, by player",
-                     "every dot is a lap  ·  line = each player's best (any of their 3 cars)  ·  ▲ = script update")
+                     "every dot is a lap  ·  line = each player's best so far  ·  ▲ = script update")
     lines, notes = [], {}
     span = (R["now"] - R["t0"]) / 60
     for o in R["owners"]:
@@ -216,7 +216,7 @@ def best_lap(R):
 
 def pace(R):
     laps = clean(R["laps"])
-    fig, ax = figure("Race pace: rolling median lap time", "median of each player's last 25 clean laps (all 3 cars)  ·  lower is faster")
+    fig, ax = figure("Race pace: rolling median lap time", "median of each player's last 25 clean laps  ·  lower is faster")
     span = (R["now"] - R["t0"]) / 60
     items, now_p = [], {}
     for o in R["owners"]:
@@ -241,7 +241,7 @@ def pace(R):
 
 
 def laps_done(R):
-    fig, ax = figure("Laps completed", "total laps by each player's 3 cars combined")
+    fig, ax = figure("Laps completed", "total laps by each player")
     span = (R["now"] - R["t0"]) / 60
     items, tot = [], {}
     for o in R["owners"]:

@@ -221,3 +221,7 @@ button.link:hover { background: none; color: var(--text); }
 #hud3d .h-bars b { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(60, 220, 110, .65); z-index: -1; }
 #hud3d .h-bars .brk b { background: rgba(255, 60, 60, .7); }
 #hud3d .h-row { font-size: 12px; margin-top: 6px; font-weight: 600; }
+.logindlg .lg-title { text-align: center; font-weight: 600; margin-top: -4px; }
+.logindlg .lg-switch { text-align: center; font-size: 12px; color: var(--muted); }
+.logindlg .lg-switch a { color: #fff; }
+.logindlg #lg-hint { line-height: 1.4; }

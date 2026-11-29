@@ -454,7 +454,7 @@ function updateBoard(s) {
     const chips = c.err ? '<span class="chip sm err">ERR</span>' : inQ && c.name === s.qcur ? '<span class="chip sm slide">RUN</span>'
       : c.st !== "track" ? '<span class="chip sm pit">PIT</span>' : c.slide ? '<span class="chip sm slide">SLD</span>' : "";
     return `<tr data-id="${c.id}" class="${c.id === selected ? "sel" : ""}">
-      <td>${pos ?? "–"}</td><td class="l name"><span class="sw" style="background:${c.color}"></span>${esc(c.name)}</td>
+      <td>${pos ?? "–"}</td><td class="l name"><span class="sw" style="background:${c.color}"></span>${esc(multiCar() ? c.name : c.owner)}</td>
       <td>${inQ ? "–" : c.laps}</td><td class="c-last">${fmt(last)}</td><td class="best ${best != null && best === bestOverall ? "pb" : ""}">${fmt(best)}</td>
       <td>${tyreHTML(c)}</td><td>${chips}</td></tr>`;
   }).join("");
@@ -469,8 +469,8 @@ function updateBoard(s) {
   }
   const tl = [...teams.values()].sort((a, b) => b.pts - a.pts || (inQ ? (a.best ?? 1e9) - (b.best ?? 1e9) : b.laps - a.laps));
   $("#teams").innerHTML = tl.map((t, i) => `<div class="team"><span class="tp">${i + 1}</span><span class="sw" style="background:${t.color}"></span><b>${esc(t.owner)}</b><span class="tl">${t.pts} pts</span><span class="tb">${inQ ? fmt(t.best) : t.laps + " laps"}</span></div>`).join("");
-  $("#teams").hidden = !tl.length;
-  $("#lapinfo").textContent = !tl.length ? "" : inQ ? "QUALIFYING · pts = places from last in quali order" : "team pts = places from last, all 3 cars";
+  $("#teams").hidden = !tl.length || !multiCar();
+  $("#lapinfo").textContent = !tl.length || !multiCar() ? "" : inQ ? "QUALIFYING · pts = places from last in quali order" : `team pts = places from last, all ${latest.cars_per_player} cars`;
 }
 function setBar(id, frac, label) { $(id).style.width = clamp(frac, 0, 1) * 100 + "%"; }
 function updateSel(s) {
@@ -697,7 +697,7 @@ function toast(msg, bad) {
 function toastErr(e) { toast(e.message || String(e), true); }
 function renderAuth() {
   const on = !!auth.user;
-  $(".authed").hidden = !on; $("#loginbtn").hidden = on;
+  $(".authed").hidden = !on; $("#loginbtn").hidden = on; $("#signupbtn").hidden = on;
   $("#speedseg").hidden = !auth.admin;
   $("#who").textContent = auth.user || "";
   const acc = latest && latest.cars.find((c) => c.owner === auth.user);
@@ -717,20 +717,36 @@ async function pollMyStatus() {
   if (!auth.user) { myStatus = null; return; }
   try { myStatus = await api("/api/my/status", null, "GET"); } catch { myStatus = null; }
 }
-$("#loginbtn").addEventListener("click", () => { $("#login").hidden = false; $("#lg-err").hidden = true; $("#lg-user").focus(); });
+$("#loginbtn").addEventListener("click", () => { setSignup(false); $("#login").hidden = false; $("#lg-err").hidden = true; $("#lg-user").focus(); });
 $("#lg-cancel").addEventListener("click", () => { $("#login").hidden = true; });
 $("#login").addEventListener("mousedown", (e) => { if (e.target.id === "login") $("#login").hidden = true; });
+let signupMode = false;
+function setSignup(on) {
+  signupMode = on;
+  $("#lg-title").textContent = on ? "Create an account" : "";
+  $("#lg-title").hidden = !on;
+  $("#lg-pass2-row").hidden = !on;
+  $("#lg-submit").textContent = on ? "Sign up" : "Log in";
+  $("#lg-switch").innerHTML = on ? 'Have an account? <a href="#" id="lg-sw">Log in</a>' : 'New here? <a href="#" id="lg-sw">Sign up</a>';
+  $("#lg-pass").autocomplete = on ? "new-password" : "current-password";
+  $("#lg-hint").hidden = !on;
+  $("#lg-err").hidden = true;
+}
+$("#lg-switch").addEventListener("click", (e) => { if (e.target.id === "lg-sw") { e.preventDefault(); setSignup(!signupMode); $("#lg-user").focus(); } });
+$("#signupbtn").addEventListener("click", () => { setSignup(true); $("#login").hidden = false; $("#lg-user").focus(); });
 $("#loginform").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    const j = await api("/api/login", { user: $("#lg-user").value, password: $("#lg-pass").value });
+    if (signupMode && $("#lg-pass").value !== $("#lg-pass2").value) throw new Error("passwords don't match");
+    const j = await api(signupMode ? "/api/signup" : "/api/login", { user: $("#lg-user").value, password: $("#lg-pass").value });
+    $("#lg-pass2").value = "";
     auth = { token: j.token, user: j.user, admin: j.admin };
     store.set("pw_token", j.token);
     $("#login").hidden = true; $("#lg-pass").value = "";
     renderAuth();
     const c = latest && latest.cars.find((x) => x.owner === j.user);
     if (c) selected = c.id;
-    toast(c ? `Welcome back, ${j.user}` : `Logged in as ${j.user} — open "My script" and deploy to put your 3 cars on track`);
+    toast(c ? `Welcome back, ${j.user}` : `${signupMode ? "Welcome to PITWALL" : "Logged in as"} ${j.user} — open "My script" and deploy to put your car on track`);
   } catch (err) { $("#lg-err").hidden = false; $("#lg-err").textContent = err.message; }
 });
 $("#logout").addEventListener("click", async () => {
@@ -818,10 +834,11 @@ function playerTimes() {   // one run per player; their time counts for all 3 of
   for (const [n, t] of Object.entries(raceStart.quali)) { const o = ownerOf(n); if (!best.has(o) || t < best.get(o)) best.set(o, t); }
   return [...best.entries()].sort((a, b) => a[1] - b[1]);
 }
+function multiCar() { return ((latest && latest.cars_per_player) || 1) > 1; }
 function timingSheet() {
   const rows = playerTimes();
   const pole = rows.length ? rows[0][1] : 0, cur = ownerOf(raceStart.qcur);
-  const list = rows.map(([o, t], i) => `<div class="qrow${o === cur ? " qnew" : ""}"><span>P${i + 1}</span><b>${esc(o)} <small>×3</small></b><span>${fmtLap(t)}</span><span>${i ? "+" + (t - pole).toFixed(3) : ""}</span></div>`).join("");
+  const list = rows.map(([o, t], i) => `<div class="qrow${o === cur ? " qnew" : ""}"><span>P${i + 1}</span><b>${esc(o)}${multiCar() ? ` <small>×${latest.cars_per_player}</small>` : ""}</b><span>${fmtLap(t)}</span><span>${i ? "+" + (t - pole).toFixed(3) : ""}</span></div>`).join("");
   const done = new Set(rows.map(([o]) => o));
   const left = raceStart.order.filter((o) => !done.has(o) && o !== cur);
   return list + (left.length ? `<div class="qnext">still to run: ${left.map(esc).join(", ")}</div>` : "");
@@ -844,7 +861,7 @@ function tickCountdown() {
     return;
   }
   sub.textContent = raceStart.phase === "grid" ? qualiList() || "grid in qualifying order"
-    : raceStart.phase === "quali" ? "QUALIFYING: one out-lap + one flying lap per player · their time sets all 3 cars" : "every car leaves at the same moment";
+    : raceStart.phase === "quali" ? "QUALIFYING: one out-lap + one flying lap per player" + (multiCar() ? ` · their time sets all ${latest.cars_per_player} cars` : "") : "every car leaves at the same moment";
   if (!raceStart.at || left < -3) { el.hidden = true; return; }
   el.hidden = false;
   const go = left <= 0;
