@@ -11,6 +11,8 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 
 const CAMS = [
   ["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["heli", "Heli"],
@@ -31,19 +33,35 @@ const bar = Object.assign(document.createElement("div"), { id: "cams3d", hidden:
 const mini = Object.assign(document.createElement("canvas"), { id: "mini3d", hidden: true });
 const credit = Object.assign(document.createElement("div"), { id: "credit3d", hidden: true });
 credit.innerHTML = 'Car model: “F1 2022” by <a href="https://sketchfab.com/3d-models/f1-2022-freedownload-e3b0f2bfb00d42c98945385a5506141b" target="_blank" rel="noopener">timo74</a> · CC BY 4.0';
-stage.append(canvas, hud, bar, mini, credit);
+const tower = Object.assign(document.createElement("div"), { id: "tower3d", hidden: true });
+const feed = Object.assign(document.createElement("div"), { id: "feed3d", hidden: true });
+stage.append(canvas, hud, bar, mini, credit, tower, feed);
+tower.addEventListener("click", (e) => {
+  const row = e.target.closest("[data-id]"); if (!row) return;
+  selected = +row.dataset.id; director.until = performance.now() + 20000;
+  if (latest) { updateBoard(latest); updateSel(latest); }
+});
 bar.innerHTML = CAMS.map(([k, n]) => `<button data-cam="${k}">${n}</button>`).join("");
 bar.addEventListener("click", (e) => { const b = e.target.closest("[data-cam]"); if (b) setCam(b.dataset.cam); });
 
 const viewSeg = document.createElement("div");
 viewSeg.className = "seg viewseg";
 viewSeg.innerHTML = '<button data-view="3d" title="3D broadcast view (3)">3D</button><button data-view="2d" title="2D strategy map (2)">Map</button>';
+const panelBtn = Object.assign(document.createElement("button"), { className: "panelbtn", title: "Show/hide the side panel (P)", textContent: "Panel" });
+document.querySelector(".controls").prepend(panelBtn);
+panelBtn.addEventListener("click", () => setPanel(!document.body.classList.contains("withpanel")));
+function setPanel(on) {
+  document.body.classList.toggle("withpanel", on); panelBtn.classList.toggle("on", on);
+  try { localStorage.setItem("pw_panel", on ? "1" : "0"); } catch {}
+  window.dispatchEvent(new Event("resize"));
+}
 document.querySelector(".controls").prepend(viewSeg);
 viewSeg.addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) set3d(b.dataset.view === "3d"); });
 window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || !document.getElementById("modal").hidden) return;
   if (e.key === "3") set3d(true);
   if (e.key === "2") set3d(false);
+  if (e.key === "p" || e.key === "P") setPanel(!document.body.classList.contains("withpanel"));
   if (v3.on && (e.key === "c" || e.key === "C")) { const i = CAMS.findIndex(([k]) => k === v3.cam); setCam(CAMS[(i + 1) % CAMS.length][0]); }
 });
 
@@ -51,7 +69,7 @@ function set3d(on) {
   v3.on = on;
   document.body.classList.toggle("mode3d", on);
   viewSeg.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", (b.dataset.view === "3d") === on));
-  canvas.hidden = bar.hidden = hud.hidden = mini.hidden = credit.hidden = !on;
+  canvas.hidden = bar.hidden = hud.hidden = mini.hidden = credit.hidden = tower.hidden = feed.hidden = !on;
   document.getElementById("world").style.visibility = on ? "hidden" : "";
   if (on && !v3.built && T) build();
   try { localStorage.setItem("pw_view", on ? "3d" : "2d"); } catch {}
@@ -164,7 +182,7 @@ const std = (o) => new THREE.MeshStandardMaterial(o);
 function build() {
   v3.built = true;
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(MOBILE ? 1.5 : 2, window.devicePixelRatio || 1));
+  renderer.setPixelRatio(MOBILE ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2, Math.max(1.5, window.devicePixelRatio || 1)));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -287,10 +305,10 @@ function build() {
     const board = std({ map: banner, roughness: 0.6, side: THREE.DoubleSide });
     const cap = std({ color: 0xc9ccd2, roughness: 0.5, metalness: 0.4 });
     const fence = std({
-      map: canvasTex(64, 64, (x, w, h) => {
-        x.clearRect(0, 0, w, h); x.strokeStyle = "rgba(200,205,210,0.9)"; x.lineWidth = 2;
+      map: canvasTex(128, 128, (x, w, h) => {
+        x.clearRect(0, 0, w, h); x.strokeStyle = "rgba(190,196,204,0.75)"; x.lineWidth = 3;
         x.beginPath(); x.moveTo(0, 0); x.lineTo(w, h); x.moveTo(w, 0); x.lineTo(0, h); x.stroke();
-      }), transparent: true, alphaTest: 0.3, side: THREE.DoubleSide, metalness: 0.6, roughness: 0.5, depthWrite: true,
+      }), transparent: false, alphaTest: 0.15, alphaToCoverage: true, side: THREE.DoubleSide, metalness: 0.6, roughness: 0.5,
     });
     fence.map.repeat.set(1, 1);
     const posts = [];
@@ -388,7 +406,7 @@ function build() {
   // trees: instanced leaf cards (crossed planes) + trunks, kept off the circuit
   {
     const leaves = new THREE.TextureLoader().load("assets/leaves.png"); leaves.colorSpace = THREE.SRGBColorSpace;
-    const leafMat = std({ map: leaves, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.9 });
+    const leafMat = std({ map: leaves, alphaTest: 0.4, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.9 });
     const cards = [];
     for (let k = 0; k < 3; k++) { const p = new THREE.PlaneGeometry(1, 1); p.rotateY(k * Math.PI / 3); cards.push(p); }
     const top = new THREE.PlaneGeometry(1, 1); top.rotateX(-Math.PI / 2); cards.push(top);
@@ -423,11 +441,17 @@ function build() {
   }
 
   // post: MSAA render target + gentle bloom for lights
-  const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: MOBILE ? 0 : 4 });
+  const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: Math.min(MOBILE ? 4 : 8, renderer.capabilities.maxSamples || 4) });
   composer = new EffectComposer(renderer, rt);
   composer.addPass(new RenderPass(scene, camera));
   composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.4, 0.35, 3.0));
   composer.addPass(new OutputPass());
+  composer.addPass(new ShaderPass({   // gentle vignette + grade, broadcast look
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+    fragmentShader: "uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); vec2 d = vUv - 0.5; float v = smoothstep(0.85, 0.25, length(d * vec2(1.0, 0.8))); c.rgb *= mix(0.78, 1.0, v); c.rgb = mix(vec3(dot(c.rgb, vec3(0.299, 0.587, 0.114))), c.rgb, 1.06); gl_FragColor = c; }",
+  }));
+  composer.addPass(new SMAAPass(1, 1));
   v3.gfx = { renderer, scene, camera, composer };   // for debugging from the console
   drawMiniBase();
   onResize();
@@ -623,7 +647,7 @@ function place(c, dt) {
   sky.position.copy(camera.position);
   // shadow box follows what we're looking at
   const f = smooth.t, sd = sunLight.userData.dir, dist = camera.position.distanceTo(f);
-  const ext = Math.min(400, Math.max(45, dist * 0.9));
+  const ext = Math.min(160, Math.max(35, dist * 0.6));
   const sc = sunLight.shadow.camera;
   if (Math.abs(sc.right - ext) > 1) { sc.left = -ext; sc.right = ext; sc.top = ext; sc.bottom = -ext; sc.updateProjectionMatrix(); }
   sunLight.target.position.copy(f); sunLight.position.copy(f).addScaledVector(sd, 400);
@@ -671,6 +695,57 @@ function drawMini(cars) {
   }
 }
 
+// ---------------------------------------------------------- timing tower + race-control ticker
+function shortName(c) {
+  const o = (c.owner || c.name || "").toUpperCase();
+  return multi() ? `${o.slice(0, 3)}<em>${c.num ?? ""}</em>` : o.slice(0, 3);
+}
+function updateTower(cars) {
+  if (!T) return;
+  const L = T.length, inQ = typeof raceStart !== "undefined" && raceStart.phase === "quali";
+  const rows = cars.filter((c) => c.pos != null).sort((a, b) => a.pos - b.pos);
+  const prog = (c) => (c.laps || 0) * L + (c.s || 0);
+  let html = `<div class="tw-h"><b>PIT<i>WALL</i></b><span>${inQ ? "QUALIFYING" : rows.length ? "LAP " + (rows[0].laps ?? 0) : ""}</span></div>`;
+  rows.forEach((c, i) => {
+    let gap = "";
+    if (inQ) gap = c.best != null ? fmt(c.best) : "";
+    else if (c.st && c.st !== "track") gap = '<span class="pit">PIT</span>';
+    else if (i === 0) gap = "Leader";
+    else {
+      const d = prog(rows[i - 1]) - prog(c);
+      gap = d > L ? `+${Math.floor(d / L)} LAP` : "+" + (d / Math.max(25, c.v || 25)).toFixed(1);
+    }
+    html += `<div class="tw-r${c.id === selected ? " sel" : ""}" data-id="${c.id}"><span class="p">${c.pos}</span><i style="background:${c.color}"></i><b>${shortName(c)}</b><span class="g">${gap}</span>${c.tyre ? `<span class="t" style="--tc:${TYRE_COL[c.tyre] || "#fff"}"></span>` : ""}</div>`;
+  });
+  if (multi()) {
+    const pts = new Map();
+    for (const c of rows) { const t = pts.get(c.owner) || { o: c.owner, col: c.color, p: 0 }; t.p += rows.length - c.pos + 1; pts.set(c.owner, t); }
+    const tl = [...pts.values()].sort((a, b) => b.p - a.p);
+    html += `<div class="tw-h sub"><span>TEAMS</span></div>` + tl.map((t, i) => `<div class="tw-r team"><span class="p">${i + 1}</span><i style="background:${t.col}"></i><b>${esc(t.o.toUpperCase().slice(0, 8))}</b><span class="g">${t.p} pts</span></div>`).join("");
+  }
+  tower.innerHTML = html;
+}
+const FEED_KINDS = new Set(["crash", "quali", "start", "grid", "reload", "info", "join", "tow", "reset"]);
+function pushFeed(evs) {
+  const now = Date.now();
+  for (const e of evs || []) {
+    const show = FEED_KINDS.has(e.kind) || (e.kind === "pit" && /pit stop/.test(e.text)) || (e.kind === "lap" && /fastest|best|record/i.test(e.text));
+    if (!show) continue;
+    const d = document.createElement("div"); d.className = "fe " + (e.kind || ""); d.textContent = e.text; d.dataset.t = now;
+    feed.prepend(d);
+  }
+}
+if (typeof addEvents === "function") {   // ride along with app.js's race-control list
+  const orig = addEvents, seen = new Set();
+  window.addEvents = (evs) => { orig(evs); if (!feedReady) { (evs || []).forEach((e) => seen.add(e.id)); return; } pushFeed((evs || []).filter((e) => !seen.has(e.id) && seen.add(e.id))); };
+}
+let feedReady = false; setTimeout(() => { feedReady = true; }, 3000);   // skip the backlog on page load
+function updateFeed() {
+  const now = Date.now();
+  for (const d of [...feed.children]) if (now - +d.dataset.t > 9000) d.remove();
+  while (feed.children.length > 4) feed.lastChild.remove();
+}
+
 // ---------------------------------------------------------- race-start lights on the gantry
 function updateGantry() {
   if (!gantryLights.length || typeof raceStart === "undefined") return;
@@ -685,11 +760,12 @@ function onResize() {
   const r = stage.getBoundingClientRect();
   renderer.setSize(r.width, r.height, false);
   composer.setSize(r.width, r.height);
+  composer.setPixelRatio(renderer.getPixelRatio());
   camera.aspect = r.width / Math.max(1, r.height); camera.updateProjectionMatrix();
 }
 window.addEventListener("resize", onResize);
 
-let hudAt = 0, miniAt = 0;
+let hudAt = 0, miniAt = 0, towerAt = 0;
 function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
@@ -706,6 +782,7 @@ function loop(now) {
   updateGantry();
   if (now - hudAt > 80) { hudAt = now; updateHud(sel); }
   if (now - miniAt > 60) { miniAt = now; drawMini(cars); }
+  if (now - towerAt > 250) { towerAt = now; updateTower(cars); updateFeed(); }
   composer.render();
 }
 requestAnimationFrame(loop);
@@ -713,5 +790,7 @@ requestAnimationFrame(loop);
 // default: 3D broadcast view with the director, unless the viewer chose the map
 let savedView = null, savedCam = null;
 try { savedView = localStorage.getItem("pw_view"); savedCam = localStorage.getItem("pw_cam"); } catch {}
+let savedPanel = null; try { savedPanel = localStorage.getItem("pw_panel"); } catch {}
+setPanel(savedPanel === "1");
 setCam(CAMS.some(([k]) => k === savedCam) ? savedCam : "auto");
 set3d(savedView !== "2d");
