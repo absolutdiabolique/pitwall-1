@@ -38,7 +38,6 @@ SANDBOX = os.path.join(ROOT, "sandbox.sb")
 STATIC = os.path.join(ROOT, "static")
 MAX_CODE = 200_000
 CARS_PER_PLAYER = int(os.environ.get("PITWALL_CARS", "1"))   # cars per player, all running their one script
-MAX_ACCOUNTS = 20                  # one pit box each
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,15}$")
 RESERVED_NAMES = {"admin", "root", "pitwall", "system", "bot", "bots", "api", "null", "none", "undefined"}
 MIN_SPEED, MAX_SPEED = 0.1, 50.0   # admin sim-speed range
@@ -1623,8 +1622,9 @@ class Handler(BaseHTTPRequestHandler):
             with ACC_LOCK:
                 if user in ACCOUNTS:
                     return self._send(409, {"error": "that username is taken"})
-                if len(ACCOUNTS) >= MAX_ACCOUNTS:
-                    return self._send(403, {"error": "the grid is full (%d players), ask sid" % MAX_ACCOUNTS})
+                cap = track.max_boxes // CARS_PER_PLAYER   # every car needs its own pit box
+                if len(ACCOUNTS) >= cap:
+                    return self._send(403, {"error": "the grid is full (%d players), ask sid" % cap})
                 ACCOUNTS[user] = {"admin": False, "color": None, "salt": salt, "hash": h, "created": round(now)}
                 save_json(ACCOUNTS_FILE, ACCOUNTS)
             SIGNUPS[ip] = recent + [now]

@@ -540,7 +540,7 @@ function syncCars(cars, dt) {
     if (m.body) { m.body.rotation.z = -m.pitch; m.body.rotation.x = m.roll; }
     if (m.brake) m.brake.material.emissiveIntensity = (c.brk || 0) > 0.1 ? 14 : 0;
     const isSel = c.id === selected;
-    const tag = `${c.pos ?? ""}|${c.owner}|${isSel}`;
+    const tag = `${c.pos ?? ""}|${c.name}|${isSel}`;
     if (tag !== m.tag) { m.tag = tag; drawTag(m, c, isSel); }
     m.label.visible = opts.labels && !(isSel && ["cockpit", "tcam", "wheel"].includes(curShot()));
   }
@@ -550,7 +550,7 @@ function drawTag(m, c, isSel) {
   const x = m.lc.getContext("2d"), w = m.lc.width, h = m.lc.height;
   x.clearRect(0, 0, w, h);
   x.font = "700 34px 'Titillium Web', -apple-system, sans-serif";
-  const name = (c.owner || c.name || "").toUpperCase(), pos = String(c.pos ?? "–");
+  const name = (multi() ? c.name : (c.owner || c.name) || "").toUpperCase(), pos = String(c.pos ?? "–");
   const tw = x.measureText(name).width, bw = Math.min(w - 4, tw + 92);
   const x0 = (w - bw) / 2;
   x.fillStyle = isSel ? "rgba(255,255,255,0.95)" : "rgba(12,14,19,0.82)";
@@ -563,6 +563,7 @@ function drawTag(m, c, isSel) {
 }
 
 // ---------------------------------------------------------- director: picks battles and cuts between shots
+const multi = () => ((latest && latest.cars_per_player) || 1) > 1;
 const director = { until: 0, shot: "tv", car: null };
 function curShot() { return v3.cam === "auto" ? director.shot : v3.cam; }
 function runDirector(cars, now) {
@@ -634,7 +635,7 @@ function updateHud(c) {
   const kmh = Math.round((c.v || 0) * 3.6), gear = kmh < 5 ? "N" : Math.min(8, 1 + Math.floor(kmh / 44));
   const wear = Math.round((1 - (c.wear || 0)) * 100), ty = (c.tyre || "medium")[0].toUpperCase();
   const st = c.st && c.st !== "track" ? `<span class="h-flag">${c.st === "pit" || c.st === "boxed" ? "PIT" : esc(c.st.toUpperCase())}</span>` : c.drs ? '<span class="h-flag drs">DRS</span>' : "";
-  hud.innerHTML = `<div class="h-id"><span class="h-pos">${c.pos ?? "–"}</span><i style="background:${c.color}"></i><b>${esc((c.owner || c.name).toUpperCase())}</b>${st}</div>
+  hud.innerHTML = `<div class="h-id"><span class="h-pos">${c.pos ?? "–"}</span><i style="background:${c.color}"></i><b>${esc((multi() ? c.name : c.owner || c.name).toUpperCase())}</b>${st}</div>
     <div class="h-main">
       <div class="h-speed"><b>${kmh}</b><small>KM/H</small></div>
       <div class="h-gear">${gear}</div>

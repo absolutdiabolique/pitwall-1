@@ -746,7 +746,7 @@ $("#loginform").addEventListener("submit", async (e) => {
     renderAuth();
     const c = latest && latest.cars.find((x) => x.owner === j.user);
     if (c) selected = c.id;
-    toast(c ? `Welcome back, ${j.user}` : `${signupMode ? "Welcome to PITWALL" : "Logged in as"} ${j.user} — open "My script" and deploy to put your car on track`);
+    toast(c ? `Welcome back, ${j.user}` : `${signupMode ? "Welcome to PITWALL" : "Logged in as"} ${j.user} — open "My script" and deploy to put your ${(latest && latest.cars_per_player) || 3} cars on track`);
   } catch (err) { $("#lg-err").hidden = false; $("#lg-err").textContent = err.message; }
 });
 $("#logout").addEventListener("click", async () => {

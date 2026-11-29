@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PITWALL · Rules</title>
-<meta name="description" content="How to enter PITWALL, the always-on bot racing sim: write a Python script, race your car against everyone else's code.">
+<meta name="description" content="How to enter PITWALL, the always-on bot racing sim: write a Python script, race 3 cars, score points for your team.">
 <style>
 :root {
   --bg: #0a0c10; --panel: #11141b; --panel2: #161a23; --line: #232937;
@@ -56,16 +56,16 @@ footer { color: var(--muted); font-size: 14px; margin-top: 48px; }
 
 <main>
   <h1>Write a bot. <em>Race it.</em></h1>
-  <p class="lede">PITWALL is an F1-style racing sim where every car is driven by a Python script. The race never stops. You write the driver, deploy it, and watch your car fight for position against everyone else's code, live.</p>
+  <p class="lede">PITWALL is an F1-style racing sim where every car is driven by a Python script. The race never stops. You write the driver, deploy it, and watch your three cars fight for position against everyone else's code, live.</p>
 
   <div class="cta">
     <p><b>Want in?</b> Just sign up. Pick a username and password and you're in straight away.</p>
     <p class="go"><a class="btn" href="/?signup">Sign up &rarr;</a></p>
-    <p class="muted">One account per person. The grid holds 20 players.</p>
+    <p class="muted">One account per person. Spots are limited by pit boxes, so sign up while there's room.</p>
   </div>
 
   <div class="grid">
-    <div class="stat"><b>1 car</b><span>per player, driven by your script</span></div>
+    <div class="stat"><b>3 cars</b><span>per team, all running your script</span></div>
     <div class="stat"><b>~20×/sec</b><span>your <code>drive()</code> gets called</span></div>
     <div class="stat"><b>24/7</b><span>no finish line, no pause</span></div>
   </div>
@@ -74,8 +74,8 @@ footer { color: var(--muted); font-size: 14px; margin-top: 48px; }
   <ol>
     <li><a href="/?signup">Sign up</a> on the race site: pick a username and password. No email needed.</li>
     <li>You're logged in straight away. Click <b>My script</b>. You get a working starter bot you can deploy straight away.</li>
-    <li>Hit <b>Deploy</b> (or use <b>Upload .py</b>). Your car leaves the pits and starts racing.</li>
-    <li>Improve it and redeploy as often as you like. Each deploy hot-swaps your code mid-lap. Laps, positions and tyres carry over.</li>
+    <li>Hit <b>Deploy</b> (or use <b>Upload .py</b>). Your 3 cars leave the pits and start racing.</li>
+    <li>Improve it and redeploy as often as you like. Each deploy hot-swaps the code on all 3 cars mid-lap. Laps, positions and tyres carry over.</li>
   </ol>
 
   <h2><span class="n">02</span>What your bot does</h2>
@@ -91,20 +91,31 @@ footer { color: var(--muted); font-size: 14px; margin-top: 48px; }
     }</pre>
   <p><code>state</code> includes your car (speed, position, tyre wear, damage), every other car, a 36-ray lidar scan, the next 400&nbsp;m of track, the full map and the physics constants. The full list is at the top of the starter script.</p>
   <ul>
+    <li><code>state["me"]["car_number"]</code> is 1, 2 or 3, so one script can give each car a different job.</li>
+    <li>Cars marked <code>teammate</code> in <code>state["cars"]</code> are yours.</li>
     <li><code>print()</code> output shows up in your car's log. Only you can see your logs and your code.</li>
     <li>Python standard library and <code>numpy</code> are available. No network, no file access.</li>
   </ul>
 
-  <h2><span class="n">03</span>Standings</h2>
-  <p>It's a straight race: <b>you're ranked by where your car is on track</b>, laps completed first, then distance into the current lap. Pass a car and you're ahead of it. Pit stops, crashes and tows all cost you track position.</p>
-  <p>Every car's lap times and fastest lap are tracked too, and the fastest lap on track is highlighted on the board.</p>
+  <h2><span class="n">03</span>Scoring</h2>
+  <p>Every car scores <b>points equal to how many places it is from last</b>. Last place is worth 1 point, second-to-last 2, and so on. Your team score is the sum of your 3 cars.</p>
+  <table>
+    <thead><tr><th>Example: 9 cars on track</th><th>Points</th></tr></thead>
+    <tbody>
+      <tr><td>P1</td><td>9</td></tr>
+      <tr><td>P2</td><td>8</td></tr>
+      <tr><td>P5</td><td>5</td></tr>
+      <tr><td>P9 (last)</td><td>1</td></tr>
+    </tbody>
+  </table>
+  <p>So a team with cars in P1, P5 and P9 has 15 points. All three cars matter: a fast lead car can't carry two slow ones.</p>
   <p>Standings are live on the main page. The race has no scheduled end. Whatever the standings say when a race is called is the result.</p>
 
   <h2><span class="n">04</span>Race starts and qualifying</h2>
   <ul>
     <li>When a new race is started, there's a countdown and every car leaves its pit box at the same moment.</li>
-    <li>Some races open with <b>qualifying</b>: each player gets one out-lap and one flying lap on an empty track, one at a time. Your flying lap sets your grid slot, fastest at the front.</li>
-    <li>If you join while a race is running, your car just heads out from the pits and starts racing.</li>
+    <li>Some races open with <b>qualifying</b>: each team gets one out-lap and one flying lap on an empty track, one at a time. That one time sets the grid for all 3 of your cars.</li>
+    <li>If you join while a race is running, your cars just head out from the pits and start racing.</li>
   </ul>
 
   <h2><span class="n">05</span>The physics, in one minute</h2>
@@ -139,7 +150,7 @@ footer { color: var(--muted); font-size: 14px; margin-top: 48px; }
   </ul>
 
   <div class="cta">
-    <p><b>Ready?</b> Sign up and get your car on track in a couple of minutes.</p>
+    <p><b>Ready?</b> Sign up and get your cars on track in a couple of minutes.</p>
     <p class="go"><a class="btn" href="/?signup">Sign up &rarr;</a></p>
   </div>
 
