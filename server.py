@@ -1234,6 +1234,7 @@ def save_json(path, obj):
     os.replace(tmp, path)
 
 
+GRID_RESUME = [False]
 LIVE_FIELDS = ("x", "y", "h", "vx", "vy", "status", "pit_u", "pit_v", "pit_blend", "box_timer", "s", "idx", "lat",
                "wear", "compound", "next_tyre", "damage", "ghost", "slot", "cp", "drs", "dist")
 
@@ -1270,6 +1271,9 @@ def restore_live(car):
     if "cp" not in d:   # checkpoints already passed this lap
         car.cp = [car.s > f * L + 40 for f in (0.25, 0.5, 0.75)]
     car.ghost = True   # becomes solid again as soon as it's clear of other cars
+    if GRID_RESUME[0] and car.status == "track":   # restarted while parked on the grid: stay parked
+        car.grid_hold = True
+        car.vx = car.vy = 0.0
     if car.status != "track":
         car.status = "boxed" if car.status == "boxed" else car.status
     return True
@@ -1348,6 +1352,58 @@ def archive_script(user, code):
             f.write(raw)
     except Exception:
         traceback.print_exc()
+
+
+def _sig_lines(code):
+    return {l.strip() for l in code.splitlines() if len(l.strip()) > 8 and not l.strip().startswith("#")}
+
+
+def copied_from(user, code):
+    """Another player whose current script this mostly is (ignoring the starter template), or None."""
+    try:
+        with open(TEMPLATE_FILE) as f:
+            base = _sig_lines(f.read())
+    except OSError:
+        base = set()
+    new = _sig_lines(code) - base
+    if len(new) < 40:
+        return None
+    for name in ACCOUNTS:
+        p = bot_path(name)
+        if name == user or not os.path.exists(p):
+            continue
+        with open(p, encoding="utf-8", errors="replace") as f:
+            other = _sig_lines(f.read()) - base
+        if len(new & other) / len(new) >= 0.8:
+            return name
+    return None
+
+
+def kick_player(user):
+    """Remove a player completely, live: cars off the track, account, script, boxes, sessions."""
+    with SIM.lock:
+        team = SIM.team(user)
+        for c in team:
+            SIM.cars.pop(c.name, None)
+            SLOTS.pop(c.name, None)
+    for c in team:
+        try:
+            c.worker.stop()
+        except Exception:
+            pass
+    with ACC_LOCK:
+        ACCOUNTS.pop(user, None)
+        save_json(ACCOUNTS_FILE, ACCOUNTS)
+    with SESS_LOCK:
+        for k in [k for k, v in SESSIONS.items() if v == user]:
+            SESSIONS.pop(k)
+        save_json(SESSIONS_FILE, SESSIONS)
+    save_json(SLOTS_FILE, SLOTS)
+    try:
+        os.remove(bot_path(user))
+    except OSError:
+        pass
+    event("info", "Race control: %s removed" % user)
 
 
 def deploy_script(user, code):
@@ -1605,6 +1661,16 @@ class Handler(BaseHTTPRequestHandler):
                 FAILS[user] = fails + [now]
                 return self._send(401, {"error": "wrong username or password"})
             return self._send(200, new_session(user))
+        if path == "/api/admin/kick":
+            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
+            got = self.headers.get("Authorization", "")[7:].strip()
+            if not want or not hmac.compare_digest(got.encode(), want.encode()):
+                return self._send(403, {"error": "forbidden"})
+            who = str(data.get("user", "")).strip().lower()
+            if who not in ACCOUNTS or ACCOUNTS[who].get("admin"):
+                return self._send(404, {"error": "no such player"})
+            kick_player(who)
+            return self._send(200, {"ok": True, "removed": who})
         if path == "/api/signup":
             user = str(data.get("user", "")).strip().lower()
             pw = str(data.get("password", ""))
@@ -1651,6 +1717,10 @@ class Handler(BaseHTTPRequestHandler):
                 compile(code, user + ".py", "exec")
             except SyntaxError as e:
                 return self._send(400, {"error": "SyntaxError line %s: %s" % (e.lineno, e.msg)})
+            twin = copied_from(user, code)
+            if twin:
+                event("info", "%s tried to deploy a copy of %s's script (blocked)" % (user, twin))
+                return self._send(403, {"error": "that script is a copy of another player's. Write your own: one account per person."})
             deploy_script(user, code)
             return self._send(200, {"ok": True})
         if path == "/api/my/box":
@@ -1830,6 +1900,11 @@ def main():
     DISTFIX_ID[0] = live.get("distfix_id", "")
     if live.get("phase") == "race":
         SIM.quali.update(live.get("quali") or {})
+    if live.get("phase") == "grid" and time.time() - live.get("saved_at", 0) < 600:   # restarted between quali and lights out
+        SIM.quali.update(live.get("quali") or {})
+        SIM.phase = "grid"
+        GRID_RESUME[0] = True
+        SIM.start_at = max(SIM.start_at, time.time() + 20.0)
     if time.time() - live.get("saved_at", 0) < 600:        # only resume positions after a quick restart
         LIVE.update(live.get("cars", {}))
         SIM.speed = clamp(num(live.get("speed", 1.0), 1.0), MIN_SPEED, MAX_SPEED)
