@@ -1661,6 +1661,15 @@ class Handler(BaseHTTPRequestHandler):
                 FAILS[user] = fails + [now]
                 return self._send(401, {"error": "wrong username or password"})
             return self._send(200, new_session(user))
+        if path == "/api/admin/grid":   # end quali now: line everyone up on the times set so far
+            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
+            got = self.headers.get("Authorization", "")[7:].strip()
+            if not want or not hmac.compare_digest(got.encode(), want.encode()):
+                return self._send(403, {"error": "forbidden"})
+            with SIM.lock:
+                SIM.quali_cur = None
+                SIM.form_grid(list(SIM.cars.values()))
+            return self._send(200, {"ok": True, "start_at": SIM.start_at})
         if path == "/api/admin/kick":
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             got = self.headers.get("Authorization", "")[7:].strip()
@@ -1899,6 +1908,8 @@ def main():
     QUALI_ID[0] = live.get("quali_id", "")
     DISTFIX_ID[0] = live.get("distfix_id", "")
     if live.get("phase") == "race":
+        SIM.quali.update(live.get("quali") or {})
+    if live.get("phase") == "quali":   # restarted mid-quali: keep the times set so far (admin can form the grid from them)
         SIM.quali.update(live.get("quali") or {})
     if live.get("phase") == "grid" and time.time() - live.get("saved_at", 0) < 600:   # restarted between quali and lights out
         SIM.quali.update(live.get("quali") or {})
