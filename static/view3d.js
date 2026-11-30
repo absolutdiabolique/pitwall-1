@@ -177,6 +177,8 @@ function wallGeo(pts, h0, h1, uScale) {   // vertical band along a closed polyli
   return g;
 }
 const std = (o) => new THREE.MeshStandardMaterial(o);
+// layered ground surfaces: pull each layer towards the camera so they never z-fight when zoomed out
+const layer = (m, k) => Object.assign(m, { polygonOffset: true, polygonOffsetFactor: -k, polygonOffsetUnits: -4 * k });
 
 // ---------------------------------------------------------- build the world
 function build() {
@@ -245,7 +247,7 @@ function build() {
   const aspTex = canvasTex(512, 512, (x, w, h) => noise(x, w, h, "#5b5e63", 1, 60000, 0.22, 1));
   const rubTex = new THREE.TextureLoader().load("assets/rubber.png");
   rubTex.colorSpace = THREE.NoColorSpace; rubTex.anisotropy = 8; rubTex.wrapS = THREE.RepeatWrapping;
-  const aspMat = std({ map: aspTex, roughness: 0.92, metalness: 0 });
+  const aspMat = layer(std({ map: aspTex, roughness: 0.92, metalness: 0 }), 2);
   aspMat.onBeforeCompile = (sh) => {
     sh.uniforms.rubber = { value: rubTex };
     sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 uvR; varying vec2 vUvR;")
@@ -256,13 +258,13 @@ function build() {
   };
   const asphalt = new THREE.Mesh(strip(cl, T.s, L, hw, -hw, 0.02, 0.02, { su: 1 / 9, sv: 1 / 9, rub: true }), aspMat);
   asphalt.receiveShadow = true; scene.add(asphalt);
-  const white = std({ color: 0xeeeeee, roughness: 0.6 });
+  const white = layer(std({ color: 0xeeeeee, roughness: 0.6 }), 4);
   for (const sd of [1, -1]) scene.add(new THREE.Mesh(strip(cl, T.s, L, sd * (hw - 0.35), sd * (hw - 0.1), 0.026, 0.026), white));
   // start/finish + grid boxes
   {
     const p0 = cl[0], h0 = T.heading[0];
     const chk = canvasTex(64, 512, (x, w, h) => { for (let i = 0; i < 16; i++) for (let j = 0; j < 2; j++) { x.fillStyle = (i + j) % 2 ? "#111" : "#f2f2f2"; x.fillRect(j * 32, i * 32, 32, 32); } }, false);
-    const line = new THREE.Mesh(new THREE.PlaneGeometry(1.0, hw * 2), std({ map: chk, roughness: 0.7 }));
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(1.0, hw * 2), layer(std({ map: chk, roughness: 0.7 }), 5));
     line.rotation.x = -Math.PI / 2; line.rotation.z = h0; line.position.set(p0[0], 0.03, -p0[1]); line.receiveShadow = true; scene.add(line);
   }
 
@@ -283,12 +285,12 @@ function build() {
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     g.computeVertexNormals();
-    const m = new THREE.Mesh(g, std({ vertexColors: true, roughness: 0.55 })); m.receiveShadow = true; scene.add(m);
+    const m = new THREE.Mesh(g, layer(std({ vertexColors: true, roughness: 0.55 }), 3)); m.receiveShadow = true; scene.add(m);
   }
   // run-off: gravel on the outside of corners, a strip of tarmac everywhere so the track reads cleanly
   {
-    const tarm = std({ color: 0x6d7076, roughness: 0.95 });
-    const grav = std({ map: canvasTex(256, 256, (x, w, h) => noise(x, w, h, "#b9a98c", 1, 30000, 0.35, 2)), roughness: 1 });
+    const tarm = layer(std({ color: 0x6d7076, roughness: 0.95 }), 1);
+    const grav = layer(std({ map: canvasTex(256, 256, (x, w, h) => noise(x, w, h, "#b9a98c", 1, 30000, 0.35, 2)), roughness: 1 }), 1);
     grav.map.repeat.set(1, 1);
     for (const sd of [1, -1]) {
       scene.add(Object.assign(new THREE.Mesh(strip(cl, T.s, L, sd * (hw + kerb), sd * (hw + kerb + 2.2), 0.012, 0.012), tarm), { receiveShadow: true }));
@@ -334,7 +336,7 @@ function build() {
     for (let i = 0; i < m; i++) pos.push(pl[i][0], 0.015, -pl[i][1], pr[i][0], 0.015, -pr[i][1]);
     for (let i = 0; i < m - 1; i++) { const a = 2 * i; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-    scene.add(Object.assign(new THREE.Mesh(g, std({ color: 0x55585e, roughness: 0.9 })), { receiveShadow: true }));
+    scene.add(Object.assign(new THREE.Mesh(g, layer(std({ color: 0x55585e, roughness: 0.9 }), 1)), { receiveShadow: true }));
     const bx = T.pit.boxes;
     if (bx && bx.length) {
       const doorMat = std({ color: 0x1a1d24, roughness: 0.5, metalness: 0.3 });
@@ -343,7 +345,7 @@ function build() {
         // box marking + a garage behind it, facing the lane
         const k = nearestIdx(pp, b.x, b.y), q = pp[Math.min(m - 1, k + 1)], r = pp[Math.max(0, k - 1)];
         const hd = Math.atan2(q[1] - r[1], q[0] - r[0]);
-        const mark = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 3.2), std({ color: 0x8a8f99, roughness: 0.8 }));
+        const mark = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 3.2), layer(std({ color: 0x8a8f99, roughness: 0.8 }), 3));
         mark.rotation.x = -Math.PI / 2; mark.rotation.z = hd; mark.position.set(b.x, 0.025, -b.y); scene.add(mark);
         const gp = offset(pp, k, -15.5);
         const gar = new THREE.Group(); gar.position.set(gp[0], 0, -gp[1]); gar.rotation.y = hd;
@@ -643,6 +645,9 @@ function place(c, dt) {
     const k = Math.min(1, (c.v || 0) / 90) * 0.0018, t = performance.now() / 1000;
     camera.rotation.x += Math.sin(t * 37) * k; camera.rotation.z += Math.sin(t * 23 + 1) * k;
   }
+  // depth precision: near plane scales with how far away we're looking (onboard shots keep it tight)
+  const near = ["cockpit", "tcam", "wheel"].includes(shot) ? 0.1 : Math.min(25, Math.max(0.1, camera.position.distanceTo(smooth.t) * 0.03));
+  if (Math.abs(camera.near - near) / near > 0.15) { camera.near = near; camera.updateProjectionMatrix(); }
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = shot === "tv" ? camera.fov + (fov - camera.fov) * Math.min(1, dt * 4) : fov; camera.updateProjectionMatrix(); }
   sky.position.copy(camera.position);
   // shadow box follows what we're looking at
