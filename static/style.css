@@ -292,3 +292,23 @@ body.mode3d #legend, body.mode3d #stage > .hint, body.mode3d #cam-wrap { display
 #feed3d .fe.reload, #feed3d .fe.join, #feed3d .fe.info { border-left-color: #3ee6ff; }
 @keyframes fein { from { transform: translateX(-12px); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (max-width: 1100px) { #feed3d { display: none; } }
+
+/* hand driving */
+.drivebtn { background: linear-gradient(180deg, #2bd96b, #1fa953); border-color: #1fa953; color: #06210f; font-weight: 700; }
+.drivebtn.on { background: #ff3b3b; border-color: #ff3b3b; color: #fff; }
+#drivepad { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+#drivepad .dp-help { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; pointer-events: auto;
+  background: rgba(10,12,16,.82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(43,217,107,.5); border-radius: 10px; padding: 6px 8px 6px 14px; font-size: 12px; color: #c3cad8; white-space: nowrap; }
+#drivepad .dp-help b { color: #2bd96b; letter-spacing: .06em; }
+#drivepad .dp-help button { padding: 5px 10px; }
+#drivepad .dp-touch { display: none; }
+@media (pointer: coarse) {
+  #drivepad .dp-help span { display: none; }
+  #drivepad .dp-touch { display: flex; justify-content: space-between; position: absolute; left: 10px; right: 10px; bottom: 96px; pointer-events: auto; }
+  #drivepad .dp-touch > div { display: flex; gap: 10px; }
+  #drivepad .dp-touch button { width: 66px; height: 66px; border-radius: 14px; font-size: 20px; font-weight: 700; background: rgba(10,12,16,.55); border: 1px solid rgba(255,255,255,.25); color: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #drivepad .dp-touch button.brk { font-size: 12px; background: rgba(255,59,59,.35); }
+  #drivepad .dp-touch button.gas { font-size: 12px; background: rgba(43,217,107,.35); }
+  #drivepad .dp-touch button.on { filter: brightness(1.8); }
+}
+#tower3d .tw-r b em.live { color: #2bd96b; font-weight: 700; font-size: 10px; opacity: 1; }

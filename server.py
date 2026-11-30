@@ -262,6 +262,53 @@ class Worker:
             self.proc = None
 
 
+HUMAN_NUM = 4   # each player's hand-driven car is owner#4
+
+
+class HumanWorker:
+    """Stands in for a bot process: controls come from the player's keyboard via /api/drive."""
+    def __init__(self, car):
+        self.car = car
+        self.lock = threading.Lock()
+        self.latest = {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
+        self.error = None
+        self.log = []
+        self.ms = 0.0
+        self.alive = True
+        self.generation = 0
+        self.busy_since = None
+        self.last_input = time.time()
+
+    def start(self):
+        pass
+
+    def stop(self):
+        self.alive = False
+
+    def ready(self):
+        return False   # never gets the bot world line
+
+    def send(self, line):
+        pass
+
+    def input(self, d):
+        with self.lock:
+            self.latest = {"throttle": clamp(num(d.get("t", 0)), 0, 1), "brake": clamp(num(d.get("b", 0)), 0, 1),
+                           "steer": clamp(num(d.get("s", 0)), -1, 1), "drs": clamp(num(d.get("drs", 0)), 0, 100),
+                           "pit": bool(d.get("pit", False)), "tyre": d.get("tyre") if d.get("tyre") in TYRES else None}
+            if self.latest["tyre"] is None:
+                del self.latest["tyre"]
+            self.last_input = time.time()
+
+    def check_hang(self):
+        idle = time.time() - self.last_input
+        if idle > 1.0:   # connection dropped or tab hidden: lift and brake
+            with self.lock:
+                self.latest = {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
+        if idle > 45.0:
+            SIM.drop_human(self.car.owner, "parked (no input)")
+
+
 def bot_command(path):
     """macOS: bots run under sandbox-exec (no network, no file writes, can't read your home folder
     or other people's scripts). Linux (Railway): see bot_popen_extra()."""
@@ -860,6 +907,7 @@ class Sim:
     def start_quali(self, at):
         """Qualifying: reset everything, every car leaves its (permanent) box at `at`, does an out-lap and one
         timed lap. Then the grid forms in time order and the race starts with everyone launching together."""
+        self.drop_all_humans()
         with self.lock:
             STATS.clear()
             for c in self.cars.values():
@@ -918,6 +966,8 @@ class Sim:
 
     def form_grid(self, cars):
         """Line everyone up behind the start line in qualifying order (2 wide, staggered) and hold them."""
+        self.drop_all_humans()
+        cars = [c for c in cars if c.num != HUMAN_NUM]
         order = sorted(cars, key=lambda c: (self.quali.get(c.name, 1e9), c.owner, c.num))
         STATS.clear()
         for i, c in enumerate(order):
@@ -946,6 +996,7 @@ class Sim:
     def grid_start(self, at):
         """Reset every lap count, shuffle all cars into random permanent pit boxes, and hold them
         there until wall-clock time `at`, when they all leave at once."""
+        self.drop_all_humans()
         with self.lock:
             cars = list(self.cars.values())
             boxes = random.sample(range(track.max_boxes), len(cars))
@@ -971,8 +1022,45 @@ class Sim:
         event("reset", "Race control: laps reset, cars to random pit boxes, lights out at %s" %
               time.strftime("%H:%M:%S UTC", time.gmtime(at)))
 
-    def team(self, owner):
-        return sorted((c for c in self.cars.values() if c.owner == owner), key=lambda c: c.num)
+    def team(self, owner, humans=False):
+        return sorted((c for c in self.cars.values() if c.owner == owner and (humans or c.num != HUMAN_NUM)), key=lambda c: c.num)
+
+    def human_car(self, owner):
+        return self.cars.get("%s#%d" % (owner, HUMAN_NUM))
+
+    def add_human(self, owner):
+        """Pull the player's 4th car out of the pits for them to drive by hand (races only)."""
+        with self.lock:
+            car = self.human_car(owner)
+            if car:
+                return car, None
+            if self.phase != "race" or time.time() < self.start_at:
+                return None, "you can drive once the race is on"
+            name = "%s#%d" % (owner, HUMAN_NUM)
+            slot = self.free_slot(name)
+            if slot is None:
+                return None, "no free pit box right now"
+            team = self.team(owner)
+            color = team[0].color if team else (ACCOUNTS.get(owner, {}).get("color") or "#cccccc")
+            path = bot_path(owner) if os.path.exists(bot_path(owner)) else TEMPLATE_FILE
+            car = Car(self.next_id, owner, HUMAN_NUM, path, slot, color)
+            self.next_id += 1
+            car.worker = HumanWorker(car)
+            car.box_timer = 1.0
+            self.cars[name] = car
+        event("join", "%s is driving by hand! (pit box %d)" % (owner, slot + 1), car=car.id)
+        return car, None
+
+    def drop_human(self, owner, why="parked"):
+        with self.lock:
+            car = self.cars.pop("%s#%d" % (owner, HUMAN_NUM), None)
+        if car:
+            event("info", "%s %s" % (car.name, why), car=car.id)
+        return car is not None
+
+    def drop_all_humans(self):
+        for c in [c for c in self.cars.values() if c.num == HUMAN_NUM]:
+            self.drop_human(c.owner, "back in the garage for qualifying")
 
     def add_team(self, owner, path):
         """Give a player their cars (all running the same script). Only adds the ones they don't have yet,
@@ -1175,7 +1263,7 @@ class Sim:
                     "dmg": round(c.damage, 3), "st": c.status, "slide": c.sliding, "slip": round(c.slip, 1),
                     "ghost": c.ghost, "surf": c.surface, "pitreq": c.pit_req, "stops": c.pit_stops,
                     "glat": round(c.a_lat / 9.81, 2), "glong": round(c.a_long / 9.81, 2),
-                    "err": bool(err), "ms": round(ms, 2), "alive": alive,
+                    "err": bool(err), "ms": round(ms, 2), "alive": alive, "human": isinstance(w, HumanWorker),
                     "lidar": [round(d, 1) for d in c.lidar],
                     "lhit": "".join({"edge": "e", "wall": "w", "car": "c"}.get(k, "-") for k in c.lidar_hit),
                 })
@@ -1382,7 +1470,7 @@ def copied_from(user, code):
 def kick_player(user):
     """Remove a player completely, live: cars off the track, account, script, boxes, sessions."""
     with SIM.lock:
-        team = SIM.team(user)
+        team = SIM.team(user, humans=True)
         for c in team:
             SIM.cars.pop(c.name, None)
             SLOTS.pop(c.name, None)
@@ -1731,6 +1819,20 @@ class Handler(BaseHTTPRequestHandler):
                 event("info", "%s tried to deploy a copy of %s's script (blocked)" % (user, twin))
                 return self._send(403, {"error": "that script is a copy of another player's. Write your own: one account per person."})
             deploy_script(user, code)
+            return self._send(200, {"ok": True})
+        if path == "/api/drive":
+            car = SIM.human_car(user)
+            if not car:
+                return self._send(404, {"error": "not driving"})
+            car.worker.input(data)
+            return self._send(200, {"ok": True})
+        if path == "/api/drive/start":
+            car, err = SIM.add_human(user)
+            if err:
+                return self._send(409, {"error": err})
+            return self._send(200, {"ok": True, "id": car.id, "name": car.name})
+        if path == "/api/drive/stop":
+            SIM.drop_human(user)
             return self._send(200, {"ok": True})
         if path == "/api/my/box":
             for car in SIM.team(user):

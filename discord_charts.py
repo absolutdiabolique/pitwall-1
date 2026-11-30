@@ -77,7 +77,7 @@ def race(events, cars):
             continue
         if e["kind"] == "lap":
             m = LAP_RE.match(e["text"])
-            if m:
+            if m and not m.group(1).endswith("#4"):   # #4 = hand-driven car, not a bot
                 name = m.group(1)
                 laps.append({"w": e["w"], "car": name, "owner": name.split("#")[0], "lap": int(m.group(2)),
                              "t": int(m.group(3)) * 60 + float(m.group(4))})

@@ -22,6 +22,7 @@ const TYRE_HEX = { soft: 0xff2a2a, medium: 0xffd21f, hard: 0xf4f4f4 };
 const MOBILE = matchMedia("(max-width: 760px), (pointer: coarse)").matches;
 const v3 = { on: false, cam: "auto", shot: "tv", built: false, cars: new Map(), orbit: { yaw: 0.8, pitch: 0.55, dist: 40 } };
 window.v3 = v3;
+v3.setCam = (k) => setCam(k); v3.set3d = (on) => set3d(on);
 let renderer, composer, scene, camera, sky, sunLight, carProto = null, tvCams = [], gantryLights = [];
 let smooth = null, lastT = performance.now();
 const stage = document.getElementById("stage");
@@ -576,7 +577,7 @@ function drawTag(m, c, isSel) {
   const x = m.lc.getContext("2d"), w = m.lc.width, h = m.lc.height;
   x.clearRect(0, 0, w, h);
   x.font = "700 34px 'Titillium Web', -apple-system, sans-serif";
-  const name = (multi() ? c.name : (c.owner || c.name) || "").toUpperCase(), pos = String(c.pos ?? "–");
+  const name = (c.human ? (c.owner || "") + " · LIVE" : multi() ? c.name : (c.owner || c.name) || "").toUpperCase(), pos = String(c.pos ?? "–");
   const tw = x.measureText(name).width, bw = Math.min(w - 4, tw + 92);
   const x0 = (w - bw) / 2;
   x.fillStyle = isSel ? "rgba(255,255,255,0.95)" : "rgba(12,14,19,0.82)";
@@ -593,7 +594,7 @@ const multi = () => ((latest && latest.cars_per_player) || 1) > 1;
 const director = { until: 0, shot: "tv", car: null };
 function curShot() { return v3.cam === "auto" ? director.shot : v3.cam; }
 function runDirector(cars, now) {
-  if (v3.cam !== "auto" || now < director.until || !cars.length) return;
+  if (v3.cam !== "auto" || now < director.until || !cars.length || (window.pwDrive && window.pwDrive.on)) return;
   const ranked = cars.filter((c) => c.pos != null && c.st === "track").sort((a, b) => a.pos - b.pos);
   let pick = ranked[0] || cars[0];
   // closest fight on track (by straight-line distance between consecutive cars)
@@ -664,7 +665,7 @@ function updateHud(c) {
   const kmh = Math.round((c.v || 0) * 3.6), gear = kmh < 5 ? "N" : Math.min(8, 1 + Math.floor(kmh / 44));
   const wear = Math.round((1 - (c.wear || 0)) * 100), ty = (c.tyre || "medium")[0].toUpperCase();
   const st = c.st && c.st !== "track" ? `<span class="h-flag">${c.st === "pit" || c.st === "boxed" ? "PIT" : esc(c.st.toUpperCase())}</span>` : c.drs ? '<span class="h-flag drs">DRS</span>' : "";
-  hud.innerHTML = `<div class="h-id"><span class="h-pos">${c.pos ?? "–"}</span><i style="background:${c.color}"></i><b>${esc((multi() ? c.name : c.owner || c.name).toUpperCase())}</b>${st}</div>
+  hud.innerHTML = `<div class="h-id"><span class="h-pos">${c.pos ?? "–"}</span><i style="background:${c.color}"></i><b>${esc((c.human ? c.owner + " · LIVE" : multi() ? c.name : c.owner || c.name).toUpperCase())}</b>${st}</div>
     <div class="h-main">
       <div class="h-speed"><b>${kmh}</b><small>KM/H</small></div>
       <div class="h-gear">${gear}</div>
@@ -703,6 +704,7 @@ function drawMini(cars) {
 // ---------------------------------------------------------- timing tower + race-control ticker
 function shortName(c) {
   const o = (c.owner || c.name || "").toUpperCase();
+  if (c.human) return `${o.slice(0, 3)}<em class="live">LIVE</em>`;
   return multi() ? `${o.slice(0, 3)}<em>${c.num ?? ""}</em>` : o.slice(0, 3);
 }
 function updateTower(cars) {
@@ -724,7 +726,7 @@ function updateTower(cars) {
   });
   if (multi()) {
     const pts = new Map();
-    for (const c of rows) { const t = pts.get(c.owner) || { o: c.owner, col: c.color, p: 0 }; t.p += rows.length - c.pos + 1; pts.set(c.owner, t); }
+    for (const c of rows) { if (c.human) continue; const t = pts.get(c.owner) || { o: c.owner, col: c.color, p: 0 }; t.p += rows.length - c.pos + 1; pts.set(c.owner, t); }
     const tl = [...pts.values()].sort((a, b) => b.p - a.p);
     html += `<div class="tw-h sub"><span>TEAMS</span></div>` + tl.map((t, i) => `<div class="tw-r team"><span class="p">${i + 1}</span><i style="background:${t.col}"></i><b>${esc(t.o.toUpperCase().slice(0, 8))}</b><span class="g">${t.p} pts</span></div>`).join("");
   }

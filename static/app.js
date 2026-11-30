@@ -460,6 +460,7 @@ function updateBoard(s) {
   }).join("");
   const teams = new Map();
   for (const c of s.cars) {
+    if (c.human) continue;   // hand-driven cars don't score team points
     const t = teams.get(c.owner) || { owner: c.owner, color: c.color, laps: 0, best: null, pts: 0 };
     const pos = posOf(c);
     if (pos != null) t.pts += s.cars.length - pos + 1;   // team score: each car scores how many places it is from last (last = 1)
