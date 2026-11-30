@@ -577,11 +577,18 @@ async function api(path, body, method = "POST") {
 }
 // live feed: WebSocket (works through Cloudflare tunnels), falling back to polling
 let lastEv = 0, liveOk = false;
-function feed(s) { liveOk = true; for (const c of s.cars) { if (!c.owner) c.owner = String(c.name).split("#")[0]; if (!c.num) c.num = 1; } if (s.ev) lastEv = s.ev; onSnap(s); }
+function feed(s) {
+  liveOk = true;
+  const prev = latest ? new Map(latest.cars.map((c) => [c.id, c])) : null;
+  for (const c of s.cars) {
+    if (!c.owner) c.owner = String(c.name).split("#")[0]; if (!c.num) c.num = 1;
+    if (!c.lidar && prev && prev.get(c.id)) { c.lidar = prev.get(c.id).lidar; c.lhit = prev.get(c.id).lhit; }   // lidar comes 6x/s
+  } if (s.ev) lastEv = s.ev; onSnap(s); }
 function connectLive() {
   const base = API || location.origin;
   let ws;
   try { ws = new WebSocket(base.replace(/^http/, "ws") + "/api/ws"); } catch { return startPolling(); }
+  window.pwWS = ws;   // drive.js sends hand-driving inputs up this socket
   let opened = false;
   const giveUp = setTimeout(() => { if (!opened) { try { ws.close(); } catch {} startPolling(); } }, 6000);
   ws.onopen = () => { opened = true; clearTimeout(giveUp); };

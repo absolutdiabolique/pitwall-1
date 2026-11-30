@@ -1902,6 +1902,8 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     if op == 0x9:
                         send(data, 0xA)
+                    elif op == 0x1 and ln < 2048:
+                        ws_input(data, who)
             except Exception:
                 pass
             closed.set()
@@ -1915,11 +1917,16 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 sock.sendall(head + payload)
 
+        who = [None]   # user this socket is authenticated as (for drive inputs)
         threading.Thread(target=reader, daemon=True).start()
         last_ev = max(0, EV_ID[0] - 30)
+        n = 0
         try:
             while not closed.is_set():
                 snap, last_ev = live_payload(last_ev)
+                n += 1
+                if n % 5:   # lidar is only drawn for one car; send it 6x/s instead of 30x/s
+                    snap["cars"] = [{k: v for k, v in c.items() if k not in ("lidar", "lhit")} for c in snap["cars"]]
                 send(json.dumps(snap, separators=(",", ":")).encode())
                 time.sleep(1.0 / NET_HZ)
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -1952,6 +1959,29 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(1.0 / NET_HZ)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+
+
+def ws_input(data, who):
+    """Client -> server over the live socket: {"auth": token} once, then {"d": [throttle, brake, steer, drs, pit]}."""
+    try:
+        msg = json.loads(data)
+    except Exception:
+        return
+    if "auth" in msg:
+        with SESS_LOCK:
+            who[0] = SESSIONS.get(hashlib.sha256(str(msg["auth"]).encode()).hexdigest())
+        return
+    d = msg.get("d")
+    if not who[0] or not isinstance(d, list) or len(d) < 3:
+        return
+    car = SIM.human_car(who[0])
+    if not car:
+        return
+    car.worker.input({"t": d[0], "b": d[1], "s": d[2], "drs": d[3] if len(d) > 3 else 0, "pit": d[4] if len(d) > 4 else False})
+    with SIM.lock:   # apply now instead of waiting for the next 20 Hz control tick
+        with car.worker.lock:
+            c = dict(car.worker.latest)
+        SIM.apply_controls(car, c)
 
 
 def live_payload(last_ev):

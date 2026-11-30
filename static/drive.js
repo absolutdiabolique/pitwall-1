@@ -26,7 +26,7 @@ async function start() {
   btn.disabled = true;
   try {
     const r = await api("/api/drive/start", {});
-    D.on = true; D.id = r.id; D.thr = D.brk = D.str = 0; D.pit = false;
+    D.on = true; D.id = r.id; D.thr = D.brk = D.str = 0; D.pit = false; D.seen = false;
     selected = r.id;
     if (window.v3) { v3.set3d(true); v3.setCam("chase"); }
     pad.hidden = false; btn.textContent = "Stop"; btn.classList.add("on");
@@ -56,7 +56,8 @@ setInterval(() => {
   const now = performance.now(), dt = Math.min(0.2, (now - last) / 1000); last = now;
   if (!D.on) return;
   const me = latest && latest.cars.find((c) => c.id === D.id);
-  if (latest && !me) { D.on = false; pad.hidden = true; btn.textContent = "Drive"; btn.classList.remove("on"); return toast("Your hand-driven car is back in the garage"); }
+  if (me) D.seen = true;
+  if (latest && !me && D.seen) { D.on = false; pad.hidden = true; btn.textContent = "Drive"; btn.classList.remove("on"); return toast("Your hand-driven car is back in the garage"); }
   if (selected !== D.id) selected = D.id;
   const k = (n) => D.keys.has(n) || D.touch[n];
   const v = me ? me.v : 0;
@@ -67,8 +68,14 @@ setInterval(() => {
   const want = ((k("l") ? 1 : 0) - (k("r") ? 1 : 0)) * lock;
   D.str += (want - D.str) * Math.min(1, dt * (want === 0 ? 9 : 5));
   if (me && me.st !== "track" && D.pit) D.pit = false;   // request handled
+  const ws = window.pwWS, ctrl = [+D.thr.toFixed(3), +D.brk.toFixed(3), +D.str.toFixed(3), k("drs") ? 100 : 0, D.pit];
+  if (ws && ws.readyState === 1) {   // fast path: straight up the live socket
+    if (D.authed !== ws) { ws.send(JSON.stringify({ auth: auth.token })); D.authed = ws; }
+    ws.send(JSON.stringify({ d: ctrl }));
+    return;
+  }
   if (D.inflight > 1) return;
   D.inflight++;
-  api("/api/drive", { t: +D.thr.toFixed(3), b: +D.brk.toFixed(3), s: +D.str.toFixed(3), drs: k("drs") ? 100 : 0, pit: D.pit })
+  api("/api/drive", { t: ctrl[0], b: ctrl[1], s: ctrl[2], drs: ctrl[3], pit: ctrl[4] })
     .catch(() => {}).finally(() => { D.inflight--; });
-}, 50);
+}, 33);

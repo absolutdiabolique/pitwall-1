@@ -620,7 +620,7 @@ function place(c, dt) {
   let fov = 60, want, target, lerpK = 1;
   const shot = c ? curShot() : "orbit";
   switch (shot) {
-    case "chase": want = pos.clone().addScaledVector(fwd, -10.5).add(tmp.set(0, 3.0, 0)); target = pos.clone().addScaledVector(fwd, 7).add(tmp.set(0, 1.1, 0)); fov = 58; lerpK = 1 - Math.exp(-dt * 7); break;
+    case "chase": want = pos.clone().addScaledVector(fwd, -10.5).add(tmp.set(0, 3.0, 0)); target = pos.clone().addScaledVector(fwd, 7).add(tmp.set(0, 1.1, 0)); fov = 58; lerpK = 1 - Math.exp(-dt * (window.pwDrive && pwDrive.on ? 18 : 7)); break;
     case "cockpit": want = pos.clone().addScaledVector(fwd, -0.55).add(tmp.set(0, 0.98, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -0.6, 0)); fov = 78; break;
     case "tcam": want = pos.clone().addScaledVector(fwd, -1.05).add(tmp.set(0, 1.32, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -1.1, 0)); fov = 64; break;
     case "wheel": want = pos.clone().addScaledVector(fwd, -0.9).addScaledVector(side, 1.05).add(tmp.set(0, 0.42, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, 0.1, 0)); fov = 70; break;
@@ -773,6 +773,7 @@ function onResize() {
 window.addEventListener("resize", onResize);
 
 let hudAt = 0, miniAt = 0, towerAt = 0;
+const dr = new WeakMap();
 function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
@@ -782,6 +783,17 @@ function loop(now) {
   if (Math.abs(canvas.width - Math.round(r.width * renderer.getPixelRatio())) > 1) onResize();
   const simNow = now / 1000 * clock.rate + clock.offset;
   const cars = interpCars(simNow - 0.09 * Math.max(clock.rate, 0.0001));
+  // your own hand-driven car: no smoothing delay; dead-reckon from the newest snapshot to now
+  if (window.pwDrive && pwDrive.on && snaps.length) {
+    const nb = snaps[snaps.length - 1], mine = nb.cars.find((c) => c.id === pwDrive.id), i = cars.findIndex((c) => c.id === pwDrive.id);
+    if (mine && i >= 0) {
+      const ahead = Math.max(0, Math.min(0.25, simNow - nb.t + 0.03)), m = dr.get(mine) || { h: mine.h };
+      const turn = (mine.str || 0) * Math.min(1, (mine.v || 0) / 30) * 0.9;   // rough yaw rate from steering
+      const h = mine.h + turn * ahead;
+      cars[i] = Object.assign({}, mine, { x: mine.x + Math.cos((mine.h + h) / 2) * mine.v * ahead, y: mine.y + Math.sin((mine.h + h) / 2) * mine.v * ahead, h });
+      dr.set(mine, m);
+    }
+  }
   runDirector(cars, now);
   syncCars(cars, dt);
   const sel = cars.find((c) => c.id === selected);
