@@ -1056,11 +1056,15 @@ class Sim:
         c.grid_hold = False
         c.flying = False
 
-    def form_grid(self, cars):
-        """Line everyone up behind the start line in qualifying order (2 wide, staggered) and hold them."""
+    def form_grid(self, cars, order=None):
+        """Line everyone up behind the start line (2 wide, staggered) and hold them. Qualifying order
+        unless an explicit order is given."""
         self.drop_all_humans()
         cars = [c for c in cars if c.num != HUMAN_NUM]
-        order = sorted(cars, key=lambda c: (self.quali.get(c.name, 1e9), c.owner, c.num))
+        if order is None:
+            order = sorted(cars, key=lambda c: (self.quali.get(c.name, 1e9), c.owner, c.num))
+        else:
+            order = [c for c in order if c.num != HUMAN_NUM]
         STATS.clear()
         for i, c in enumerate(order):
             s0 = (L - 14.0 - 9.0 * i) % L
@@ -1881,6 +1885,37 @@ class Handler(BaseHTTPRequestHandler):
                 SIM.quali_cur = None
                 SIM.form_grid(list(SIM.cars.values()))
             return self._send(200, {"ok": True, "start_at": SIM.start_at})
+        if path in ("/api/admin/standing_start", "/api/admin/color"):
+            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
+            got = self.headers.get("Authorization", "")[7:].strip()
+            if not want or not hmac.compare_digest(got.encode(), want.encode()):
+                return self._send(403, {"error": "forbidden"})
+            if path == "/api/admin/color":   # {user, color: "#rrggbb"}: recolour a player's cars live
+                who, col = str(data.get("user", "")).strip().lower(), str(data.get("color", "")).strip().lower()
+                if who not in ACCOUNTS or not re.match(r"^#[0-9a-f]{6}$", col):
+                    return self._send(400, {"error": "need an existing user and a #rrggbb colour"})
+                with ACC_LOCK:
+                    ACCOUNTS[who]["color"] = col
+                    save_json(ACCOUNTS_FILE, ACCOUNTS)
+                with SIM.lock:
+                    for c in SIM.team(who, humans=True):
+                        c.color = col
+                event("info", "%s has a new colour" % who)
+                return self._send(200, {"ok": True})
+            # {back: [users]}: reset every lap count and line up a standing start in random order,
+            # those players' cars at the back. Lights out on the next 5-minute mark.
+            back = {str(u).strip().lower() for u in (data.get("back") or [])}
+            with SIM.lock:
+                SIM.quali_cur = None
+                SIM.quali = {}
+                cars = [c for c in SIM.cars.values() if c.num != HUMAN_NUM]
+                front = [c for c in cars if c.owner not in back]
+                rear = [c for c in cars if c.owner in back]
+                random.shuffle(front); random.shuffle(rear)
+                SIM.form_grid(cars, order=front + rear)
+            save_stats()
+            save_live()
+            return self._send(200, {"ok": True, "start_at": SIM.start_at, "grid": [c.name for c in front + rear]})
         if path == "/api/admin/kick":
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             got = self.headers.get("Authorization", "")[7:].strip()

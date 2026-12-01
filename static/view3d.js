@@ -937,6 +937,7 @@ function syncCars(cars, dt) {
     seen.add(c.id);
     let m = v3.cars.get(c.id);
     if (!m) { m = newCar(c); v3.cars.set(c.id, m); }
+    if (c.color && c.color !== m.color) { m.color = c.color; m.dirty = true; m.tag = ""; }   // recoloured live
     if (m.dirty) { if (carProto) buildCarMeshes(m, m.color); else if (!m.body) simpleCar(m, m.color); }
     m.g.position.set(c.x, 0, -c.y);
     m.g.rotation.y = c.h;
