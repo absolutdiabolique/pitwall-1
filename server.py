@@ -5,6 +5,8 @@ Run:  python3 manage.py init      (creates accounts, once)
       python3 server.py           then open http://localhost:8765
 """
 import base64
+import collections
+import gzip
 import hashlib
 import hmac
 import json
@@ -15,11 +17,13 @@ import random
 import re
 import select
 import signal
+import struct
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import zlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, unquote, parse_qs
 
@@ -50,6 +54,9 @@ PORT = int(os.environ.get("PORT", "8765"))
 PHYS_HZ = 120
 CTRL_HZ = 20
 NET_HZ = 30
+TAU = 2 * math.pi
+FAST_HZ = 10        # live stream: compact binary positions this often (20 Hz for a socket that is hand-driving)
+SLOW_DT = 1.0       # ...and the full compressed state once a second
 
 # ---------------- car physics parameters (also handed to bots) ----------------
 P = {
@@ -141,31 +148,41 @@ def event(kind, text, **extra):
         EV_LOG.append(dict(EVENTS[-1], w=round(time.time(), 2)))
 
 
-# ---------------- bot worker (one subprocess per car) ----------------
-class Worker:
-    def __init__(self, car):
-        self.car = car
+# ---------------- bot processes (one sandboxed subprocess per player) ----------------
+# A player's cars all run the same script, so one process hosts all of them: each car gets its own
+# namespace (globals) inside it. One JSON parse of the world per tick per player instead of per car,
+# and a third of the processes (memory is most of the hosting bill).
+HOSTS = {}                       # (owner, script path) -> BotHost
+HOSTS_LOCK = threading.Lock()
+
+
+class BotHost:
+    def __init__(self, key):
+        self.key = key
+        self.owner, self.path = key
+        self.workers = {}        # car id -> Worker
         self.proc = None
-        self.lock = threading.Lock()
-        self.latest = None      # latest controls dict
+        self.gen = 0
         self.busy_since = None
-        self.pending_tick = None
-        self.error = None
-        self.log = []
-        self.ms = 0.0
-        self.generation = 0
+        self.dirty = False
         self.alive = False
 
-    def start(self):
-        self.stop()
-        self.generation += 1
-        gen = self.generation
-        self.error = None
-        self.log = []
+    def spawn(self):
+        """(Re)start the process with the current set of cars. Called from the sim loop (under SIM.lock)."""
+        self.kill()
+        self.dirty = False
+        self.gen += 1
+        gen = self.gen
         self.busy_since = None
+        ws = list(self.workers.values())
+        if not ws:
+            return
+        for w in ws:
+            with w.lock:
+                w.error, w.log = None, []
         try:
             self.proc = subprocess.Popen(
-                bot_command(self.car.path),
+                bot_command(self.path),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 cwd=ROOT, text=True, bufsize=1,
                 env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
@@ -173,13 +190,15 @@ class Worker:
                      "PITWALL_GUARD": "1" if _linux_bot_user() else "0"},
                 **bot_popen_extra())
         except Exception as e:
-            self.error = "failed to start: %s" % e
+            for w in ws:
+                w.error = "failed to start: %s" % e
             return
         init = {"type": "init", "track": GEOM, "params": P, "tyres": {k: {"grip": v[0], "wear_rate": v[1]} for k, v in TYRES.items()},
-                "car_id": self.car.id, "name": self.car.name}
+                "cars": [{"car_id": w.car.id, "name": w.car.name} for w in ws],
+                "car_id": ws[0].car.id, "name": ws[0].car.name}
         if _linux_bot_user():   # the bot user can't read the data volume, so send the code itself
             try:
-                with open(self.car.path) as f:
+                with open(self.path) as f:
                     init["code"] = f.read()
             except Exception as e:
                 init["code"] = "raise RuntimeError(%r)" % ("could not read script: %s" % e)
@@ -187,50 +206,48 @@ class Worker:
             self.proc.stdin.write(json.dumps(init) + "\n")
             self.proc.stdin.flush()
         except Exception as e:
-            self.error = "init failed: %s" % e
+            for w in ws:
+                w.error = "init failed: %s" % e
         self.alive = True
         threading.Thread(target=self._reader, args=(self.proc, gen), daemon=True).start()
         threading.Thread(target=self._stderr, args=(self.proc, gen), daemon=True).start()
 
     def _reader(self, proc, gen):
         for line in proc.stdout:
-            if gen != self.generation:
+            if gen != self.gen:
                 return
             try:
                 msg = json.loads(line)
             except Exception:
                 continue
-            with self.lock:
-                if msg.get("type") == "fatal":
-                    self.error = msg.get("error", "fatal error")
-                    self.latest = None
-                    continue
-                if msg.get("type") == "ready":
-                    continue
-                self.busy_since = None
-                self.ms = msg.get("ms", 0.0)
-                if msg.get("log"):
-                    self.log = (self.log + msg["log"].rstrip("\n").split("\n"))[-12:]
-                if "error" in msg and msg["error"]:
-                    self.error = msg["error"]
-                    self.latest = None
-                else:
-                    self.error = None
-                    self.latest = msg.get("controls") or {}
-        if gen == self.generation:
+            if msg.get("type") == "fatal":
+                for w in list(self.workers.values()):
+                    with w.lock:
+                        w.error, w.latest = msg.get("error", "fatal error"), None
+                continue
+            if msg.get("type") == "ready":
+                continue
+            self.busy_since = None
+            for cid, r in (msg.get("r") or {}).items():
+                w = self.workers.get(int(cid))
+                if w:
+                    w.result(r)
+        if gen == self.gen:
             self.alive = False
-            if not self.error:
-                self.error = "bot process exited"
+            for w in list(self.workers.values()):
+                if not w.error:
+                    w.error = "bot process exited"
 
     def _stderr(self, proc, gen):
         for line in proc.stderr:
-            if gen != self.generation:
+            if gen != self.gen:
                 return
-            with self.lock:
-                self.log = (self.log + ["[stderr] " + line.rstrip()])[-12:]
+            for w in list(self.workers.values()):
+                with w.lock:
+                    w.log = (w.log + ["[stderr] " + line.rstrip()])[-12:]
 
     def ready(self):
-        return self.alive and self.busy_since is None
+        return self.alive and not self.dirty and self.busy_since is None
 
     def send(self, line):
         if not self.alive:
@@ -241,25 +258,100 @@ class Worker:
             self.proc.stdin.flush()
         except Exception as e:
             self.alive = False
-            self.error = "pipe broken: %s" % e
+            for w in list(self.workers.values()):
+                w.error = "pipe broken: %s" % e
 
     def check_hang(self):
         if self.busy_since and time.time() - self.busy_since > 3.0:
-            self.error = "drive() took > 3 s — restarted the bot"
-            event("error", "%s: bot timed out, restarting" % self.car.name, car=self.car.id)
-            err = self.error
-            self.start()
-            self.error = err
+            event("error", "%s: bot timed out, restarting" % self.owner)
+            self.spawn()
+            for w in list(self.workers.values()):
+                w.error = "drive() took > 3 s — restarted the bot"
 
-    def stop(self):
-        self.generation += 1
+    def kill(self):
+        self.gen += 1
         self.alive = False
         if self.proc:
             try:
                 self.proc.kill()
+                self.proc.wait(timeout=2)
             except Exception:
                 pass
             self.proc = None
+
+
+def spawn_dirty_hosts():
+    with HOSTS_LOCK:
+        hosts = [h for h in HOSTS.values() if h.dirty]
+    for h in hosts:
+        h.spawn()
+
+
+class Worker:
+    """One car's handle on its player's BotHost: latest controls, error, log, timing."""
+    def __init__(self, car):
+        self.car = car
+        self.host = None
+        self.lock = threading.Lock()
+        self.latest = None      # latest controls dict
+        self.error = None
+        self.log = []
+        self.ms = 0.0
+        self.busy_since = None
+
+    @property
+    def alive(self):
+        return bool(self.host and self.host.alive)
+
+    def start(self):
+        """(Re)start this car's bot. The player's process restarts on the next control tick, with all their cars."""
+        key = (self.car.owner, self.car.path)
+        with HOSTS_LOCK:
+            if self.host and self.host.key != key:
+                self._leave()
+            h = HOSTS.get(key)
+            if h is None:
+                h = HOSTS[key] = BotHost(key)
+            h.workers[self.car.id] = self
+            h.dirty = True
+            self.host = h
+
+    def _leave(self):
+        h, self.host = self.host, None
+        if h:
+            h.workers.pop(self.car.id, None)
+            if h.workers:
+                h.dirty = True
+            else:
+                HOSTS.pop(h.key, None)
+                h.kill()
+
+    def stop(self):
+        with HOSTS_LOCK:
+            self._leave()
+
+    def result(self, msg):
+        with self.lock:
+            self.ms = msg.get("ms", 0.0)
+            if msg.get("log"):
+                self.log = (self.log + msg["log"].rstrip("\n").split("\n"))[-12:]
+            if msg.get("error"):
+                self.error = msg["error"]
+                self.latest = None
+            else:
+                self.error = None
+                self.latest = msg.get("controls") or {}
+
+    def ready(self):
+        return bool(self.host and self.host.ready())
+
+    def send(self, line):
+        if self.host:
+            self.host.send(line)
+
+    def check_hang(self):
+        if self.host:
+            self.host.check_hang()
 
 
 HUMAN_NUM = 4   # each player's hand-driven car is owner#4
@@ -1130,6 +1222,7 @@ class Sim:
             if self.ctrl_acc >= 1.0 / CTRL_HZ:
                 self.ctrl_acc -= 1.0 / CTRL_HZ
                 self.tick += 1
+                spawn_dirty_hosts()
                 ready = []
                 for car in cars:
                     w = car.worker
@@ -1143,8 +1236,16 @@ class Sim:
                         ready.append(w)
                 if ready:
                     line = self.world_line(cars)
-                    for w in ready:
-                        w.send(line)
+                    sent = set()
+                    for w in ready:   # one line per player process, not per car
+                        h = getattr(w, "host", None)
+                        if h is None:   # stand-in workers (tools/harness.py) take the line directly
+                            w.send(line)
+                            continue
+                        if h in sent:
+                            continue
+                        sent.add(h)
+                        h.send(line)
 
             if self.phase == "quali" and time.time() >= self.start_at:
                 self.quali_tick(cars)
@@ -1243,10 +1344,6 @@ class Sim:
     def _snapshot(self, now):
         with self.lock:
             cars = self.rank()
-            for c in cars:                              # lidar rays for the UI only
-                if now - getattr(c, "lidar_at", 0) > 0.1:
-                    c.lidar_at = now
-                    lidar_scan(c, cars)
             out = []
             for c in cars:
                 w = c.worker
@@ -1264,13 +1361,10 @@ class Sim:
                     "ghost": c.ghost, "surf": c.surface, "pitreq": c.pit_req, "stops": c.pit_stops,
                     "glat": round(c.a_lat / 9.81, 2), "glong": round(c.a_long / 9.81, 2),
                     "err": bool(err), "ms": round(ms, 2), "alive": alive, "human": isinstance(w, HumanWorker),
-                    "lidar": [round(d, 1) for d in c.lidar],
-                    "lhit": "".join({"edge": "e", "wall": "w", "car": "c"}.get(k, "-") for k in c.lidar_hit),
                 })
-            sparks, self.sparks = self.sparks, []
             return {"t": round(self.t, 3), "paused": self.paused, "speed": self.speed, "rate": round(self.rate, 2), "start_at": self.start_at, "now": time.time(), "phase": self.phase, "cars_per_player": CARS_PER_PLAYER,
                     "quali": self.quali, "qcur": self.quali_cur, "qorder": self.quali_order,
-                    "qfly": bool(self.cars[self.quali_cur].flying) if self.quali_cur in self.cars else False, "cars": out, "sparks": sparks}
+                    "qfly": bool(self.cars[self.quali_cur].flying) if self.quali_cur in self.cars else False, "cars": out, "sparks": []}
 
     def run(self):
         """Fixed-step physics at PHYS_HZ, run self.speed times faster than real time when the CPU allows.
@@ -1528,6 +1622,8 @@ def recorder():
             if FROZEN.is_set():
                 continue
             with SIM.lock:
+                if len(SIM.sparks) > 200:   # nobody watching: don't let unsent sparks pile up
+                    del SIM.sparks[:-200]
                 rows, idn = [], {}
                 SIM.rank()
                 for c in sorted(SIM.cars.values(), key=lambda c: c.id):
@@ -1603,9 +1699,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
             body = body.encode()
+        gz = len(body) > 1200 and "gzip" in self.headers.get("Accept-Encoding", "")
+        if gz:
+            body = gzip.compress(body, 6)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Cache-Control", "no-store")
         self._cors()
         self.end_headers()
@@ -1632,6 +1734,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, GEOM)
         if path == "/api/admin/export":
             return self._export()
+        if path == "/api/admin/events":   # Discord poster: only the events it hasn't seen (?off=<bytes it has>)
+            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
+            if not want or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + want):
+                return self._send(404, {"error": "not found"})
+            off = int(num(parse_qs(urlparse(self.path).query).get("off", ["0"])[0]))
+            out = {"size": 0, "events": "", "cars": ""}
+            try:
+                with open(os.path.join(REPLAY_DIR, "events.jsonl"), "rb") as f:
+                    f.seek(0, 2)
+                    out["size"] = f.tell()
+                    if off > out["size"]:   # file was replaced: start over
+                        off, out["reset"] = 0, True
+                    f.seek(off)
+                    data = f.read(8_000_000)
+                    data = data[:data.rfind(b"\n") + 1]   # whole lines only
+                    out["events"], out["size"] = data.decode("utf-8", "replace"), off + len(data)
+                with open(os.path.join(REPLAY_DIR, "cars.jsonl")) as f:
+                    out["cars"] = f.read()
+            except FileNotFoundError:
+                pass
+            return self._send(200, out)
         if path == "/api/params":
             return self._send(200, {"params": P, "tyres": TYRES})
         if path == "/api/stream":
@@ -1917,18 +2040,27 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 sock.sendall(head + payload)
 
-        who = [None]   # user this socket is authenticated as (for drive inputs)
+        who = [None, None]   # [user this socket is authenticated as (drive inputs), car id it wants lidar for]
         threading.Thread(target=reader, daemon=True).start()
         last_ev = max(0, EV_ID[0] - 30)
-        n = 0
+        v2 = "v=2" in (urlparse(self.path).query or "")
         try:
+            if not v2:   # a stale cached page: plain JSON, 2x/s, until it reloads
+                while not closed.is_set():
+                    snap, last_ev = live_payload(last_ev)
+                    send(json.dumps(snap, separators=(",", ":")).encode())
+                    time.sleep(0.5)
+            seq, next_slow = SPARK_SEQ[0], 0.0
             while not closed.is_set():
-                snap, last_ev = live_payload(last_ev)
-                n += 1
-                if n % 5:   # lidar is only drawn for one car; send it 6x/s instead of 30x/s
-                    snap["cars"] = [{k: v for k, v in c.items() if k not in ("lidar", "lhit")} for c in snap["cars"]]
-                send(json.dumps(snap, separators=(",", ":")).encode())
-                time.sleep(1.0 / NET_HZ)
+                now = time.monotonic()
+                if now >= next_slow:
+                    body, last_ev = slow_frame(last_ev)
+                    send(body, 0x2)
+                    next_slow = now + SLOW_DT
+                tail, seq = fast_tail(seq, who[1])
+                send(fast_frame() + tail, 0x2)
+                driving = who[0] and SIM.human_car(who[0]) is not None
+                time.sleep(1.0 / (20 if driving else FAST_HZ))
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         closed.set()
@@ -1956,7 +2088,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                 self.wfile.flush()
                 n += 1
-                time.sleep(1.0 / NET_HZ)
+                time.sleep(0.5)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
@@ -1966,6 +2098,9 @@ def ws_input(data, who):
     try:
         msg = json.loads(data)
     except Exception:
+        return
+    if "sel" in msg:   # which car's lidar this viewer draws (None = lidar off)
+        who[1] = int(msg["sel"]) if isinstance(msg["sel"], (int, float)) else None
         return
     if "auth" in msg:
         with SESS_LOCK:
@@ -1982,6 +2117,73 @@ def ws_input(data, who):
         with car.worker.lock:
             c = dict(car.worker.latest)
         SIM.apply_controls(car, c)
+
+
+# ---------------- compact live stream (v2) ----------------
+# Bandwidth is what costs money on the host, so the browser gets:
+#   type 1 (binary, FAST_HZ): t + per car id/x/y/heading/speed/pedals/steer, new sparks, lidar of the ONE car it is looking at
+#   type 2 (binary, 1 Hz):    deflate-raw JSON of the full snapshot + new events
+FAST_CAR = struct.Struct("<IffHhbBb")       # 19 bytes per car
+FAST_HEAD = struct.Struct("<BdH")
+SPARKS = collections.deque(maxlen=400)       # (seq, x, y, p)
+SPARK_SEQ = [0]
+_FAST = [0.0, b""]
+_FAST_LOCK = threading.Lock()
+_HIT = {"edge": "e", "wall": "w", "car": "c"}
+
+
+def _q(v, k, lo, hi):
+    return max(lo, min(hi, int(round(v * k))))
+
+
+def fast_frame():
+    """Shared by every viewer: rebuilt at most 40x/s however many sockets are open."""
+    now = time.perf_counter()
+    with _FAST_LOCK:
+        if now - _FAST[0] < 1 / 40:
+            return _FAST[1]
+        with SIM.lock:
+            cars = SIM.rank()
+            new, SIM.sparks = SIM.sparks, []
+            parts = [FAST_HEAD.pack(1, SIM.t, len(cars))]
+            for c in cars:
+                parts.append(FAST_CAR.pack(c.id, c.x, c.y, int((c.h % TAU) / TAU * 65536) & 0xFFFF, _q(c.speed, 100, -32768, 32767),
+                                           _q(c.throttle, 127, -127, 127), _q(c.brake, 255, 0, 255), _q(c.steer, 127, -127, 127)))
+        for sp in new:
+            SPARK_SEQ[0] += 1
+            SPARKS.append((SPARK_SEQ[0], sp["x"], sp["y"], sp["p"]))
+        _FAST[0], _FAST[1] = now, b"".join(parts)
+        return _FAST[1]
+
+
+def fast_tail(seq, sel):
+    """Per viewer: sparks it hasn't seen yet + lidar for the car it has selected (sel = car id or None)."""
+    sps = [sp for sp in list(SPARKS) if sp[0] > seq][-40:]
+    if sps:
+        seq = sps[-1][0]
+    out = [struct.pack("<B", len(sps))] + [struct.pack("<ffB", x, y, _q(p, 255, 0, 255)) for _, x, y, p in sps]
+    car = None
+    if sel:
+        now = time.perf_counter()
+        with SIM.lock:
+            cars = list(SIM.cars.values())
+            car = next((c for c in cars if c.id == sel), None)
+            if car and now - getattr(car, "lidar_at", 0) > 0.1:
+                car.lidar_at = now
+                lidar_scan(car, cars)
+    if car:
+        out.append(struct.pack("<I", car.id))
+        out.append(struct.pack("<%dH" % LIDAR_RAYS, *[_q(d, 10, 0, 65535) for d in car.lidar]))
+        out.append("".join(_HIT.get(k, "-") for k in car.lidar_hit).encode())
+    else:
+        out.append(struct.pack("<I", 0))
+    return b"".join(out), seq
+
+
+def slow_frame(last_ev):
+    snap, last_ev = live_payload(last_ev)
+    z = zlib.compressobj(6, zlib.DEFLATED, -15)
+    return b"\x02" + z.compress(json.dumps(snap, separators=(",", ":")).encode()) + z.flush(), last_ev
 
 
 def live_payload(last_ev):

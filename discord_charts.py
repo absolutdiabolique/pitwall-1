@@ -8,7 +8,7 @@
   python3 discord_charts.py --loop 1800      # post every 30 min
 
 Secrets (gitignored): data/DISCORD_TOKEN.local.txt, data/EXPORT_TOKEN.local.txt."""
-import io, json, os, re, statistics, sys, tarfile, time, urllib.request, uuid
+import gzip, io, json, os, re, statistics, sys, tarfile, time, urllib.request, uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -35,25 +35,34 @@ def read(p):
 
 
 def api_base():
-    return re.search(r'PITWALL_API\s*=\s*"([^"]+)"', read(os.path.join(ROOT, "static", "config.js"))).group(1)
+    m = re.search(r'PITWALL_API\s*=\s*"([^"]+)"', read(os.path.join(ROOT, "static", "config.js")))
+    return m.group(1) if m else os.environ.get("PITWALL_LOCAL", "http://127.0.0.1:8765")   # server on this Mac
 
 
 # ---------------------------------------------------------------- data
 def fetch():
-    """events + car identities, straight from the race server (falls back to the local mirror)."""
+    """events + car identities. Only the events added since the last run come over the network
+    (/api/admin/events?off=<bytes we already have>); they're appended to a local cache file."""
+    cache = os.path.join(DATA, "discord_events.jsonl")
     files = {}
     try:
-        req = urllib.request.Request(api_base() + "/api/admin/export",
-                                     headers={"Authorization": "Bearer " + read(os.path.join(DATA, "EXPORT_TOKEN.local.txt")), "User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            with tarfile.open(fileobj=r, mode="r|") as tar:
-                for m in tar:
-                    if m.name in ("replay/events.jsonl", "replay/cars.jsonl"):
-                        files[m.name] = tar.extractfile(m).read().decode()
+        off = os.path.getsize(cache) if os.path.exists(cache) else 0
+        req = urllib.request.Request(api_base() + "/api/admin/events?off=%d" % off,
+                                     headers={"Authorization": "Bearer " + read(os.path.join(DATA, "EXPORT_TOKEN.local.txt")),
+                                              "User-Agent": UA, "Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+            if r.headers.get("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)
+        j = json.loads(raw)
+        with open(cache, "w" if j.get("reset") else "a") as f:
+            f.write(j["events"])
+        files["replay/events.jsonl"] = open(cache).read()
+        files["replay/cars.jsonl"] = j["cars"]
     except Exception as e:
         print("fetch failed, using local mirror:", e)
     for name in ("replay/events.jsonl", "replay/cars.jsonl"):
-        if name not in files:
+        if not files.get(name):
             files[name] = open(os.path.join(DATA, "export", "live", name)).read()
     events = [json.loads(l) for l in files["replay/events.jsonl"].splitlines() if l.strip()]
     cars = {}

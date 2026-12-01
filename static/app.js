@@ -20,6 +20,7 @@ const CAR_L = 5.6, CAR_W = 2.0;
 let T = null;                 // track geometry
 let paths = null;             // Path2D cache (world coords)
 const snaps = [];             // snapshot buffer
+const NET_DELAY = 0.2;       // render this far (sim s) behind the newest snapshot; positions arrive 10x/s
 let latest = null;
 let selected = null;          // car id
 const opts = { follow: false, lidar: true, hitbox: false, labels: true };
@@ -334,6 +335,16 @@ function interpCars(rt) {
   return b.cars.map((cb) => {
     const ca = prev.get(cb.id);
     if (!ca || Math.hypot(cb.x - ca.x, cb.y - ca.y) > 40) return cb;
+    const dt = b.t - a.t;
+    if (dt > 0 && dt < 0.4) {   // cubic Hermite along each car's velocity: smooth corners from 10 Hz samples
+      const u2 = u * u, u3 = u2 * u, h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+      const ka = ca.v * dt, kb = cb.v * dt;
+      return Object.assign({}, cb, {
+        x: h00 * ca.x + h10 * ka * Math.cos(ca.h) + h01 * cb.x + h11 * kb * Math.cos(cb.h),
+        y: h00 * ca.y + h10 * ka * Math.sin(ca.h) + h01 * cb.y + h11 * kb * Math.sin(cb.h),
+        h: lerpAngle(ca.h, cb.h, u), v: lerp(ca.v, cb.v, u),
+        thr: lerp(ca.thr || 0, cb.thr || 0, u), brk: lerp(ca.brk || 0, cb.brk || 0, u), str: lerp(ca.str || 0, cb.str || 0, u) });
+    }
     return Object.assign({}, cb, { x: lerp(ca.x, cb.x, u), y: lerp(ca.y, cb.y, u), h: lerpAngle(ca.h, cb.h, u), v: lerp(ca.v, cb.v, u) });
   });
 }
@@ -345,7 +356,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   if (!T || !paths) return;
   const simNow = now / 1000 * clock.rate + clock.offset;
-  const rt = simNow - 0.09 * Math.max(clock.rate, 0.0001);
+  const rt = simNow - NET_DELAY * Math.max(clock.rate, 0.0001);
   const cars = interpCars(rt);
   const sel = cars.find((c) => c.id === selected);
 
@@ -584,17 +595,74 @@ function feed(s) {
     if (!c.owner) c.owner = String(c.name).split("#")[0]; if (!c.num) c.num = 1;
     if (!c.lidar && prev && prev.get(c.id)) { c.lidar = prev.get(c.id).lidar; c.lhit = prev.get(c.id).lhit; }   // lidar comes 6x/s
   } if (s.ev) lastEv = s.ev; onSnap(s); }
+// v2 stream: binary type 1 = positions (10 Hz), type 2 = deflate-raw JSON full state (1 Hz). See server.py fast_frame.
+let slowSnap = null, slowMap = new Map(), pendEv = [], slowQ = Promise.resolve();
+const inflateJSON = async (buf) =>
+  JSON.parse(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text());
+function onBinary(buf, ws) {
+  const dv = new DataView(buf), type = dv.getUint8(0);
+  if (type === 2) {
+    slowQ = slowQ.then(() => inflateJSON(buf.slice(1))).then((s) => {
+      slowSnap = s; slowMap = new Map(s.cars.map((c) => [c.id, c]));
+      if (s.events && s.events.length) pendEv.push(...s.events);
+      if (s.ev) lastEv = s.ev;
+    }).catch(() => {});
+    return;
+  }
+  if (type !== 1 || !slowSnap) return;
+  let o = 1;
+  const t = dv.getFloat64(o, true), n = dv.getUint16(o + 8, true); o += 10;
+  const cars = [];
+  for (let i = 0; i < n; i++, o += 19) {
+    const base = slowMap.get(dv.getUint32(o, true));
+    if (!base) continue;   // joined since the last full update: shows up within a second
+    const c = Object.assign({}, base, {
+      x: dv.getFloat32(o + 4, true), y: dv.getFloat32(o + 8, true), h: dv.getUint16(o + 12, true) / 65536 * 2 * Math.PI,
+      v: dv.getInt16(o + 14, true) / 100, thr: dv.getInt8(o + 16) / 127, brk: dv.getUint8(o + 17) / 255, str: dv.getInt8(o + 18) / 127,
+      pos: cars.length + 1 });
+    if (base.lt != null && !slowSnap.paused) c.lt = base.lt + Math.max(0, t - slowSnap.t);
+    cars.push(c);
+  }
+  const sparks = [];
+  for (let k = dv.getUint8(o++); k > 0; k--, o += 9) sparks.push({ x: dv.getFloat32(o, true), y: dv.getFloat32(o + 4, true), p: dv.getUint8(o + 8) / 255 });
+  const lid = dv.getUint32(o, true); o += 4;
+  if (lid) {
+    const c = cars.find((x) => x.id === lid), lidar = [];
+    for (let r = 0; r < 36; r++, o += 2) lidar.push(dv.getUint16(o, true) / 10);
+    if (c) { c.lidar = lidar; c.lhit = new TextDecoder().decode(new Uint8Array(buf, o, 36)); }
+  }
+  const s = Object.assign({}, slowSnap, { t, cars, sparks, events: pendEv.splice(0) });
+  delete s.ev;
+  feed(s);
+  const want = opts.lidar && selected != null ? selected : null;   // only the car you're looking at gets lidar
+  if (want !== ws.pwSel && ws.readyState === 1) { ws.send(JSON.stringify({ sel: want })); ws.pwSel = want; }
+}
+let liveHidden = false, hideTimer = null;
+document.addEventListener("visibilitychange", () => {   // background tabs stop streaming (it's what costs money)
+  clearTimeout(hideTimer);
+  if (document.hidden) {
+    hideTimer = setTimeout(() => {
+      if (window.pwDrive && pwDrive.on) return;
+      liveHidden = true;
+      try { window.pwWS && window.pwWS.close(); } catch {}
+    }, 15000);
+  } else if (liveHidden) { liveHidden = false; connectLive(); }
+});
 function connectLive() {
+  if (liveHidden) return;
   const base = API || location.origin;
   let ws;
-  try { ws = new WebSocket(base.replace(/^http/, "ws") + "/api/ws"); } catch { return startPolling(); }
+  try { ws = new WebSocket(base.replace(/^http/, "ws") + "/api/ws?v=2"); } catch { return startPolling(); }
+  ws.binaryType = "arraybuffer";
+  ws.pwSel = undefined;
   window.pwWS = ws;   // drive.js sends hand-driving inputs up this socket
   let opened = false;
   const giveUp = setTimeout(() => { if (!opened) { try { ws.close(); } catch {} startPolling(); } }, 6000);
   ws.onopen = () => { opened = true; clearTimeout(giveUp); };
-  ws.onmessage = (m) => feed(JSON.parse(m.data));
+  ws.onmessage = (m) => (typeof m.data === "string" ? feed(JSON.parse(m.data)) : onBinary(m.data, ws));
   ws.onclose = () => {
     clearTimeout(giveUp);
+    if (liveHidden) return;
     if (!opened) return startPolling();
     setTimeout(async () => {   // dropped: the server may have moved to a new tunnel
       try { if ((await resolveApi()) !== API) return location.reload(); } catch {}
@@ -613,7 +681,7 @@ async function startPolling() {
     } catch {
       if (++fails % 10 === 0) { try { if ((await resolveApi()) !== API) return location.reload(); } catch {} }
     }
-    await new Promise((res) => setTimeout(res, 100));
+    await new Promise((res) => setTimeout(res, document.hidden ? 5000 : 300));
   }
 }
 async function boot() {
@@ -629,7 +697,7 @@ async function boot() {
   connectLive();
   requestAnimationFrame(frame);
   await refreshMe();
-  setInterval(pollMyStatus, 1000);
+  setInterval(pollMyStatus, 2000);
 }
 
 // ------------------------------------------------------------ input
@@ -646,7 +714,7 @@ window.addEventListener("mouseup", (e) => {
     const r = world.getBoundingClientRect();
     const mx = e.clientX - r.left, my = e.clientY - r.top;
     let best = null, bd = 22;
-    for (const c of interpCars(performance.now() / 1000 * clock.rate + clock.offset - 0.09 * clock.rate)) {
+    for (const c of interpCars(performance.now() / 1000 * clock.rate + clock.offset - NET_DELAY * clock.rate)) {
       const sx = (c.x - view.cx) * view.z + r.width / 2, sy = -(c.y - view.cy) * view.z + r.height / 2;
       const d = Math.hypot(sx - mx, sy - my);
       if (d < bd) { bd = d; best = c; }
@@ -723,6 +791,7 @@ async function refreshMe() {
 }
 async function pollMyStatus() {
   if (!auth.user) { myStatus = null; return; }
+  if (document.hidden) return;
   try { myStatus = await api("/api/my/status", null, "GET"); } catch { myStatus = null; }
 }
 $("#loginbtn").addEventListener("click", () => { setSignup(false); $("#login").hidden = false; $("#lg-err").hidden = true; $("#lg-user").focus(); });
