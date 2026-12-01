@@ -10,3 +10,4 @@ __pycache__/
 # private: racing bots, bot tooling, tuned lines (never public)
 fast_bots/
 tools/
+tests/.data/
