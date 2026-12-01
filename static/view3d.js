@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import { clone as skClone } from "three/addons/utils/SkeletonUtils.js";
 import { Sky } from "three/addons/objects/Sky.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
@@ -1002,8 +1003,8 @@ function drawTag(m, c, isSel) {
 
 // ---------------------------------------------------------- pit crews: mechanics with wheel guns change all four tyres in the box
 // Pure client-side theatre. The server only says "this car is in its box"; the crew, guns, jacks and tyres are drawn here,
-// timed to the 2.4 s stop. Every body part is instanced, so a whole pit lane of crews costs about a dozen draw calls.
-const CREW_MAX = MOBILE ? 3 : 8;                 // crews drawn at once (the ones nearest the camera)
+// timed to the 2.4 s stop. People are a CC0 rigged human posed by a small IK rig; tools and tyres are instanced.
+const CREW_MAX = MOBILE ? 2 : 4;                 // crews drawn at once (the ones nearest the camera): 17 skinned people each
 const crews = new Map();                         // car id -> crew state
 let crewGfx = null;
 const HUB_Y = PIV.F[1], LIFT = 0.085;
@@ -1033,11 +1034,9 @@ function buildCrewGfx() {
   const tyreG = mergeGeos([cyl(0.37, 0.37, 0.34, 22).rotateX(Math.PI / 2), cyl(0.33, 0.33, 0.36, 22).rotateX(Math.PI / 2)]);
   const ringG = mergeGeos([new THREE.RingGeometry(0.27, 0.31, 26).translate(0, 0, 0.182), new THREE.RingGeometry(0.27, 0.31, 26).rotateY(Math.PI).translate(0, 0, -0.182)]);
   crewGfx = {
-    torso: mk(new THREE.CapsuleGeometry(0.145, 0.38, 4, 10).translate(0, 0.335, 0), suit, N),
-    head: mk(new THREE.SphereGeometry(0.135, 14, 10), std({ color: 0xffffff, roughness: 0.25, metalness: 0.1 }), N),
-    visor: mk(new THREE.BoxGeometry(0.08, 0.085, 0.2).translate(0.105, 0.0, 0), std({ color: 0x0a0c10, roughness: 0.08, metalness: 0.6 }), N, false),
+    head: mk(new THREE.SphereGeometry(1, 18, 12).scale(1.05, 1, 0.95), std({ color: 0xffffff, roughness: 0.22, metalness: 0.15 }), N),
+    visor: mk(new THREE.SphereGeometry(1.03, 16, 6, Math.PI - 0.8, 1.6, 1.2, 0.55).scale(1.05, 1, 0.95), std({ color: 0x07080b, roughness: 0.05, metalness: 0.8 }), N, false),
     limb: mk(cyl(1, 1, 1, 7).translate(0, 0.5, 0), suit, N * 8 + CREW_MAX * 10),
-    foot: mk(new THREE.BoxGeometry(0.27, 0.09, 0.12).translate(0.06, 0.045, 0), std({ color: 0x111215, roughness: 0.6 }), N * 2),
     gun: mk(gunG, std({ color: 0xffffff, roughness: 0.35, metalness: 0.55 }), CREW_MAX * 4),
     jack: mk(jackG, std({ color: 0xffffff, roughness: 0.4, metalness: 0.45 }), CREW_MAX * 2),
     disc: mk(cyl(0.3, 0.3, 0.03, 22).rotateZ(Math.PI / 2), std({ color: 0xffffff, roughness: 0.4, emissive: 0xffffff, emissiveIntensity: 0.25 }), CREW_MAX),
@@ -1075,34 +1074,106 @@ function twoBone(a, b, L1, L2, pole) {   // returns [joint, end] for a two-segme
   return [a.clone().addScaledVector(dir, x).addScaledVector(perp, h), a.clone().addScaledVector(dir, d)];
 }
 const yawTo = (fx, fz) => Math.atan2(-fz, fx);   // facing vector (box frame) -> rotation about y
+// ---- the mechanics: a CC0 rigged human ("Male Base Mesh", Orange Juice Games), one skinned mesh per person.
+// Its bones are aimed by the same two-bone IK, using the model's own bone lengths. Vertex colours split it into
+// team-colour suit, dark trousers, boots and gloves; an instanced helmet + visor sits on the head bone.
+let manProto = null;
+const men = [], manMats = [];
+const _qBox = new THREE.Quaternion(), _Finv = new THREE.Matrix4(), _pq = new THREE.Quaternion(), _yq = new THREE.Quaternion();
+new GLTFLoader().load("assets/mechanic.glb", (g) => { manProto = prepMan(g.scene); }, undefined, (e) => console.warn("crew model failed to load", e));
+const bk = (n) => n.replace(/[.\s]/g, "");   // GLTFLoader strips dots from node names ("toe.L" -> "toeL")
+function findBones(o) { const b = {}; o.traverse((x) => { if (x.isBone) b[bk(x.name)] = x; if (x.isSkinnedMesh) b.__mesh = x; }); return b; }
+function prepMan(root) {
+  const b = findBones(root), mesh = b.__mesh, geo = mesh.geometry;
+  const si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight, bones = mesh.skeleton.bones;
+  const col = new Float32Array(si.count * 3);
+  for (let i = 0; i < si.count; i++) {
+    let best = 0, bw = -1;
+    for (let k = 0; k < 4; k++) { const w = sw.getComponent(i, k); if (w > bw) { bw = w; best = si.getComponent(i, k); } }
+    const n = bones[best].name;
+    const v = /^(thigh|shin)/.test(n) ? 0.06 : /^(foot|toe|heel)/.test(n) ? 0.012 : /^(hand|f_|thumb)/.test(n) ? 0.02 : 1;
+    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = v;
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  // measure the rest pose at 1.8 m tall: which way it faces, bone lengths, hip/ankle heights
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(mesh);
+  root.scale.multiplyScalar(1.8 / (box.max.y - box.min.y)); root.updateMatrixWorld(true);
+  box.setFromObject(mesh);
+  const W = (n) => b[bk(n)].getWorldPosition(new THREE.Vector3()), WQ = (n) => b[bk(n)].getWorldQuaternion(new THREE.Quaternion());
+  const f0 = W("toe.L").sub(W("foot.L"));
+  const corr = new THREE.Quaternion().setFromAxisAngle(_UP, -Math.atan2(-f0.z, f0.x));   // rotate so the model faces +x
+  const rest = {};
+  for (const [n, c] of [["spine", "spine.003"], ["thigh.L", "shin.L"], ["shin.L", "foot.L"], ["thigh.R", "shin.R"], ["shin.R", "foot.R"],
+    ["upper_arm.L", "forearm.L"], ["forearm.L", "hand.L"], ["upper_arm.R", "forearm.R"], ["forearm.R", "hand.R"], ["foot.L"], ["foot.R"], ["spine.005"]]) {
+    rest[n] = { q: corr.clone().multiply(WQ(n)), d: c ? W(c).sub(W(n)).applyQuaternion(corr).normalize() : null };
+  }
+  const len = (a, c) => W(a).distanceTo(W(c)), floor = box.min.y;
+  return { root, rest, leftSign: Math.sign(W("thigh.L").sub(W("spine")).applyQuaternion(corr).z) || -1,
+    hipH: W("spine").y - floor, ankle: W("foot.L").y - floor,
+    thigh: len("thigh.L", "shin.L"), shin: len("shin.L", "foot.L"), upper: len("upper_arm.L", "forearm.L"), fore: len("forearm.L", "hand.L") + 0.07,
+    helmet: Math.max(0.05, box.max.y - W("spine.005").y - 0.115) };
+}
+function ensureMen() {
+  if (men.length || !manProto) return;
+  for (let j = 0; j < CREW_MAX; j++) manMats.push(new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.62 }));
+  for (let i = 0; i < CREW_MAX * ROLES.length; i++) {
+    const o = skClone(manProto.root), b = findBones(o);
+    b.__mesh.material = manMats[Math.floor(i / ROLES.length)];
+    b.__mesh.castShadow = true; b.__mesh.frustumCulled = false;
+    o.visible = false; scene.add(o); o.updateMatrixWorld(true);
+    men.push({ o, b });
+  }
+}
+function setBone(bone, qB, posB) {   // orientation (and optionally position) given in the box frame
+  const par = bone.parent;
+  if (posB) bone.position.copy(par.worldToLocal(posB.clone().applyMatrix4(_F)));
+  par.getWorldQuaternion(_pq);
+  bone.quaternion.copy(_pq.invert().multiply(_qBox.clone().multiply(qB)));
+  bone.updateMatrixWorld(true);
+}
+function aim(man, n, dirB, posB) {   // point bone n along dirB, twisting as little as possible from its rest pose
+  const r = manProto.rest[n];
+  const q = new THREE.Quaternion().setFromUnitVectors(r.d.clone().applyQuaternion(_yq), dirB.clone().normalize()).multiply(_yq.clone().multiply(r.q));
+  setBone(man.b[bk(n)], q, posB);
+}
+const boneB = (man, n) => man.b[bk(n)].getWorldPosition(new THREE.Vector3()).applyMatrix4(_Finv);
 // one mechanic. f: {x, z, yaw, crouch, lean, hands:[L,R] (Vector3 or null), walk (phase, or null)}. Returns the hand positions.
-function figure(f, suit, legs) {
+function poseMan(man, f, suit) {
+  const M = manProto;
+  _yq.setFromAxisAngle(_UP, f.yaw);
   const fwd = V(Math.cos(f.yaw), 0, -Math.sin(f.yaw)), lat = V(Math.sin(f.yaw), 0, Math.cos(f.yaw));
   const root = V(f.x, 0, f.z), walking = f.walk != null;
-  const stride = walking ? Math.sin(f.walk) * 0.24 : 0, bob = walking ? Math.abs(Math.cos(f.walk)) * 0.035 : 0;
-  const crouch = f.crouch || 0, hipH = 0.94 - crouch * 0.42 + bob;
-  const pelvis = root.clone().setY(hipH);
-  for (const sd of [-1, 1]) {
-    const hip = pelvis.clone().addScaledVector(lat, sd * 0.11);
-    const foot = root.clone().addScaledVector(lat, sd * 0.14).addScaledVector(fwd, sd * stride + crouch * 0.2).setY(0.07);
-    const [knee, end] = twoBone(hip, foot, 0.47, 0.47, fwd);
-    limb(hip, knee, 0.075, legs); limb(knee, end, 0.062, legs);
-    at(end.setY(0), f.yaw, crewGfx.foot);
-  }
+  const stride = walking ? Math.sin(f.walk) * 0.26 : 0, bob = walking ? Math.abs(Math.cos(f.walk)) * 0.03 : 0;
+  const crouch = f.crouch || 0, hipH = M.hipH * (1 - crouch * 0.44) + bob;
   const lean = f.lean || 0, tdir = _UP.clone().multiplyScalar(Math.cos(lean)).addScaledVector(fwd, Math.sin(lean));
-  _Q.setFromUnitVectors(_UP, tdir);
-  put(crewGfx.torso, new THREE.Matrix4().compose(pelvis.clone().addScaledVector(tdir, -0.07), _Q, new THREE.Vector3(1, 1, 1)), suit);
-  const neck = pelvis.clone().addScaledVector(tdir, 0.53);
-  at(neck.clone().addScaledVector(tdir, 0.2), f.yaw, crewGfx.head, suit);
-  at(neck.clone().addScaledVector(tdir, 0.2), f.yaw, crewGfx.visor);
+  man.o.visible = true;
+  man.o.updateMatrixWorld(true);
+  aim(man, "spine", tdir, root.clone().setY(hipH).addScaledVector(fwd, -crouch * 0.06));
+  for (const sd of [-1, 1]) {
+    const n = sd === M.leftSign ? "L" : "R";
+    const hip = boneB(man, "thigh." + n);
+    const foot = root.clone().addScaledVector(lat, sd * 0.12).addScaledVector(fwd, sd * stride + crouch * 0.22).setY(M.ankle);
+    const [knee, end] = twoBone(hip, foot, M.thigh, M.shin, fwd.clone().addScaledVector(lat, sd * 0.15));
+    aim(man, "thigh." + n, knee.clone().sub(hip));
+    aim(man, "shin." + n, end.clone().sub(knee));
+    setBone(man.b["foot" + n], _yq.clone().multiply(M.rest["foot." + n].q));
+  }
   const hands = [];
   [-1, 1].forEach((sd, i) => {
-    const sh = neck.clone().addScaledVector(tdir, -0.05).addScaledVector(lat, sd * 0.19);
-    const tgt = (f.hands && f.hands[i]) || sh.clone().add(V(0, -0.56, 0)).addScaledVector(fwd, 0.06 - (walking ? sd * stride * 0.7 : 0)).addScaledVector(lat, sd * 0.05);
-    const [elb, hand] = twoBone(sh, tgt, 0.3, 0.31, V(0, -0.6, 0).addScaledVector(lat, sd * 0.5).addScaledVector(fwd, -0.4));
-    limb(sh, elb, 0.054, suit); limb(elb, hand, 0.045, gloves);
+    const n = sd === M.leftSign ? "L" : "R";
+    const sh = boneB(man, "upper_arm." + n);
+    const tgt = (f.hands && f.hands[i]) || sh.clone().add(V(0, -0.58, 0)).addScaledVector(fwd, 0.08 - (walking ? sd * stride * 0.7 : 0)).addScaledVector(lat, sd * 0.1);
+    const [elb, hand] = twoBone(sh, tgt, M.upper, M.fore, V(0, -0.6, 0).addScaledVector(lat, sd * 0.55).addScaledVector(fwd, -0.35));
+    aim(man, "upper_arm." + n, elb.clone().sub(sh));
+    aim(man, "forearm." + n, hand.clone().sub(elb));
     hands.push(hand);
   });
+  // helmet + visor on the head bone
+  const hb = man.b.spine005, hq = hb.getWorldQuaternion(new THREE.Quaternion()).multiply(M.rest["spine.005"].q.clone().invert());
+  const hp = hb.getWorldPosition(new THREE.Vector3()).add(V(0.012, M.helmet, 0).applyQuaternion(hq));
+  const hm = new THREE.Matrix4().compose(hp, hq, new THREE.Vector3(0.142, 0.142, 0.142));
+  for (const im of [crewGfx.head, crewGfx.visor]) { const k = im.count++; im.setMatrixAt(k, hm); if (im === crewGfx.head) im.setColorAt(k, suit); }
   return hands;
 }
 
@@ -1180,9 +1251,10 @@ function crewPose(role, k, s, D, rel, lift) {
 }
 
 const _tc = new THREE.Color();
-function drawCrew(cr, now) {
+function drawCrew(cr, now, slot) {
   const b = cr.frame;
-  _F.makeRotationY(b.h).setPosition(b.x, 0, -b.y);
+  _F.makeRotationY(b.h).setPosition(b.x, 0, -b.y); _Finv.copy(_F).invert(); _qBox.setFromAxisAngle(_UP, b.h);
+  if (manMats[slot]) manMats[slot].color.set(cr.color);
   const suit = _c.set(cr.color), legs = _dark.copy(suit).multiplyScalar(0.035).add(_tc.setRGB(0.012, 0.013, 0.016));
   const s = cr.stopT, D = cr.dur, rel = cr.relT;
   const lift = LIFT * (s > 0 ? seg(s, 0.1, 0.28) * (1 - seg(s, D - 0.32, D - 0.08)) : 0) * (rel >= 0 ? 1 - seg(rel, 0, 0.1) : 1);
@@ -1205,7 +1277,8 @@ function drawCrew(cr, now) {
     }
     const sh = V(dx, 0, dz);
     if (f.hands) f.hands = f.hands.map((h) => h && h.clone().add(sh));
-    const hands = figure(f, suit, legs);
+    const man = men[slot * ROLES.length + i];
+    const hands = man ? poseMan(man, f, suit) : [V(f.x, 1, f.z), V(f.x, 1, f.z)];
     const mid = hands[0].clone().add(hands[1]).multiplyScalar(0.5);
     if (P0.gun) {
       const g = P0.gun, p = w < 1 ? hands[0].clone() : g.p.clone();
@@ -1294,7 +1367,9 @@ function updateCrews(cars, dt, now) {
   for (const im of crewGfx.list) im.count = 0;
   const cam = camera.position, list = [...crews.values()].map((cr) => [cr, Math.hypot(cam.x - cr.frame.x, cam.z + cr.frame.y)])
     .filter(([, dd]) => dd < 420).sort((a, b) => a[1] - b[1]).slice(0, CREW_MAX);
-  for (const [cr] of list) drawCrew(cr, now);
+  ensureMen();
+  for (const m of men) m.o.visible = false;
+  list.forEach(([cr], j) => drawCrew(cr, now, j));
   for (const im of crewGfx.list) { im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
 }
 v3.crews = crews;
