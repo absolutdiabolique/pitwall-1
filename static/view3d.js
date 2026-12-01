@@ -1034,8 +1034,6 @@ function buildCrewGfx() {
   const tyreG = mergeGeos([cyl(0.37, 0.37, 0.34, 22).rotateX(Math.PI / 2), cyl(0.33, 0.33, 0.36, 22).rotateX(Math.PI / 2)]);
   const ringG = mergeGeos([new THREE.RingGeometry(0.27, 0.31, 26).translate(0, 0, 0.182), new THREE.RingGeometry(0.27, 0.31, 26).rotateY(Math.PI).translate(0, 0, -0.182)]);
   crewGfx = {
-    head: mk(new THREE.SphereGeometry(1, 18, 12).scale(1.05, 1, 0.95), std({ color: 0xffffff, roughness: 0.22, metalness: 0.15 }), N),
-    visor: mk(new THREE.SphereGeometry(1.03, 16, 6, Math.PI - 0.8, 1.6, 1.2, 0.55).scale(1.05, 1, 0.95), std({ color: 0xffffff, roughness: 0.08, metalness: 0.5 }), N, false),
     limb: mk(cyl(1, 1, 1, 7).translate(0, 0.5, 0), suit, N * 8 + CREW_MAX * 10),
     gun: mk(gunG, std({ color: 0xffffff, roughness: 0.35, metalness: 0.55 }), CREW_MAX * 4),
     jack: mk(jackG, std({ color: 0xffffff, roughness: 0.4, metalness: 0.45 }), CREW_MAX * 2),
@@ -1076,8 +1074,8 @@ function twoBone(a, b, L1, L2, pole) {   // returns [joint, end] for a two-segme
 const yawTo = (fx, fz) => Math.atan2(-fz, fx);   // facing vector (box frame) -> rotation about y
 // ---- the mechanics: Microsoft Rocketbox "Construction_Male_05" (MIT licence), hard hat and textures stripped.
 // One skinned mesh per person, bones aimed by the same two-bone IK using the model's own bone lengths. Faceless and
-// single-colour on purpose: the team colour, shaded only by the workwear's folds/pockets (normal + soft shade map),
-// with a team-colour helmet over the head.
+// single-colour on purpose: the team colour, shaded only by the workwear's folds/pockets (normal + soft shade map);
+// the head keeps its shape but no face texture.
 let manProto = null;
 const men = [], manMats = [];
 const _qBox = new THREE.Quaternion(), _Finv = new THREE.Matrix4(), _pq = new THREE.Quaternion(), _yq = new THREE.Quaternion();
@@ -1113,8 +1111,7 @@ function prepMan(root) {
   manTex = { shade: tex("assets/mech_shade.jpg", true), normal: tex("assets/mech_normal.jpg", false) };
   return { root, rest, leftSign: Math.sign(W("thighL").sub(W("hips")).applyQuaternion(corr).z) || -1,
     hipH: W("hips").y - floor, ankle: W("footL").y - floor,
-    thigh: len("thighL", "shinL"), shin: len("shinL", "footL"), upper: len("upperL", "foreL"), fore: len("foreL", "handL") + 0.07,
-    helmet: Math.max(0.04, box.max.y - W("head").y - 0.125) };
+    thigh: len("thighL", "shinL"), shin: len("shinL", "footL"), upper: len("upperL", "foreL"), fore: len("foreL", "handL") + 0.07 };
 }
 function ensureMen() {
   if (men.length || !manProto) return;
@@ -1146,7 +1143,6 @@ function aim(man, n, dirB, posB) {   // point bone n along dirB, twisting as lit
   setBone(man.b[n], q, posB);
 }
 const boneB = (man, n) => man.b[n].getWorldPosition(new THREE.Vector3()).applyMatrix4(_Finv);
-const _visor = new THREE.Color();
 // one mechanic. f: {x, z, yaw, crouch, lean, hands:[L,R] (Vector3 or null), walk (phase, or null)}. Returns the hand positions.
 function poseMan(man, f, suit) {
   const M = manProto;
@@ -1178,12 +1174,6 @@ function poseMan(man, f, suit) {
     aim(man, "fore" + n, hand.clone().sub(elb));
     hands.push(hand);
   });
-  // helmet + visor on the head bone, same colour family: no face
-  const hb = man.b.head, hq = hb.getWorldQuaternion(new THREE.Quaternion()).multiply(M.rest.head.q.clone().invert());
-  const hp = hb.getWorldPosition(new THREE.Vector3()).add(V(0.015, M.helmet, 0).applyQuaternion(hq));
-  const hm = new THREE.Matrix4().compose(hp, hq, new THREE.Vector3(0.15, 0.15, 0.15));
-  let k = crewGfx.head.count++; crewGfx.head.setMatrixAt(k, hm); crewGfx.head.setColorAt(k, suit);
-  k = crewGfx.visor.count++; crewGfx.visor.setMatrixAt(k, hm); crewGfx.visor.setColorAt(k, _visor.copy(suit).multiplyScalar(0.18));
   return hands;
 }
 
