@@ -33,20 +33,18 @@ const stage = document.getElementById("stage");
 // ---------------------------------------------------------- DOM: canvas, HUD, camera bar, minimap
 const canvas = Object.assign(document.createElement("canvas"), { id: "world3d", hidden: true });
 const hud = Object.assign(document.createElement("div"), { id: "hud3d", hidden: true });
-const bar = Object.assign(document.createElement("div"), { id: "cams3d", hidden: true });
+const cap = Object.assign(document.createElement("div"), { id: "cap3d", hidden: true });   // director captions ("OVERTAKE", ...)
 const mini = Object.assign(document.createElement("canvas"), { id: "mini3d", hidden: true });
 const credit = Object.assign(document.createElement("div"), { id: "credit3d", hidden: true });
 credit.innerHTML = 'Car model: “F1 2022” by <a href="https://sketchfab.com/3d-models/f1-2022-freedownload-e3b0f2bfb00d42c98945385a5506141b" target="_blank" rel="noopener">timo74</a> · CC BY 4.0';
 const tower = Object.assign(document.createElement("div"), { id: "tower3d", hidden: true });
 const feed = Object.assign(document.createElement("div"), { id: "feed3d", hidden: true });
-stage.append(canvas, hud, bar, mini, credit, tower, feed);
+stage.append(canvas, hud, cap, mini, credit, tower, feed);
 tower.addEventListener("click", (e) => {
   const row = e.target.closest("[data-id]"); if (!row) return;
-  selected = +row.dataset.id; director.until = performance.now() + 20000;
+  selected = +row.dataset.id; director.hold = performance.now() + 15000; director.until = 0;
   if (latest) { updateBoard(latest); updateSel(latest); }
 });
-bar.innerHTML = CAMS.map(([k, n]) => `<button data-cam="${k}">${n}</button>`).join("");
-bar.addEventListener("click", (e) => { const b = e.target.closest("[data-cam]"); if (b) setCam(b.dataset.cam); });
 
 const viewSeg = document.createElement("div");
 viewSeg.className = "seg viewseg";
@@ -66,23 +64,25 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "3") set3d(true);
   if (e.key === "2") set3d(false);
   if (e.key === "p" || e.key === "P") setPanel(!document.body.classList.contains("withpanel"));
-  if (v3.on && (e.key === "c" || e.key === "C")) { const i = CAMS.findIndex(([k]) => k === v3.cam); setCam(CAMS[(i + 1) % CAMS.length][0]); }
 });
 
 function set3d(on) {
   v3.on = on;
   document.body.classList.toggle("mode3d", on);
   viewSeg.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", (b.dataset.view === "3d") === on));
-  canvas.hidden = bar.hidden = hud.hidden = mini.hidden = credit.hidden = tower.hidden = feed.hidden = !on;
+  canvas.hidden = cap.hidden = hud.hidden = mini.hidden = credit.hidden = tower.hidden = feed.hidden = !on;
   document.getElementById("world").style.visibility = on ? "hidden" : "";
   if (on && !v3.built && T) build();
   try { localStorage.setItem("pw_view", on ? "3d" : "2d"); } catch {}
   window.dispatchEvent(new Event("resize"));
 }
+// the director always runs the cameras; dragging/scrolling takes a manual orbit for a few seconds
 function setCam(k) {
-  v3.cam = k; smooth = null; director.until = 0;
-  bar.querySelectorAll("[data-cam]").forEach((b) => b.classList.toggle("on", b.dataset.cam === k));
-  try { localStorage.setItem("pw_cam", k); } catch {}
+  k = k === "orbit" ? "orbit" : "auto";
+  if (k === "orbit" && v3.cam !== "orbit") smooth = null;
+  if (k === "orbit") director.manual = performance.now() + 12000;
+  if (k === "auto" && v3.cam !== "auto") { director.until = 0; smooth = null; }
+  v3.cam = k;
 }
 
 // orbit: drag rotates, wheel zooms
@@ -92,13 +92,13 @@ canvas.addEventListener("pointermove", (e) => {
   if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
   if (drag.moved < 6) return;
-  if (v3.cam !== "orbit") setCam("orbit");
+  setCam("orbit");
   v3.orbit.yaw -= dx * 0.006; v3.orbit.pitch = Math.max(0.04, Math.min(1.5, v3.orbit.pitch + dy * 0.005));
 });
 canvas.addEventListener("pointerup", (e) => { if (drag && drag.moved < 6) pick(e); drag = null; });
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
-  if (v3.cam !== "orbit") setCam("orbit");
+  setCam("orbit");
   v3.orbit.dist = Math.max(7, Math.min(3000, v3.orbit.dist * Math.exp(e.deltaY * 0.0012)));
 }, { passive: false });
 
@@ -113,7 +113,7 @@ function pick(e) {   // click a car to follow it
     const range = m.g.position.distanceTo(camera.position);
     if (d < Math.max(2.5, range * 0.02) && range < bd) { bd = range; best = id; }
   }
-  if (best != null) { selected = best; if (v3.cam === "auto") director.until = performance.now() + 15000; if (typeof updateSel === "function" && latest) { updateBoard(latest); updateSel(latest); } }
+  if (best != null) { selected = best; director.hold = performance.now() + 15000; director.until = 0; if (typeof updateSel === "function" && latest) { updateBoard(latest); updateSel(latest); } }
 }
 
 // ---------------------------------------------------------- textures (procedural, cached)
@@ -739,7 +739,13 @@ function mergeGeos(geos) {
 const pendingSparks = [];
 if (typeof onSnap === "function") {
   const origSnap = onSnap;
-  window.onSnap = (s) => { if (v3.on && s.sparks && s.sparks.length && pendingSparks.length < 200) pendingSparks.push(...s.sparks); origSnap(s); };
+  window.onSnap = (s) => {
+    if (v3.on && s.sparks && s.sparks.length) {
+      if (pendingSparks.length < 200) pendingSparks.push(...s.sparks);
+      if (director.contacts.length < 20) director.contacts.push(...s.sparks);
+    }
+    origSnap(s);
+  };
 }
 function pointsPool(cap, frag, blending) {
   const g = new THREE.BufferGeometry();
@@ -979,27 +985,115 @@ function drawTag(m, c, isSel) {
   m.label.material.map.needsUpdate = true;
 }
 
-// ---------------------------------------------------------- director: picks battles and cuts between shots
+// ---------------------------------------------------------- director: watches the race and cuts to the action
+// Events (overtakes, contact, slides, off-tracks, pit stops) outrank the idle rotation (battles, leader).
 const multi = () => ((latest && latest.cars_per_player) || 1) > 1;
-const director = { until: 0, shot: "tv", car: null };
-function curShot() { return v3.cam === "auto" ? director.shot : v3.cam; }
-function runDirector(cars, now) {
-  if (v3.cam !== "auto" || now < director.until || !cars.length || (window.pwDrive && window.pwDrive.on)) return;
-  const ranked = cars.filter((c) => c.pos != null && c.st === "track").sort((a, b) => a.pos - b.pos);
-  let pick = ranked[0] || cars[0];
-  // closest fight on track (by straight-line distance between consecutive cars)
-  let bestGap = 1e9;
-  for (let i = 1; i < ranked.length; i++) {
-    const d = Math.hypot(ranked[i].x - ranked[i - 1].x, ranked[i].y - ranked[i - 1].y);
-    if (d < bestGap && d < 40) { bestGap = d; pick = ranked[i]; }
+const director = { until: 0, minUntil: 0, prio: 0, shot: "tv", recent: [], hold: 0, manual: 0, pan: null,
+  prev: new Map(), events: [], pairs: new Map(), contacts: [] };
+v3.director = director;
+function curShot() { return v3.cam === "auto" ? director.shot : "orbit"; }
+const dname = (c) => (c.human ? (c.owner || "") + " LIVE" : multi() ? c.name : c.owner || c.name || "").toUpperCase();
+function detectEvents(cars, now) {
+  const byPos = new Map(cars.map((c) => [c.pos, c]));
+  for (const c of cars) {
+    const p = director.prev.get(c.id) || {};
+    const onTrack = c.st === "track", v = c.v || 0;
+    // overtake: this car moved up one place and the car now behind it was the one ahead
+    if (p.pos != null && c.pos != null && c.pos < p.pos && onTrack) {
+      const victim = byPos.get(c.pos + 1), vp = victim && director.prev.get(victim.id);
+      if (victim && vp && vp.pos === c.pos && victim.st === "track" && Math.hypot(victim.x - c.x, victim.y - c.y) < 80) {
+        const key = c.id + ">" + victim.id, back = victim.id + ">" + c.id;
+        if (now - (director.pairs.get(key) || 0) > 8000 && now - (director.pairs.get(back) || 0) > 3000) {
+          director.pairs.set(key, now);
+          director.events.push({ kind: "pass", id: c.id, other: victim.id, at: now, prio: 5 + (c.pos <= 3 ? 2 : 0),
+            text: `OVERTAKE · ${dname(c)} takes P${c.pos} from ${dname(victim)}` });
+          towerFlash(c.id, "up"); towerFlash(victim.id, "down");
+        }
+      }
+    }
+    if (c.slide && !p.slide && v > 12 && onTrack) director.events.push({ kind: "slide", id: c.id, at: now, prio: 6, text: `${dname(c)} · LOSES THE REAR` });
+    if (c.surf === "grass" && p.surf !== "grass" && v > 18 && onTrack) director.events.push({ kind: "off", id: c.id, at: now, prio: 5, text: `${dname(c)} · OFF THE TRACK` });
+    if (c.st === "pit_in" && p.st === "track") director.events.push({ kind: "pit", id: c.id, at: now, prio: 2, text: `${dname(c)} · INTO THE PITS` });
+    director.prev.set(c.id, { pos: c.pos, slide: c.slide, surf: c.surf, st: c.st });
   }
-  if (Math.random() < 0.25 && ranked.length) pick = ranked[Math.floor(Math.random() * ranked.length)];
-  const shots = bestGap < 40 ? ["tv", "chase", "heli", "tv", "wheel"] : ["tv", "chase", "tcam", "heli", "cockpit", "tv"];
-  let s = shots[Math.floor(Math.random() * shots.length)];
-  if (s === director.shot && Math.random() < 0.7) s = shots[(shots.indexOf(s) + 1) % shots.length];
-  director.shot = s; director.until = now + (s === "tv" ? 9000 : 6500) + Math.random() * 3000;
-  if (pick) selected = pick.id;
+  for (const sp of director.contacts.splice(0)) {   // sparks = contact: find who
+    let best = null, bd = 18;
+    for (const c of cars) { const d = Math.hypot(c.x - sp.x, c.y - sp.y); if (d < bd) { bd = d; best = c; } }
+    if (best && sp.p > 0.15) director.events.push({ kind: "contact", id: best.id, at: now, prio: 8 + sp.p * 2, text: `CONTACT · ${dname(best)}` });
+  }
+  director.events = director.events.filter((e) => now - e.at < 2500).slice(-20);
+}
+const SHOTS = {
+  contact: { shots: ["tv", "heli", "tv"], hold: 6000 }, slide: { shots: ["tv", "heli", "chase"], hold: 5500 },
+  off: { shots: ["tv", "heli"], hold: 5000 }, pass: { shots: ["chase", "tv", "heli", "wheel", "tv"], hold: 6500 },
+  pit: { shots: ["tv", "heli"], hold: 5000 }, battle: { shots: ["chase", "tv", "wheel", "tcam", "heli", "tv"], hold: 8500 },
+  leader: { shots: ["tv", "tcam", "cockpit", "heli", "chase", "tv"], hold: 9000 }, quali: { shots: ["tv", "chase", "tcam", "tv", "heli"], hold: 7000 },
+  grid: { shots: ["heli", "tv"], hold: 7000 }, solo: { shots: ["tv", "chase", "heli", "tcam"], hold: 8000 },
+};
+function pickShot(kind) {
+  const opts2 = SHOTS[kind].shots.filter((s) => s !== director.shot && !director.recent.slice(-1).includes(s));
+  const list = opts2.length ? opts2 : SHOTS[kind].shots;
+  return list[Math.floor(Math.random() * list.length)];
+}
+function cutTo(car, kind, now, prio, text, cars) {
+  const shot = pickShot(kind), prevSel = cars.find((c) => c.id === selected);
+  // nearby action: pan the camera there instead of a hard cut
+  const pan = camera && prevSel && car.id !== prevSel.id && Math.hypot(car.x - prevSel.x, car.y - prevSel.y) < 220 && (kind === "slide" || kind === "contact" || kind === "off" || kind === "pass");
+  if (pan) director.pan = { p: camera.position.clone(), t: smooth ? smooth.t.clone() : P(prevSel.x, prevSel.y), start: now, dur: 850 };
+  else director.pan = null;
+  selected = car.id; director.shot = shot; director.recent = director.recent.concat(shot).slice(-3);
+  director.prio = prio; director.minUntil = now + (prio >= 5 ? 2500 : 3800);
+  director.until = now + SHOTS[kind].hold * (0.85 + Math.random() * 0.3);
   smooth = null;
+  showCaption(text, kind);
+  if (typeof updateSel === "function" && latest) { updateBoard(latest); updateSel(latest); }
+}
+function runDirector(cars, now) {
+  if (!cars.length) return;
+  detectEvents(cars, now);
+  if (window.pwDrive && window.pwDrive.on) { selected = pwDrive.id; director.shot = "chase"; return; }
+  if (v3.cam === "orbit" && now > director.manual) setCam("auto");
+  if (v3.cam !== "auto") return;
+  const byId = new Map(cars.map((c) => [c.id, c]));
+  if (now < director.hold) {   // the viewer picked a car: keep it, just vary the shot
+    if (now > director.until) { const c = byId.get(selected); if (c) cutTo(c, "solo", now, 1, "", cars); }
+    return;
+  }
+  // phases: qualifying follows the car on its lap; the grid gets the wide shot
+  const phase = typeof raceStart !== "undefined" ? raceStart.phase : "race";
+  if (phase === "quali" && raceStart.qcur) {
+    const qc = cars.find((c) => c.name === raceStart.qcur);
+    if (qc && (qc.id !== selected || now > director.until)) cutTo(qc, "quali", now, 1, qc.id !== selected ? `QUALIFYING · ${dname(qc)}` : "", cars);
+    return;
+  }
+  // the most important fresh event wins if it outranks what we're on (or the current shot has run its minimum)
+  let ev = null;
+  for (const e of director.events) if (!e.used && byId.get(e.id) && (!ev || e.prio > ev.prio || (e.prio === ev.prio && e.at > ev.at))) ev = e;
+  if (ev && (ev.prio > director.prio + 0.5 || now > director.minUntil)) {
+    ev.used = true;
+    return cutTo(byId.get(ev.id), ev.kind, now, ev.prio, ev.text, cars);
+  }
+  if (now < director.until) return;
+  // nothing happening: the closest fight on track, else the leader, sometimes someone else
+  const ranked = cars.filter((c) => c.pos != null && c.st === "track").sort((a, b) => a.pos - b.pos);
+  if (phase === "grid") { const pole = ranked[0] || cars[0]; return cutTo(pole, "grid", now, 0, "", cars); }
+  let best = null, bestScore = 0;
+  for (let i = 1; i < ranked.length; i++) {
+    const a = ranked[i - 1], b = ranked[i], d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (d > 45) continue;
+    const score = (45 - d) + (b.pos <= 3 ? 25 : b.pos <= 6 ? 10 : 0) + (b.id === selected ? -12 : 0);
+    if (score > bestScore) { bestScore = score; best = [b, a]; }
+  }
+  if (best && Math.random() < 0.85) return cutTo(best[0], "battle", now, 1, `BATTLE FOR P${best[1].pos} · ${dname(best[0])} on ${dname(best[1])}`, cars);
+  const pick = Math.random() < 0.6 || !ranked.length ? (ranked[0] || cars[0]) : ranked[Math.floor(Math.random() * ranked.length)];
+  cutTo(pick, "leader", now, 0, pick.pos === 1 ? `LEADER · ${dname(pick)}` : "", cars);
+}
+let capTimer = 0;
+function showCaption(text, kind) {
+  if (!text) return;
+  cap.className = "k-" + kind; cap.textContent = text;
+  cap.classList.remove("show"); void cap.offsetWidth; cap.classList.add("show");
+  clearTimeout(capTimer); capTimer = setTimeout(() => cap.classList.remove("show"), 3600);
 }
 
 // ---------------------------------------------------------- cameras
@@ -1031,6 +1125,15 @@ function place(c, dt) {
   if (!smooth || lerpK >= 1) smooth = { p: want.clone(), t: target.clone() };
   else { smooth.p.lerp(want, lerpK); smooth.t.lerp(target, Math.min(1, lerpK * 1.6)); }
   camera.position.copy(smooth.p); camera.lookAt(smooth.t);
+  const pn = director.pan;
+  if (pn && v3.cam === "auto") {   // whip-pan from the old view to the new action
+    const k = Math.min(1, (performance.now() - pn.start) / pn.dur), e = k * k * (3 - 2 * k);
+    if (k >= 1) director.pan = null;
+    else {
+      const tp = pn.t.clone().lerp(smooth.t, e);
+      camera.position.copy(pn.p).lerp(smooth.p, Math.min(1, e * 1.15)); camera.lookAt(tp);
+    }
+  }
   // subtle camera shake on onboard shots at speed
   if (c && (shot === "cockpit" || shot === "tcam" || shot === "wheel")) {
     const k = Math.min(1, (c.v || 0) / 90) * 0.0018, t = performance.now() / 1000;
@@ -1066,28 +1169,31 @@ function updateHud(c) {
 }
 let miniBase = null, miniT = null;
 function drawMiniBase() {
-  const S = 360, c = document.createElement("canvas"); c.width = c.height = S;
-  const x = c.getContext("2d"), b = v3.center, pad = 24, k = (S - 2 * pad) / Math.max(b.maxx - b.minx, b.maxy - b.miny);
+  const S = 320, c = document.createElement("canvas"); c.width = c.height = S;
+  const x = c.getContext("2d"), b = v3.center, pad = 18, k = (S - 2 * pad) / Math.max(b.maxx - b.minx, b.maxy - b.miny);
   const ox = pad + ((S - 2 * pad) - (b.maxx - b.minx) * k) / 2, oy = pad + ((S - 2 * pad) - (b.maxy - b.miny) * k) / 2;
   miniT = (px, py) => [ox + (px - b.minx) * k, S - (oy + (py - b.miny) * k)];
   x.lineJoin = "round"; x.lineCap = "round";
   const path = () => { x.beginPath(); T.centerline.forEach(([px, py], i) => { const [u, v] = miniT(px, py); i ? x.lineTo(u, v) : x.moveTo(u, v); }); x.closePath(); };
-  path(); x.strokeStyle = "rgba(0,0,0,0.55)"; x.lineWidth = 14; x.stroke();
-  path(); x.strokeStyle = "rgba(255,255,255,0.88)"; x.lineWidth = 6; x.stroke();
-  const [sx, sy] = miniT(...T.centerline[0]); x.fillStyle = "#ff2d3f"; x.fillRect(sx - 2, sy - 7, 4, 14);
+  path(); x.strokeStyle = "rgba(0,0,0,0.35)"; x.lineWidth = 9; x.stroke();
+  path(); x.strokeStyle = "rgba(255,255,255,0.7)"; x.lineWidth = 3.5; x.stroke();
+  const [sx, sy] = miniT(...T.centerline[0]); x.fillStyle = "#ff2d3f"; x.fillRect(sx - 2, sy - 6, 4, 12);
   miniBase = c;
 }
 function drawMini(cars) {
   if (!miniBase) return;
-  const S = 360;
+  const S = 320;
   if (mini.width !== S) { mini.width = S; mini.height = S; }
   const x = mini.getContext("2d");
   x.clearRect(0, 0, S, S); x.drawImage(miniBase, 0, 0);
-  for (const c of cars) {
+  const order = cars.slice().sort((a, b) => (a.id === selected) - (b.id === selected));
+  for (const c of order) {
     const [u, v] = miniT(c.x, c.y), sel = c.id === selected;
-    x.beginPath(); x.arc(u, v, sel ? 10 : 7, 0, Math.PI * 2);
+    if (sel) { x.beginPath(); x.arc(u, v, 12, 0, Math.PI * 2); x.fillStyle = "rgba(255,255,255,0.22)"; x.fill(); }
+    x.beginPath(); x.arc(u, v, sel ? 7 : 5, 0, Math.PI * 2);
     x.fillStyle = c.color || "#888"; x.fill();
-    x.lineWidth = sel ? 4 : 2; x.strokeStyle = sel ? "#fff" : "rgba(0,0,0,0.7)"; x.stroke();
+    x.lineWidth = sel ? 2.5 : 1.5; x.strokeStyle = sel ? "#fff" : "rgba(0,0,0,0.6)"; x.stroke();
+    if (c.pos === 1) { x.fillStyle = "#fff"; x.font = "700 13px 'Titillium Web', sans-serif"; x.fillText("P1", u + 8, v - 6); }
   }
 }
 
@@ -1097,30 +1203,57 @@ function shortName(c) {
   if (c.human) return `${o.slice(0, 3)}<em class="live">LIVE</em>`;
   return multi() ? `${o.slice(0, 3)}<em>${c.num ?? ""}</em>` : o.slice(0, 3);
 }
+const towerRows = new Map(), towerFx = new Map();
+let towerHead = null, towerList = null, towerTeams = null;
+function towerFlash(id, dir) { towerFx.set(id, { dir, at: performance.now() }); }
+const ROW_H = 25;
 function updateTower(cars) {
   if (!T) return;
+  if (!towerHead) {
+    tower.innerHTML = "";
+    towerHead = document.createElement("div"); towerHead.className = "tw-h";
+    towerList = document.createElement("div"); towerList.className = "tw-list";
+    towerTeams = document.createElement("div");
+    tower.append(towerHead, towerList, towerTeams);
+  }
   const L = T.length, inQ = typeof raceStart !== "undefined" && raceStart.phase === "quali";
   const rows = cars.filter((c) => c.pos != null).sort((a, b) => a.pos - b.pos);
   const prog = (c) => (c.laps || 0) * L + (c.s || 0);
-  let html = `<div class="tw-h"><b>PIT<i>WALL</i></b><span>${inQ ? "QUALIFYING" : rows.length ? "LAP " + (rows[0].laps ?? 0) : ""}</span></div>`;
+  const head = `<b>PIT<i>WALL</i></b><span>${inQ ? "QUALIFYING" : rows.length ? "LAP " + (rows[0].laps ?? 0) : ""}</span>`;
+  if (towerHead.innerHTML !== head) towerHead.innerHTML = head;
+  towerList.style.height = rows.length * ROW_H + "px";
+  const seen = new Set(), now = performance.now();
   rows.forEach((c, i) => {
+    seen.add(c.id);
     let gap = "";
     if (inQ) gap = c.best != null ? fmt(c.best) : "";
     else if (c.st && c.st !== "track") gap = '<span class="pit">PIT</span>';
     else if (i === 0) gap = "Leader";
-    else {
-      const d = prog(rows[i - 1]) - prog(c);
-      gap = d > L ? `+${Math.floor(d / L)} LAP` : "+" + (d / Math.max(25, c.v || 25)).toFixed(1);
+    else { const d = prog(rows[i - 1]) - prog(c); gap = d > L ? `+${Math.floor(d / L)} LAP` : "+" + (d / Math.max(25, c.v || 25)).toFixed(1); }
+    let el = towerRows.get(c.id);
+    if (!el) {
+      el = document.createElement("div"); el.className = "tw-r"; el.dataset.id = c.id;
+      el.style.transform = `translateY(${i * ROW_H}px)`; el._i = i;
+      towerList.append(el); towerRows.set(c.id, el);
     }
-    html += `<div class="tw-r${c.id === selected ? " sel" : ""}" data-id="${c.id}"><span class="p">${c.pos}</span><i style="background:${c.color}"></i><b>${shortName(c)}</b><span class="g">${gap}</span>${c.tyre ? `<span class="t" style="--tc:${TYRE_COL[c.tyre] || "#fff"}"></span>` : ""}</div>`;
+    const html = `<span class="p">${c.pos}</span><i style="background:${c.color}"></i><b>${shortName(c)}</b><span class="g">${gap}</span>${c.tyre ? `<span class="t" style="--tc:${TYRE_COL[c.tyre] || "#fff"}"></span>` : ""}`;
+    if (el._html !== html) { el.innerHTML = html; el._html = html; }
+    if (el._i !== i) { el.style.transform = `translateY(${i * ROW_H}px)`; el._i = i; }
+    el.classList.toggle("sel", c.id === selected);
+    const f = towerFx.get(c.id);
+    const on = f && now - f.at < 1600;
+    el.classList.toggle("up", !!(on && f.dir === "up")); el.classList.toggle("down", !!(on && f.dir === "down"));
+    if (f && !on) towerFx.delete(c.id);
   });
+  for (const [id, el] of towerRows) if (!seen.has(id)) { el.remove(); towerRows.delete(id); }
+  let th = "";
   if (multi()) {
     const pts = new Map();
     for (const c of rows) { if (c.human) continue; const t = pts.get(c.owner) || { o: c.owner, col: c.color, p: 0 }; t.p += rows.length - c.pos + 1; pts.set(c.owner, t); }
     const tl = [...pts.values()].sort((a, b) => b.p - a.p);
-    html += `<div class="tw-h sub"><span>TEAMS</span></div>` + tl.map((t, i) => `<div class="tw-r team"><span class="p">${i + 1}</span><i style="background:${t.col}"></i><b>${esc(t.o.toUpperCase().slice(0, 8))}</b><span class="g">${t.p} pts</span></div>`).join("");
+    th = `<div class="tw-h sub"><span>TEAMS</span></div>` + tl.map((t, i) => `<div class="tw-r team"><span class="p">${i + 1}</span><i style="background:${t.col}"></i><b>${esc(t.o.toUpperCase().slice(0, 8))}</b><span class="g">${t.p} pts</span></div>`).join("");
   }
-  tower.innerHTML = html;
+  if (towerTeams._html !== th) { towerTeams.innerHTML = th; towerTeams._html = th; }
 }
 const FEED_KINDS = new Set(["crash", "quali", "start", "grid", "reload", "info", "join", "tow", "reset"]);
 function pushFeed(evs) {
@@ -1218,15 +1351,14 @@ function loop(now) {
   updateGantry();
   if (now - hudAt > 80) { hudAt = now; updateHud(sel); }
   if (now - miniAt > 60) { miniAt = now; drawMini(cars); }
-  if (now - towerAt > 250) { towerAt = now; updateTower(cars); updateFeed(); }
+  if (now - towerAt > 120) { towerAt = now; updateTower(cars); updateFeed(); }
   composer.render();
 }
 requestAnimationFrame(loop);
 
 // default: 3D broadcast view with the director, unless the viewer chose the map
-let savedView = null, savedCam = null;
-try { savedView = localStorage.getItem("pw_view"); savedCam = localStorage.getItem("pw_cam"); } catch {}
+// 3D + director is always the default view (the Map button still switches for this visit)
 let savedPanel = null; try { savedPanel = localStorage.getItem("pw_panel"); } catch {}
 setPanel(savedPanel === "1");
-setCam(CAMS.some(([k]) => k === savedCam) ? savedCam : "auto");
-set3d(savedView !== "2d");
+setCam("auto");
+set3d(true);
