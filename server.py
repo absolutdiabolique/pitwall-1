@@ -1789,7 +1789,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"running": bool(out), "cars": out})
         if any(part.startswith(".") for part in path.split("/")):
             return self._send(404, {"error": "not found"})
-        if path == "/config.js" and not os.path.exists(os.path.join(STATIC, "config.js")):
+        if path == "/config.js" and (os.environ.get("PITWALL_SAME_ORIGIN") == "1" or not os.path.exists(os.path.join(STATIC, "config.js"))):
             return self._send(200, 'window.PITWALL_API = "";\n', "application/javascript")
         fp = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
         if fp.startswith(STATIC) and os.path.isfile(fp):

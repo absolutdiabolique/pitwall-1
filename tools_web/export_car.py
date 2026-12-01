@@ -1,11 +1,13 @@
 """Build static/assets/car.glb (web car) from the reel's car_master.blend.
-Run: <reel>/.venv-mac/bin/python tools_web/export_car.py <car_master.blend> <out.glb>
+Run: <reel>/.venv-mac/bin/python tools_web/export_car.py <car_master.blend> <out.glb>   (CAR_LOD=1 for the low-poly LOD)
 Car model: "F1 - 2022" by timo74 (Sketchfab, CC BY 4.0)."""
 import bpy, sys, mathutils
 src, out = sys.argv[-2], sys.argv[-1]
 bpy.ops.wm.open_mainfile(filepath=src)
 import os
 TARGET = {"body": 60000, "hub": 2500, "spin": 9000}
+if os.environ.get("CAR_LOD") == "1":   # far-away version (static/assets/car_lod.glb)
+    TARGET = {"body": 5000, "hub": 250, "spin": 900}
 scene = bpy.context.scene
 for c in list(bpy.data.collections):
     objs = [o for o in c.all_objects if o.type == "MESH"]
