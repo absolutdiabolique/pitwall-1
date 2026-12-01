@@ -1,0 +1,345 @@
+"""Race director: runs the day.
+
+    OVERNIGHT -> BREAK (track revealed, setups, uploads open) -> QUALI (15 min, each team's #1 car)
+    -> GRID (team blocks in quali order, lights) -> RACE (laps_total laps, chequered flag)
+    -> RESULTS (classification, points, standings) -> BREAK ... -> OVERNIGHT after the last race.
+
+Everything is timed on SIM.clock() (wall time in production, a fake clock in tests), so a whole race day
+can be simulated quickly. The director never changes physics; it moves cars between boxes, grid and track,
+holds and releases them, and turns race rules on.
+"""
+import math
+import os
+
+from race import schedule as SCHED
+from race import standings as ST
+from race.store import Store
+
+LIGHTS_S = 5.0               # five red lights, one per second, then a random hold
+QUALI_RUNOFF_S = 150.0       # after the flag, laps already started may still finish
+RACE_RUNOFF_S = 180.0        # after the leader finishes, the others get this long to cross the line
+MAX_RACE_S = 80 * 60         # flag at the end of the leader's lap after this, whatever the lap count
+TRACK_LIMIT = 8.9            # |lateral offset| beyond this during a quali lap deletes the lap
+
+
+class Director:
+    def __init__(self, S, data_dir, laps_total=50, quali_s=900.0, grid_s=180.0, results_s=120.0, schedule=None):
+        self.S = S
+        self.store = Store(data_dir)
+        self.laps_total = laps_total
+        self.quali_s, self.grid_s, self.results_s = quali_s, grid_s, results_s
+        self.schedule = schedule or SCHED       # tests pass their own schedule (same interface)
+        self.phase = "overnight"
+        self.slot = None            # the race this break/session belongs to
+        self.revealed = None        # race_id whose track is loaded
+        self.t_phase = 0.0          # clock time the phase started
+        self.quali_end = None
+        self.quali = {}             # car name -> best valid lap
+        self.lap_bad = {}           # car id -> this lap went outside track limits
+        self.seen_laps = {}         # car id -> laps already processed
+        self.garage = {}            # car name -> Car parked in the garage (the #2/#3 cars during quali)
+        self.release_at = {}        # car id -> clock time a v1 car is released in quali
+        self.race_t0 = None         # sim time of lights out
+        self.flag_t = None          # sim time of the chequered flag
+        self.finish = {}            # car name -> race time when it took the flag
+        self.fastest = (None, 1e9)  # (car name, lap time)
+        self.last_results = None
+        self.pending = {}           # owner -> script path: joins at the next qualifying
+
+    # ---------------- queries used by the server ----------------
+    def idle(self):
+        """Physics paused (nothing on track): overnight, breaks, results screens."""
+        return self.phase in ("overnight", "break", "results")
+
+    def uploads_open(self):
+        return self.phase in ("overnight", "break")
+
+    def can_join(self):
+        return self.phase in ("overnight", "break")
+
+    def held(self, car):
+        if self.phase in ("overnight", "break", "results"):
+            return True
+        if self.phase == "quali":
+            t = self.release_at.get(car.id)
+            return t is not None and self.S.SIM.clock() < t
+        return False
+
+    def setup_ctx(self):
+        if not self.slot:
+            return None
+        return {"race_id": self.slot["race_id"], "type": self.slot["type"], "laps": self.laps_total,
+                "track": self.S.GEOM, "budget": 60}
+
+    def next_event_at(self):
+        """When the next scheduled transition happens (tests jump the fake clock here while idle)."""
+        now = self.S.SIM.clock()
+        if self.phase == "results":
+            return self.t_phase + self.results_s
+        nxt = self.slot if self.slot and self.slot["quali_at"] > now else self.schedule.next_slot(now)
+        if nxt is None:
+            return now + 3600
+        if self.revealed != nxt["race_id"] and nxt["reveal_at"] > now:
+            return nxt["reveal_at"]
+        return nxt["quali_at"]
+
+    # ---------------- the clock ----------------
+    def update(self):
+        S, sim = self.S, self.S.SIM
+        now = sim.clock()
+        if self.phase in ("overnight", "break"):
+            nxt = self.schedule.next_slot(now)
+            if nxt and now >= nxt["reveal_at"] and self.revealed != nxt["race_id"]:
+                self.reveal(nxt)
+            elif self.phase == "break" and self.schedule.is_overnight(now) and not (self.slot and self.slot["quali_at"] > now
+                                                                                    and now >= self.slot["reveal_at"]):
+                self.go_overnight()
+            if self.slot and now >= self.slot["quali_at"] and self.revealed == self.slot["race_id"]:
+                self.start_quali()
+        elif self.phase == "quali":
+            if self.quali_end is None and now >= self.t_phase + self.quali_s:
+                self.quali_end = sim.t
+                S.event("quali", "CHEQUERED FLAG: qualifying is over (laps already started still count)")
+            if self.quali_end is not None:
+                running = [c for c in sim.cars.values() if c.status == "track" and c.lap_start is not None
+                           and c.lap_start < self.quali_end and c.flying]
+                if not running or sim.t - self.quali_end > QUALI_RUNOFF_S:
+                    self.form_grid()
+        elif self.phase == "grid":
+            if sim.phase == "race":           # Sim.step turned the lights out at start_at
+                self.phase = "race"
+                self.race_t0 = sim.t
+                self.t_phase = now
+                self.save()
+        elif self.phase == "race":
+            if self.flag_t is not None:
+                live = [c for c in sim.cars.values() if c.name not in self.finish and c.status == "track"]
+                if not live or sim.t - self.flag_t > RACE_RUNOFF_S:
+                    self.results()
+        elif self.phase == "results":
+            if now >= self.t_phase + self.results_s:
+                self.to_break()
+
+    def on_step(self):
+        """After every physics step: track limits in quali, laps, the flag, finishers."""
+        sim = self.S.SIM
+        if self.phase == "quali":
+            for c in sim.cars.values():
+                if c.status == "track" and abs(c.lat) > TRACK_LIMIT:
+                    self.lap_bad[c.id] = True
+        for c in list(sim.cars.values()):
+            done = self.seen_laps.get(c.id, c.laps)
+            if c.laps > done:
+                self.lap_done(c)
+            self.seen_laps[c.id] = c.laps
+
+    def lap_done(self, c):
+        S, sim = self.S, self.S.SIM
+        lt = c.last_lap
+        if self.phase == "quali":
+            started = sim.t - (lt or 0)
+            ok = lt is not None and c.flying and not self.lap_bad.get(c.id) and (self.quali_end is None or started < self.quali_end)
+            if ok and lt < self.quali.get(c.name, 1e9):
+                self.quali[c.name] = lt
+                S.event("quali", "QUALI %s: %s" % (c.name, S.fmt_time(lt)), car=c.id)
+            elif lt is not None and self.lap_bad.get(c.id):
+                S.event("quali", "%s: lap deleted (track limits)" % c.name, car=c.id)
+            self.lap_bad[c.id] = False
+        elif self.phase == "race":
+            if lt is not None and lt < self.fastest[1]:
+                self.fastest = (c.name, lt)
+            if self.flag_t is None:
+                over = self.race_t0 is not None and sim.t - self.race_t0 > MAX_RACE_S
+                if c.laps >= self.laps_total or over:
+                    self.flag_t = sim.t
+                    S.event("flag", "CHEQUERED FLAG: %s wins!" % c.name, car=c.id)
+                    self.finish[c.name] = sim.t - self.race_t0
+            elif c.name not in self.finish:
+                self.finish[c.name] = sim.t - self.race_t0
+
+    # ---------------- transitions ----------------
+    def go_overnight(self):
+        S = self.S
+        self.phase = "overnight"
+        self.t_phase = S.SIM.clock()
+        with S.HOSTS_LOCK:
+            hosts = list(S.HOSTS.values())
+        for h in hosts:                     # no bot processes overnight (memory is the hosting bill)
+            h.kill()
+            h.dirty = False
+        S.event("info", "Race control: that's it for today. Uploads stay open overnight.")
+        self.save()
+
+    def reveal(self, slot):
+        """The break before `slot`: its track is loaded, cars go to their boxes on it, bots respawn with it."""
+        S, sim = self.S, self.S.SIM
+        self.slot = slot
+        self.revealed = slot["race_id"]
+        self.phase = "break"
+        self.t_phase = sim.clock()
+        trk = self.make_track(slot)
+        with sim.lock:
+            S.set_world(trk)
+            sim.timing = S.Timing(S.L)
+            sim.rules = "practice"
+            sim.phase = "break"
+            for c in list(sim.cars.values()) + list(self.garage.values()):
+                sim.cars[c.name] = c
+                c.put_in_box(first=True, wait=0.0)
+                c.penalty = 0.0
+            self.garage = {}
+        self.respawn_bots()
+        S.event("track", "NEXT RACE %s: %s track revealed%s" % (slot["race_id"], slot["type"], "" if slot.get("classic") else ""))
+        self.save()
+
+    def make_track(self, slot):
+        from track import Track
+        if slot.get("classic") or slot.get("type") == "classic":
+            return Track()
+        try:
+            from trackgen import generate
+            return generate(slot)
+        except ImportError:
+            return Track()
+
+    def respawn_bots(self):
+        """New track: every bot process restarts with it (and gets setup(ctx) during the break)."""
+        with self.S.HOSTS_LOCK:
+            for h in self.S.HOSTS.values():
+                if h.workers:
+                    h.setups = {}
+                    h.dirty = True
+        ctx = self.setup_ctx()
+        for c in list(self.S.SIM.cars.values()):
+            w = c.worker
+            if getattr(w, "host", None) is None and hasattr(w, "run_setup"):   # in-process test workers
+                w.run_setup(ctx)
+
+    def start_quali(self):
+        S, sim = self.S, self.S.SIM
+        for owner, path in list(self.pending.items()):
+            self.pending.pop(owner)
+            sim.add_team(owner, path)
+        with sim.lock:
+            self.phase = "quali"
+            self.t_phase = sim.clock()
+            self.quali, self.lap_bad, self.quali_end = {}, {}, None
+            sim.rules = "race"
+            sim.phase = "quali"
+            sim.quali_cur = None
+            sim.start_at = 0.0
+            self.garage = {}
+            for c in list(sim.cars.values()):
+                sim._reset_car(c)
+                self.apply_setup(c)
+                if c.num != 1:                     # only each team's #1 car qualifies
+                    self.garage[c.name] = sim.cars.pop(c.name)
+                    continue
+                c.put_in_box(first=True, wait=0.0)
+                c.soc = c.ers_cap
+            v1 = sorted((c for c in sim.cars.values() if c.api != 2), key=lambda c: c.slot)
+            self.release_at = {c.id: self.t_phase + 5.0 + 3.0 * i for i, c in enumerate(v1)}
+            self.seen_laps = {c.id: c.laps for c in sim.cars.values()}
+        S.event("quali", "QUALIFYING %s: 15 minutes, each team's #1 car sets the grid for all three" % self.slot["race_id"])
+        self.save()
+
+    def apply_setup(self, c):
+        """API v2 cars: the locked manual setup, else what the bot's setup() returned, else neutral."""
+        from race import setup as SETUP
+        if c.api != 2:
+            return
+        manual = self.S.load_json(os.path.join(self.store.dir, "setups", "%s.json" % c.owner), {})
+        want = manual.get("levels") if manual.get("locked") else None
+        if want is None:
+            h = getattr(c.worker, "host", None)
+            want = (getattr(h, "setups", None) or {}).get(c.name) or getattr(c.worker, "setup_reply", None)
+        lv, err = SETUP.validate(want) if want is not None else (None, "none")
+        c.apply_setup(lv or SETUP.NEUTRAL)
+
+    def form_grid(self):
+        """Team blocks in the order of each team's #1 car; teams with no time at the back, in box order."""
+        S, sim = self.S, self.S.SIM
+        with sim.lock:
+            for name, c in self.garage.items():
+                sim.cars[name] = c
+            self.garage = {}
+            teams = {}
+            for c in sim.cars.values():
+                teams.setdefault(c.owner, []).append(c)
+            def key(owner):
+                lead = min(teams[owner], key=lambda c: c.num)
+                return (self.quali.get(lead.name, 1e9), lead.slot)
+            order = []
+            for owner in sorted(teams, key=key):
+                order += sorted(teams[owner], key=lambda c: c.num)
+            sim.form_grid(order, order=order)
+            sim.start_at = sim.clock() + self.grid_s + LIGHTS_S + sim.rng.uniform(0.2, 3.0)
+            for c in order:
+                c.soc = c.ers_cap                 # full battery at lights out
+                c.penalty = 0.0
+            self.finish, self.flag_t, self.race_t0 = {}, None, None
+            self.fastest = (None, 1e9)
+            self.seen_laps = {c.id: c.laps for c in sim.cars.values()}
+            self.phase = "grid"
+            self.t_phase = sim.clock()
+            self.store.save_race(self.slot["race_id"], "quali", {
+                "race_id": self.slot["race_id"], "times": self.quali,
+                "grid": [{"pos": i + 1, "car": c.name, "owner": c.owner} for i, c in enumerate(order)]})
+        self.save()
+
+    def results(self):
+        S, sim = self.S, self.S.SIM
+        rid = self.slot["race_id"]
+        entries = []
+        for c in sim.cars.values():
+            entries.append({"car": c.name, "owner": c.owner, "laps": c.laps,
+                            "time": self.finish.get(c.name), "penalty": c.penalty,
+                            "progress": sim.timing.progress(c) / S.L, "best": c.best_lap, "stops": c.pit_stops,
+                            "api": c.api})
+        rows = ST.classify(entries, fastest=self.fastest[0])
+        res = {"race_id": rid, "type": self.slot["type"], "laps": self.laps_total, "rows": rows,
+               "fastest": {"car": self.fastest[0], "time": self.fastest[1] if self.fastest[0] else None}}
+        self.store.save_race(rid, "results", res)
+        self.store.rebuild(SCHED.season_id(rid))
+        self.last_results = res
+        win = rows[0]["car"] if rows else "nobody"
+        S.event("results", "RESULTS %s: %s wins; points awarded" % (rid, win))
+        with sim.lock:
+            self.phase = "results"
+            self.t_phase = sim.clock()
+            sim.phase = "results"
+            sim.rules = "practice"
+            for c in sim.cars.values():
+                c.put_in_box(first=True, wait=0.0)
+        self.save()
+
+    def to_break(self):
+        sim = self.S.SIM
+        self.phase = "break"
+        self.t_phase = sim.clock()
+        sim.phase = "break"
+        self.slot = None
+        self.save()
+
+    # ---------------- persistence + clients ----------------
+    def state(self):
+        return {"phase": self.phase, "slot": self.slot, "revealed": self.revealed, "t_phase": self.t_phase,
+                "quali": self.quali, "laps_total": self.laps_total}
+
+    def save(self):
+        os.makedirs(self.store.dir, exist_ok=True)
+        self.S.save_json(os.path.join(self.store.dir, "director.json"), dict(self.state(), saved_at=self.S.SIM.clock()))
+
+    def snapshot(self):
+        sim = self.S.SIM
+        now = sim.clock()
+        lead = max((c.laps for c in sim.cars.values()), default=0)
+        nxt = self.schedule.next_slot(now)
+        return {"phase": self.phase, "race_id": self.slot["race_id"] if self.slot else None,
+                "type": self.slot["type"] if self.slot else None, "laps_total": self.laps_total,
+                "lap": min(lead + 1, self.laps_total) if self.phase == "race" else None,
+                "quali_ends_at": self.t_phase + self.quali_s if self.phase == "quali" else None,
+                "lights_out_at": sim.start_at if self.phase == "grid" else None,
+                "flag": self.flag_t is not None if self.phase == "race" else False,
+                "next": {"race_id": nxt["race_id"], "quali_at": nxt["quali_at"], "type": nxt["type"]} if nxt else None,
+                "results": self.last_results if self.phase in ("results", "break") else None}

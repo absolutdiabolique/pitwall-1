@@ -79,6 +79,11 @@ def main():
         return
     sys.stdout = proto
     out({"type": "ready", "api": bots.api, "log": buf.getvalue()})
+    if init.get("setup_ctx") and bots.api == 2:      # the break before a race: choose a setup for this track
+        try:
+            out({"type": "setup", "cars": bots.run_setup(init["setup_ctx"])})
+        except (TypeError, ValueError):
+            out({"type": "setup", "cars": {}})
 
     n = 0
     for line in sys.stdin:

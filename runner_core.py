@@ -45,6 +45,25 @@ class BotSpaces:
         self._mem_sent = None
         self.warned = set()
 
+    def run_setup(self, ctx):
+        """API v2: call each car's setup(ctx) (if the script has one) -> {car_id_str: levels dict | {"error": ...}}."""
+        out = {}
+        if self.api != 2:
+            return out
+        real_out = sys.stdout
+        for cid, g in self.spaces.items():
+            if not callable(g.get("setup")):
+                continue
+            sys.stdout = io.StringIO()
+            try:
+                r = g["setup"](dict(ctx, car_id=cid))
+                out[str(cid)] = r if isinstance(r, dict) else {"error": "setup() must return a dict of levels"}
+            except BaseException:
+                out[str(cid)] = {"error": "setup() failed:\n" + traceback.format_exc(limit=3)}
+            finally:
+                sys.stdout = real_out
+        return out
+
     def state_for(self, world, cid):
         if self.api == 2:
             from botapi.v2 import build_state_v2

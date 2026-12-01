@@ -225,6 +225,7 @@ class BotHost:
         self.backoff = 0.0       # seconds before restarting a process that died on its own (doubles, max 30)
         self.retry_at = None
         self.api = 1             # bot API version the script declared (reported by the runner when it loads)
+        self.setups = {}         # car name -> levels its setup(ctx) returned this break
         self.memory = None       # API v2: {"mem": {car name: dict}, "team": dict}, persisted in MEM_DIR
         self.mem_saved_at = 0.0
 
@@ -262,6 +263,9 @@ class BotHost:
                 "car_id": ws[0].car.id, "name": ws[0].car.name,
                 "mem": {str(w.car.id): self.memory.get("mem", {}).get(w.car.name, {}) for w in ws},
                 "team": self.memory.get("team", {})}
+        d = SIM.director
+        if d is not None and d.phase in ("break", "overnight") and d.setup_ctx():
+            init["setup_ctx"] = d.setup_ctx()
         if _linux_bot_user():   # the bot user can't read the data volume, so send the code itself
             try:
                 with open(self.path) as f:
@@ -296,6 +300,17 @@ class BotHost:
                 continue
             if msg.get("type") == "mem":
                 self._memory(msg)
+                continue
+            if msg.get("type") == "setup":
+                for cid, lv in (msg.get("cars") or {}).items():
+                    w = self.workers.get(int(cid)) if str(cid).isdigit() else None
+                    if not w:
+                        continue
+                    ok, err = SETUP.validate(lv) if isinstance(lv, dict) and "error" not in lv else (None, (lv or {}).get("error", "bad setup"))
+                    if ok:
+                        self.setups[w.car.name] = ok
+                    with w.lock:
+                        w.log = (w.log + ["[setup] " + (("using %s" % ok) if ok else err)])[-12:]
                 continue
             self.busy_since = None
             self.backoff = 0.0   # healthy again
@@ -745,8 +760,7 @@ class Car:
 
     # ---- pit-lane autopilot ----
     def held(self):
-        """Waiting for a start: grid start time not reached, or single-car quali and it isn't this car's run."""
-        return SIM.clock() < SIM.start_at or (SIM.phase == "quali" and SIM.quali_cur is not None and SIM.quali_cur != self.name)
+        return SIM.car_held(self)
 
     def step_pit(self, dt):
         if self.api == 2:
@@ -777,7 +791,7 @@ class Car:
                 event("pit", "%s pit stop: %s → %s (%.1fs)" % (self.name, old, self.next_tyre, t), car=self.id)
         elif self.status == "boxed":
             self.pit_v = 0.0
-            held = SIM.clock() < SIM.start_at or (SIM.phase == "quali" and SIM.quali_cur != self.name)
+            held = SIM.car_held(self)
             # grid start: everyone waits in their box; single-car quali: only the car on its run may leave
             if not held:
                 self.box_timer -= dt
@@ -1232,6 +1246,7 @@ class Sim:
         self.quali_tried = set()
         self.timing = Timing(L)    # 50 m timing points: real time gaps between cars
         self.rules = "practice"     # "race" turns on race rules (legacy v1 pit crew, DRS gating, SC, ...)
+        self.director = None        # race/director.py runs the race day (None = old endless race / tools)
         self.sc_on = False          # safety car deployed
         self.clock = time.time      # wall clock for starts/holds; tests swap in a fake one
         self.rng = random.Random()  # box shuffles, quali order: seedable for reproducible tests
@@ -1376,6 +1391,9 @@ class Sim:
         """Give a player their cars (all running the same script). Only adds the ones they don't have yet,
         each in a free pit box, so existing cars keep racing untouched."""
         added = []
+        if self.director is not None and not self.director.can_join() and not self.team(owner):
+            self.director.pending[owner] = path   # new teams join at the next qualifying
+            return added
         with self.lock:
             have = {c.num for c in self.team(owner)}
             color = ACCOUNTS.get(owner, {}).get("color")
@@ -1473,6 +1491,12 @@ class Sim:
         if isinstance(tyre, str) and tyre.lower() in TYRES:
             car.next_tyre = tyre.lower()
 
+    def car_held(self, car):
+        """Must this boxed car stay put? (the director decides when one is running)"""
+        if self.director is not None:
+            return self.director.held(car) or self.clock() < self.start_at
+        return self.clock() < self.start_at or (self.phase == "quali" and self.quali_cur != car.name)
+
     def lane_ahead(self, car):
         """pit_u of the nearest car ahead of `car` in the pit lane (still moving in it), or None."""
         best = None
@@ -1547,7 +1571,7 @@ class Sim:
                         h.send(line)
 
             now = self.clock()
-            if self.phase == "quali" and now >= self.start_at:
+            if self.phase == "quali" and now >= self.start_at and self.director is None:   # old single-car quali
                 self.quali_tick(cars)
             if self.phase == "grid" and now >= self.start_at:
                 self.phase = "race"
@@ -1624,6 +1648,8 @@ class Sim:
                         event("crash", "%s hit the wall (%.0f km/h)" % (c.name, hit * 3.6), car=c.id)
             self.t += dt
             self.timing.update(cars, self.t)
+            if self.director is not None:
+                self.director.on_step()
 
     def rank(self):
         def progress(c):   # where the car really is: laps done + metres into the current lap
@@ -1666,7 +1692,9 @@ class Sim:
                 })
             return {"t": round(self.t, 3), "paused": self.paused, "speed": self.speed, "rate": round(self.rate, 2), "start_at": self.start_at, "now": self.clock(), "phase": self.phase, "cars_per_player": CARS_PER_PLAYER,
                     "quali": self.quali, "qcur": self.quali_cur, "qorder": self.quali_order,
-                    "qfly": bool(self.cars[self.quali_cur].flying) if self.quali_cur in self.cars else False, "cars": out, "sparks": []}
+                    "qfly": bool(self.cars[self.quali_cur].flying) if self.quali_cur in self.cars else False, "cars": out, "sparks": [],
+                    "race": self.director.snapshot() if self.director is not None else None,
+                    "track_id": getattr(track, "id", "classic")}
 
     def run(self):
         """Fixed-step physics at PHYS_HZ, run self.speed times faster than real time when the CPU allows.
@@ -1680,6 +1708,17 @@ class Sim:
             frame = min(now - last, 0.1)
             last = now
             t_before = self.t
+            d = self.director
+            if d is not None:
+                try:
+                    d.update()
+                except Exception:
+                    traceback.print_exc()
+                if d.idle():
+                    spawn_dirty_hosts()
+                    last = time.perf_counter()
+                    time.sleep(0.05)
+                    continue
             if not self.paused:
                 acc += frame * self.speed
                 budget_end = now + 0.025               # never hog the loop for more than 25 ms
@@ -2034,6 +2073,33 @@ class Handler(BaseHTTPRequestHandler):
             path = "/index.html"
         if path == "/api/track":
             return self._send(200, GEOM)
+        q = parse_qs(urlparse(self.path).query)
+        d = SIM.director
+        if path == "/api/schedule":   # today's races: types only; a track itself is only public once revealed
+            from race import schedule as SCHED
+            now = SIM.clock()
+            days = [SCHED.local_date(now)]
+            out = []
+            for dd in days:
+                for sl in SCHED.day(dd):
+                    out.append({k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type")})
+            return self._send(200, {"now": now, "races": out, "phase": d.phase if d else None,
+                                    "revealed": d.revealed if d else None})
+        if path == "/api/standings" and d is not None:
+            from race import schedule as SCHED
+            season = (q.get("season") or [SCHED.season_id(SCHED.race_id(SCHED.local_date(SIM.clock()), 0))])[0]
+            if season == "all":
+                return self._send(200, d.store.alltime())
+            if not re.match(r"^\d{4}-\d{2}$", season):
+                return self._send(400, {"error": "season is YYYY-MM or 'all'"})
+            return self._send(200, d.store.season(season))
+        if path == "/api/races" and d is not None:
+            return self._send(200, {"races": d.store.race_ids()})
+        if path == "/api/results" and d is not None:
+            rid = (q.get("race") or [""])[0]
+            if not re.match(r"^\d{4}-\d{2}-\d{2}-\d{4}$", rid):
+                return self._send(400, {"error": "race=YYYY-MM-DD-HHMM"})
+            return self._send(200, {"results": d.store.load_race(rid, "results"), "quali": d.store.load_race(rid, "quali")})
         if path == "/api/admin/export":
             return self._export()
         if path == "/api/admin/events":   # Discord poster: only the events it hasn't seen (?off=<bytes it has>)
@@ -2261,6 +2327,9 @@ class Handler(BaseHTTPRequestHandler):
         if not user:
             return self._send(401, {"error": "log in first"})
         if path == "/api/my/bot":
+            d = SIM.director
+            if d is not None and not d.uploads_open():
+                return self._send(409, {"error": "uploads are closed during a session; they open in the break after the race"})
             code = data.get("code", "")
             if not isinstance(code, str) or not code.strip():
                 return self._send(400, {"error": "empty script"})
@@ -2278,6 +2347,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if path.startswith("/api/drive"):
             return self._send(410, {"error": "hand driving has been removed"})
+        if path == "/api/my/setup":   # manual car setup (API v2 cars); "locked" overrides the bot's setup()
+            dd = SIM.director
+            if dd is not None and not dd.uploads_open():
+                return self._send(409, {"error": "setups are locked during a session"})
+            lv, err = SETUP.validate(data.get("levels"))
+            if err:
+                return self._send(400, {"error": err})
+            os.makedirs(os.path.join(DATA_DIR, "setups"), exist_ok=True)
+            save_json(os.path.join(DATA_DIR, "setups", "%s.json" % user), {"levels": lv, "locked": bool(data.get("locked", True))})
+            return self._send(200, {"ok": True, "levels": lv, "cost": SETUP.cost(lv)})
         if path == "/api/my/box":
             for car in SIM.team(user):
                 if data.get("id") in (None, car.id):

@@ -43,6 +43,12 @@ class InProcWorker:
     def api(self):
         return self.bots.api if self.bots else 1
 
+    def run_setup(self, ctx):
+        self.car_id = self._car_id       # a new track = a fresh bot process (fresh globals, new geometry), like BotHost
+        r = self.bots.run_setup(ctx).get(str(self.car_id))
+        self.setup_reply = r if isinstance(r, dict) and "error" not in r else None
+        return r
+
     def ready(self):
         return True
 
