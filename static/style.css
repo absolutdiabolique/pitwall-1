@@ -335,3 +335,4 @@ body.mode3d #legend, body.mode3d #stage > .hint, body.mode3d #cam-wrap { display
 #cap3d.k-slide, #cap3d.k-off, #cap3d.k-contact { border-left-color: #ffc23d; }
 #cap3d.k-battle { border-left-color: #3ee6ff; }
 #cap3d.k-pit { border-left-color: #a259ff; }
+#cap3d.k-stop { border-left-color: #ff2d55; }

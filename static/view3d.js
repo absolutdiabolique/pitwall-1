@@ -1000,6 +1000,305 @@ function drawTag(m, c, isSel) {
   m.label.material.map.needsUpdate = true;
 }
 
+// ---------------------------------------------------------- pit crews: mechanics with wheel guns change all four tyres in the box
+// Pure client-side theatre. The server only says "this car is in its box"; the crew, guns, jacks and tyres are drawn here,
+// timed to the 2.4 s stop. Every body part is instanced, so a whole pit lane of crews costs about a dozen draw calls.
+const CREW_MAX = MOBILE ? 3 : 8;                 // crews drawn at once (the ones nearest the camera)
+const crews = new Map();                         // car id -> crew state
+let crewGfx = null;
+const HUB_Y = PIV.F[1], LIFT = 0.085;
+// FL FR RL RR, same order as m.wheels: [x, side (+1 = garage side), +1 front / -1 rear, hub z]
+const WHEELS = [[PIV.F[0], -1, 1, PIV.F[2]], [PIV.F[0], 1, 1, PIV.F[2]], [PIV.R[0], -1, -1, PIV.R[2]], [PIV.R[0], 1, -1, PIV.R[2]]];
+const ROLES = [["gun", 0], ["gun", 1], ["gun", 2], ["gun", 3], ["off", 0], ["off", 1], ["off", 2], ["off", 3],
+  ["on", 0], ["on", 1], ["on", 2], ["on", 3], ["fjack"], ["rjack"], ["lolli"], ["hold", -1], ["hold", 1]];
+const WALK_T = 1.7;
+// stop timeline (seconds stationary)
+const TL = { gunA: 0.12, offA: 0.42, offB: 0.82, onA: 0.8, onB: 1.28, gunB: 1.3, gunC: 1.72 };
+
+function buildCrewGfx() {
+  const N = CREW_MAX * ROLES.length;
+  const mk = (geo, mat, n, cast = true) => {
+    const im = new THREE.InstancedMesh(geo, mat, n);
+    im.castShadow = cast; im.frustumCulled = false; im.count = 0;
+    im.setColorAt(0, new THREE.Color(1, 1, 1));   // create the colour buffer before the first compile
+    scene.add(im); return im;
+  };
+  const cyl = (r1, r2, h, s) => new THREE.CylinderGeometry(r1, r2, h, s);
+  const suit = std({ color: 0xffffff, roughness: 0.72 });
+  const gunG = mergeGeos([cyl(0.055, 0.055, 0.3, 10).rotateZ(-Math.PI / 2).translate(0.15, 0, 0), cyl(0.042, 0.042, 0.12, 8).rotateZ(-Math.PI / 2).translate(0.36, 0, 0),
+    new THREE.BoxGeometry(0.06, 0.16, 0.05).translate(0.06, -0.1, 0), new THREE.BoxGeometry(0.05, 0.05, 0.22).translate(0.2, 0.02, 0)]);
+  const jackG = mergeGeos([cyl(0.035, 0.035, 1.6, 8).rotateZ(-Math.PI / 2).translate(0.8, 0, 0), cyl(0.03, 0.03, 0.5, 8).rotateX(Math.PI / 2).translate(1.6, 0, 0),
+    new THREE.BoxGeometry(0.2, 0.08, 0.55).translate(0, 0.02, 0), cyl(0.07, 0.07, 0.05, 10).rotateX(Math.PI / 2).translate(0.25, -0.06, 0.2),
+    cyl(0.07, 0.07, 0.05, 10).rotateX(Math.PI / 2).translate(0.25, -0.06, -0.2)]);
+  const tyreG = mergeGeos([cyl(0.37, 0.37, 0.34, 22).rotateX(Math.PI / 2), cyl(0.33, 0.33, 0.36, 22).rotateX(Math.PI / 2)]);
+  const ringG = mergeGeos([new THREE.RingGeometry(0.27, 0.31, 26).translate(0, 0, 0.182), new THREE.RingGeometry(0.27, 0.31, 26).rotateY(Math.PI).translate(0, 0, -0.182)]);
+  crewGfx = {
+    torso: mk(new THREE.CapsuleGeometry(0.145, 0.38, 4, 10).translate(0, 0.335, 0), suit, N),
+    head: mk(new THREE.SphereGeometry(0.135, 14, 10), std({ color: 0xffffff, roughness: 0.25, metalness: 0.1 }), N),
+    visor: mk(new THREE.BoxGeometry(0.08, 0.085, 0.2).translate(0.105, 0.0, 0), std({ color: 0x0a0c10, roughness: 0.08, metalness: 0.6 }), N, false),
+    limb: mk(cyl(1, 1, 1, 7).translate(0, 0.5, 0), suit, N * 8 + CREW_MAX * 10),
+    foot: mk(new THREE.BoxGeometry(0.27, 0.09, 0.12).translate(0.06, 0.045, 0), std({ color: 0x111215, roughness: 0.6 }), N * 2),
+    gun: mk(gunG, std({ color: 0xffffff, roughness: 0.35, metalness: 0.55 }), CREW_MAX * 4),
+    jack: mk(jackG, std({ color: 0xffffff, roughness: 0.4, metalness: 0.45 }), CREW_MAX * 2),
+    disc: mk(cyl(0.3, 0.3, 0.03, 22).rotateZ(Math.PI / 2), std({ color: 0xffffff, roughness: 0.4, emissive: 0xffffff, emissiveIntensity: 0.25 }), CREW_MAX),
+    tyre: mk(tyreG, std({ color: 0x151515, roughness: 0.88 }), CREW_MAX * 8),
+    ring: mk(ringG, std({ color: 0xffffff, roughness: 0.5, emissive: 0xffffff, emissiveIntensity: 0.15 }), CREW_MAX * 8, false),
+  };
+  crewGfx.list = Object.values(crewGfx);
+}
+
+// ---- tiny rig: everything is computed in the box's frame (x = car forward, z = garage side), then mapped to the world
+const _F = new THREE.Matrix4(), _M = new THREE.Matrix4(), _Q = new THREE.Quaternion(), _S = new THREE.Vector3(), _UP = new THREE.Vector3(0, 1, 0);
+const _c = new THREE.Color(), _dark = new THREE.Color(), gloves = new THREE.Color(0x15161a);
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const ease = (k) => { k = Math.max(0, Math.min(1, k)); return k * k * (3 - 2 * k); };
+const seg = (t, a, b) => ease((t - a) / (b - a));
+function put(im, m, col) {   // add one instance (local matrix m) to an instanced mesh
+  const i = im.count++;
+  im.setMatrixAt(i, _M.multiplyMatrices(_F, m));
+  if (col) im.setColorAt(i, col);
+}
+function limb(p0, p1, r, col) {
+  _S.subVectors(p1, p0); const len = _S.length(); if (len < 1e-4) return;
+  _Q.setFromUnitVectors(_UP, _S.divideScalar(len));
+  put(crewGfx.limb, new THREE.Matrix4().compose(p0, _Q, new THREE.Vector3(r, len, r)), col);
+}
+function at(p, yaw, im, col, tilt = 0, roll = 0) {
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(roll, yaw, tilt, "YZX"));
+  put(im, new THREE.Matrix4().compose(p, q, new THREE.Vector3(1, 1, 1)), col);
+}
+function twoBone(a, b, L1, L2, pole) {   // returns [joint, end] for a two-segment limb reaching from a toward b, bending toward pole
+  const dir = b.clone().sub(a); let d = dir.length(); dir.divideScalar(d || 1);
+  d = Math.min(d, L1 + L2 - 1e-3);
+  const x = (L1 * L1 - L2 * L2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, L1 * L1 - x * x));
+  const perp = pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize();
+  return [a.clone().addScaledVector(dir, x).addScaledVector(perp, h), a.clone().addScaledVector(dir, d)];
+}
+const yawTo = (fx, fz) => Math.atan2(-fz, fx);   // facing vector (box frame) -> rotation about y
+// one mechanic. f: {x, z, yaw, crouch, lean, hands:[L,R] (Vector3 or null), walk (phase, or null)}. Returns the hand positions.
+function figure(f, suit, legs) {
+  const fwd = V(Math.cos(f.yaw), 0, -Math.sin(f.yaw)), lat = V(Math.sin(f.yaw), 0, Math.cos(f.yaw));
+  const root = V(f.x, 0, f.z), walking = f.walk != null;
+  const stride = walking ? Math.sin(f.walk) * 0.24 : 0, bob = walking ? Math.abs(Math.cos(f.walk)) * 0.035 : 0;
+  const crouch = f.crouch || 0, hipH = 0.94 - crouch * 0.42 + bob;
+  const pelvis = root.clone().setY(hipH);
+  for (const sd of [-1, 1]) {
+    const hip = pelvis.clone().addScaledVector(lat, sd * 0.11);
+    const foot = root.clone().addScaledVector(lat, sd * 0.14).addScaledVector(fwd, sd * stride + crouch * 0.2).setY(0.07);
+    const [knee, end] = twoBone(hip, foot, 0.47, 0.47, fwd);
+    limb(hip, knee, 0.075, legs); limb(knee, end, 0.062, legs);
+    at(end.setY(0), f.yaw, crewGfx.foot);
+  }
+  const lean = f.lean || 0, tdir = _UP.clone().multiplyScalar(Math.cos(lean)).addScaledVector(fwd, Math.sin(lean));
+  _Q.setFromUnitVectors(_UP, tdir);
+  put(crewGfx.torso, new THREE.Matrix4().compose(pelvis.clone().addScaledVector(tdir, -0.07), _Q, new THREE.Vector3(1, 1, 1)), suit);
+  const neck = pelvis.clone().addScaledVector(tdir, 0.53);
+  at(neck.clone().addScaledVector(tdir, 0.2), f.yaw, crewGfx.head, suit);
+  at(neck.clone().addScaledVector(tdir, 0.2), f.yaw, crewGfx.visor);
+  const hands = [];
+  [-1, 1].forEach((sd, i) => {
+    const sh = neck.clone().addScaledVector(tdir, -0.05).addScaledVector(lat, sd * 0.19);
+    const tgt = (f.hands && f.hands[i]) || sh.clone().add(V(0, -0.56, 0)).addScaledVector(fwd, 0.06 - (walking ? sd * stride * 0.7 : 0)).addScaledVector(lat, sd * 0.05);
+    const [elb, hand] = twoBone(sh, tgt, 0.3, 0.31, V(0, -0.6, 0).addScaledVector(lat, sd * 0.5).addScaledVector(fwd, -0.4));
+    limb(sh, elb, 0.054, suit); limb(elb, hand, 0.045, gloves);
+    hands.push(hand);
+  });
+  return hands;
+}
+
+// where each mechanic stands, what they hold, at time s into the stop (s < 0: waiting for the car; rel >= 0: car released)
+function crewPose(role, k, s, D, rel, lift) {
+  const R = { tyres: [] };
+  const relK = rel >= 0 ? ease(rel / 0.45) : 0;
+  if (role === "gun") {
+    const [wx, sd, , hz] = WHEELS[k];
+    const engaged = (s >= TL.gunA && s < TL.offA + 0.05) || (s >= TL.gunB && s < TL.gunC);
+    const out = engaged ? 0 : s >= TL.gunC ? 0.32 : 0.16;
+    const nutZ = sd * (hz + 0.2 + out), hubY = HUB_Y + lift;
+    const z = sd * (1.85 + relK * 0.45);
+    const done = s >= TL.gunC + 0.08;
+    R.fig = { x: wx, z, yaw: yawTo(0, -sd), crouch: 0.95 * (1 - relK), lean: 0.45 * (1 - relK) };
+    const grip = V(wx, hubY + 0.06, nutZ + sd * 0.36);
+    R.fig.hands = [grip.clone().add(V(0, 0.02, 0)), done && rel < 0 ? V(wx + 0.1, 1.55, z - sd * 0.15) : grip.clone().add(V(0, -0.08, 0))];
+    if (rel >= 0) R.fig.hands = [V(wx, 0.62, z - sd * 0.32), null];
+    R.gun = { p: rel >= 0 ? R.fig.hands[0].clone() : V(wx, hubY, nutZ + sd * 0.42), dir: -sd, spin: engaged };
+  } else if (role === "off") {
+    const [wx, sd, e, hz] = WHEELS[k];
+    const u = seg(s, TL.offA, TL.offB);
+    const hub = V(wx, HUB_Y + lift, sd * hz);
+    const tp = hub.clone().add(V(e * 0.75 * u, 0.12 * u, sd * 1.15 * u));
+    const x = wx + e * (0.72 + 0.55 * u + relK * 0.3), z = sd * (1.5 + 0.85 * u + relK * 0.3);
+    R.fig = { x, z, yaw: yawTo(tp.x - x, tp.z - z), crouch: 0.45 - 0.2 * u, lean: 0.3 };
+    if (s >= TL.offA) {
+      R.tyres.push({ p: tp, old: true });
+      R.fig.hands = [tp.clone().add(V(-0.2, 0.18, sd * 0.1)), tp.clone().add(V(0.2, 0.18, sd * 0.1))];
+    } else R.fig.hands = [hub.clone().add(V(e * 0.32, 0.22, sd * 0.32)), hub.clone().add(V(e * 0.05, 0.36, sd * 0.32))];
+  } else if (role === "on") {
+    const [wx, sd, e, hz] = WHEELS[k];
+    const u = seg(s, TL.onA, TL.onB), back = Math.max(seg(s, TL.onB + 0.1, TL.onB + 0.45), relK);
+    const hub = V(wx, HUB_Y + lift, sd * hz), ready = V(wx - e * 0.65, HUB_Y + 0.14, sd * 1.8);
+    const tp = ready.clone().lerp(hub, u);
+    const x = wx - e * (1.0 - 0.4 * u + 0.35 * back), z = sd * (2.05 - 0.45 * u + 0.5 * back);
+    R.fig = { x, z, yaw: yawTo(tp.x - x, tp.z - z), crouch: (0.35 + 0.15 * u) * (1 - back), lean: 0.3 * (1 - back) };
+    if (s < TL.onB) {
+      R.tyres.push({ p: tp, old: false });
+      R.fig.hands = [tp.clone().add(V(-0.2, 0.2, sd * 0.12)), tp.clone().add(V(0.2, 0.2, sd * 0.12))];
+    }
+  } else if (role === "fjack") {
+    const inK = seg(s, 0, 0.12), up = lift / LIFT;
+    const cradle = V(3.25 - 0.6 * inK, 0.1 + lift * 1.1, 0);
+    const a = 0.55 - 0.3 * up, dir = V(Math.cos(a), Math.sin(a), 0);
+    const aside = relK;
+    const handle = cradle.clone().addScaledVector(dir, 1.6);
+    const off = V(0.3 * aside, 0, 2.6 * aside);
+    R.jack = { p: cradle.clone().add(off), dir };
+    R.fig = { x: handle.x + 0.55 + off.x, z: off.z, yaw: Math.PI, crouch: 0.15 + 0.45 * up, lean: 0.25 + 0.35 * up,
+      hands: [handle.clone().add(V(0, 0, -0.2)).add(off), handle.clone().add(V(0, 0, 0.2)).add(off)] };
+  } else if (role === "rjack") {
+    const inK = seg(s, 0, 0.3), up = lift / LIFT, back = relK;
+    const cradle = V(-2.95, 0.12 + lift * 1.1, 0), a = 0.55 - 0.3 * up, dir = V(-Math.cos(a), Math.sin(a), 0);
+    const handle = cradle.clone().addScaledVector(dir, 1.6);
+    const wait = V(-4.6, 0, 2.6);
+    const home = V(handle.x - 0.55 - back * 0.6, 0, 0);
+    const p = wait.clone().lerp(home, inK);
+    R.fig = { x: p.x, z: p.z, yaw: 0, crouch: 0.15 + 0.45 * up, lean: 0.25 + 0.35 * up, walk: inK > 0 && inK < 1 ? s * 18 : null };
+    if (inK >= 1) { R.jack = { p: cradle, dir }; R.fig.hands = [handle.clone().add(V(0, 0, -0.2)), handle.clone().add(V(0, 0, 0.2))]; }
+  } else if (role === "lolli") {
+    const go = rel >= 0 || s >= D - 0.12;
+    const tilt = go ? 0 : 1.05, aside = relK;
+    const x = 6.3 + aside * 0.4, z = -0.3 + aside * 2.6;
+    const hand = V(x - 0.38, 1.12, z);
+    const pdir = V(-Math.sin(tilt), Math.cos(tilt), 0);
+    R.pole = { a: hand.clone().addScaledVector(pdir, -0.25), b: hand.clone().addScaledVector(pdir, 1.55), green: go };
+    R.fig = { x, z, yaw: Math.PI, crouch: 0, lean: 0.08, hands: [hand.clone().add(V(0, -0.05, -0.06)), hand.clone().addScaledVector(pdir, 0.3).add(V(0, 0, 0.06))] };
+  } else if (role === "hold") {
+    const sd = k, back = relK;
+    R.fig = { x: -0.35, z: sd * (1.45 + 0.45 * back), yaw: yawTo(0, -sd), crouch: 0.3 * (1 - back), lean: 0.42 * (1 - back) };
+    if (rel < 0) R.fig.hands = [V(-0.55, 0.74 + lift, sd * 0.72), V(-0.1, 0.74 + lift, sd * 0.72)];
+  }
+  return R;
+}
+
+const _tc = new THREE.Color();
+function drawCrew(cr, now) {
+  const b = cr.frame;
+  _F.makeRotationY(b.h).setPosition(b.x, 0, -b.y);
+  const suit = _c.set(cr.color), legs = _dark.copy(suit).multiplyScalar(0.035).add(_tc.setRGB(0.012, 0.013, 0.016));
+  const s = cr.stopT, D = cr.dur, rel = cr.relT;
+  const lift = LIFT * (s > 0 ? seg(s, 0.1, 0.28) * (1 - seg(s, D - 0.32, D - 0.08)) : 0) * (rel >= 0 ? 1 - seg(rel, 0, 0.1) : 1);
+  cr.lift = lift;
+  ROLES.forEach(([role, k], i) => {
+    const P0 = crewPose(role, k, s, D, rel, lift);
+    let f = P0.fig, dx = 0, dz = 0;
+    // walking out of the garage before the car arrives, and back in afterwards
+    const spawn = V(f.x * 0.55 + (i % 3 - 1) * 0.6, 0, 4.6 + (i % 2) * 0.8);
+    const outK = Math.min(1, Math.max(0, (cr.outT - i * 0.045) / WALK_T)), backK = cr.backT >= 0 ? Math.min(1, Math.max(0, (cr.backT - (i % 5) * 0.08) / WALK_T)) : 0;
+    let w = 1;
+    if (outK < 1) w = ease(outK); else if (backK > 0) w = 1 - ease(backK);
+    if (w < 1) {
+      if (cr.backT >= 0 && backK >= 1) return;   // back inside
+      const nx = spawn.x + (f.x - spawn.x) * w, nz = spawn.z + (f.z - spawn.z) * w;
+      dx = nx - f.x; dz = nz - f.z;
+      const mx = (f.x - spawn.x) * (cr.backT >= 0 ? -1 : 1), mz = (f.z - spawn.z) * (cr.backT >= 0 ? -1 : 1);
+      f = Object.assign({}, f, { x: nx, z: nz, yaw: yawTo(mx, mz), crouch: 0, lean: 0.05, walk: (cr.outT + cr.backT + i) * 9 });
+      if (role !== "on" && role !== "off") f.hands = null;
+    }
+    const sh = V(dx, 0, dz);
+    if (f.hands) f.hands = f.hands.map((h) => h && h.clone().add(sh));
+    const hands = figure(f, suit, legs);
+    const mid = hands[0].clone().add(hands[1]).multiplyScalar(0.5);
+    if (P0.gun) {
+      const g = P0.gun, p = w < 1 ? hands[0].clone() : g.p.clone();
+      const jit = g.spin ? Math.sin(now * 0.09 + i) * 0.006 : 0;
+      at(p.add(V(jit, jit, 0)), w < 1 ? f.yaw : (g.dir > 0 ? -Math.PI / 2 : Math.PI / 2), crewGfx.gun, suit, 0, g.spin ? now * 0.05 : 0);
+      // air line down to the floor and away to the garage
+      const back = p.clone().add(V(0, -0.02, g.dir < 0 ? 0.05 : -0.05)), fl = V(p.x, 0.03, p.z + 0.35);
+      limb(back, fl, 0.022, _tc.set(0x111111)); limb(fl, V(p.x + 0.4, 0.03, 4.2), 0.022, _tc.set(0x111111));
+    }
+    if (P0.jack && w >= 1) {
+      const j = P0.jack, q = _Q.setFromUnitVectors(V(1, 0, 0), j.dir.clone().normalize());
+      put(crewGfx.jack, new THREE.Matrix4().compose(j.p, q, new THREE.Vector3(1, 1, 1)), suit);
+    }
+    if (P0.pole) {
+      const pl = P0.pole;
+      if (w < 1) { pl.a = pl.a.clone().add(sh); pl.b = pl.b.clone().add(sh); }
+      limb(pl.a, pl.b, 0.022, _tc.set(0x1a1a1a));
+      at(pl.b, Math.PI, crewGfx.disc, _tc.set(pl.green ? 0x22dd55 : 0xff2a2a));
+    }
+    for (const t of P0.tyres) {
+      const p = w < 1 ? mid.clone().add(V(0, -0.12, 0)) : t.p;
+      const comp = t.old ? cr.oldTyre : cr.newTyre;
+      at(p, 0, crewGfx.tyre);
+      at(p, 0, crewGfx.ring, _tc.setHex(TYRE_HEX[comp] || 0xffd21f));
+    }
+  });
+}
+
+function updateCrews(cars, dt, now) {
+  if (!T || !T.pit || !T.pit.boxes) return;
+  if (!crewGfx) buildCrewGfx();
+  const srvNow = Date.now() / 1000 + (raceStart.skew || 0);
+  const gridHold = raceStart.at && raceStart.at > srvNow;
+  const seen = new Set();
+  for (const c of cars) {
+    const b = c.slot != null && T.pit.boxes[c.slot];
+    if (!b) continue;
+    const d = Math.hypot(c.x - b.x, c.y - b.y), v = c.v || 0;
+    let cr = crews.get(c.id);
+    const inPit = c.st === "pit_in" || c.st === "boxed";
+    if (!cr) {
+      if (!(c.st === "boxed" || (c.st === "pit_in" && d < 160))) continue;
+      cr = { id: c.id, frame: { x: b.x, y: b.y, h: b.heading }, outT: c.st === "boxed" && d < 2 ? 99 : 0, stopT: 0, relT: -1, backT: -1,
+        dur: 2.4, color: c.color || "#888", oldTyre: c.tyre, newTyre: c.next, cued: false, lift: 0 };
+      crews.set(c.id, cr);
+    }
+    seen.add(c.id);
+    cr.color = c.color || cr.color;
+    cr.outT += dt;
+    const held = gridHold || (raceStart.phase === "quali" && raceStart.qcur && raceStart.qcur !== c.name);
+    const stopped = inPit && v < 0.4 && d < 2.5;
+    if (cr.relT < 0 && cr.backT < 0) {
+      if (!cr.cued && c.st === "pit_in" && d < 45 && v > 0.4 && !held) {   // the car's arriving: tell the director
+        cr.cued = true;
+        director.events.push({ kind: "stop", id: c.id, at: now, prio: 4, text: `${dname(c)} · PIT STOP` });
+      }
+      if (stopped) {
+        cr.frame.x = c.x; cr.frame.y = c.y; cr.frame.h = c.h;   // lock exactly onto where the car stopped
+        if (cr.stopT === 0) { cr.oldTyre = c.tyre; cr.newTyre = TYRE_HEX[c.next] ? c.next : "medium"; cr.dur = 2.4 + 6 * (c.dmg || 0); }
+        if (!held) cr.stopT += dt;
+      } else if (cr.stopT > 0 && (v > 0.4 || c.st === "pit_out" || c.st === "track")) {
+        cr.relT = 0;
+        if (selected === c.id && director.shot.startsWith("pit")) director.until = Math.min(director.until, now + 1600);
+        if (selected === c.id && director.shot.startsWith("pit")) showCaption(`${dname(c)} · ${Math.max(cr.stopT, 2).toFixed(1)}s STOP`, "stop");
+      } else if (cr.stopT === 0 && !inPit) cr.backT = 0;   // never stopped (left the lane): stand down
+    } else if (cr.relT >= 0) {
+      cr.relT += dt;
+      if (cr.relT > 2.2 && cr.backT < 0) cr.backT = 0;
+    }
+    if (cr.backT >= 0) { cr.backT += dt; if (cr.backT > WALK_T + 1.6) { crews.delete(c.id); continue; } }
+    // the car itself: up on the jacks, wheels off while the tyres are swapped
+    const m = v3.cars.get(c.id);
+    if (m && cr.stopT > 0 && cr.relT < 0) {
+      m.g.position.y += cr.lift;
+      m.wheels.forEach((w, i) => {
+        w.spin.visible = !(cr.stopT >= TL.offA && cr.stopT < TL.onB);
+        if (cr.stopT >= TL.onB) w.ring.material.color.setHex(TYRE_HEX[cr.newTyre] || 0xffffff);
+      });
+    } else if (m && cr.relT >= 0) {
+      m.g.position.y += cr.lift;
+      for (const w of m.wheels) { w.spin.visible = true; if (c.st !== "track") w.ring.material.color.setHex(TYRE_HEX[cr.newTyre] || 0xffffff); }
+    }
+  }
+  for (const [id, cr] of crews) if (!seen.has(id)) { const m = v3.cars.get(id); if (m) for (const w of m.wheels) w.spin.visible = true; crews.delete(id); }
+  // draw the nearest few
+  for (const im of crewGfx.list) im.count = 0;
+  const cam = camera.position, list = [...crews.values()].map((cr) => [cr, Math.hypot(cam.x - cr.frame.x, cam.z + cr.frame.y)])
+    .filter(([, dd]) => dd < 420).sort((a, b) => a[1] - b[1]).slice(0, CREW_MAX);
+  for (const [cr] of list) drawCrew(cr, now);
+  for (const im of crewGfx.list) { im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+}
+v3.crews = crews;
+
 // ---------------------------------------------------------- director: watches the race and cuts to the action
 // Events (overtakes, contact, slides, off-tracks, pit stops) outrank the idle rotation (battles, leader).
 const multi = () => ((latest && latest.cars_per_player) || 1) > 1;
@@ -1041,7 +1340,7 @@ function detectEvents(cars, now) {
 const SHOTS = {
   contact: { shots: ["tv", "heli", "tv"], hold: 6000 }, slide: { shots: ["tv", "heli", "chase"], hold: 5500 },
   off: { shots: ["tv", "heli"], hold: 5000 }, pass: { shots: ["chase", "tv", "heli", "wheel", "tv"], hold: 6500 },
-  pit: { shots: ["tv", "heli"], hold: 5000 }, battle: { shots: ["chase", "tv", "wheel", "tcam", "heli", "tv"], hold: 8500 },
+  pit: { shots: ["tv", "heli"], hold: 5000 }, stop: { shots: ["pitcam", "pitwide", "pitfront", "pitcam"], hold: 6500 }, battle: { shots: ["chase", "tv", "wheel", "tcam", "heli", "tv"], hold: 8500 },
   leader: { shots: ["tv", "tcam", "cockpit", "heli", "chase", "tv"], hold: 9000 }, quali: { shots: ["tv", "chase", "tcam", "tv", "heli"], hold: 7000 },
   grid: { shots: ["heli", "tv"], hold: 7000 }, solo: { shots: ["tv", "chase", "heli", "tcam"], hold: 8000 },
 };
@@ -1123,6 +1422,15 @@ function place(c, dt) {
     case "cockpit": want = pos.clone().addScaledVector(fwd, -0.55).add(tmp.set(0, 0.98, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -0.6, 0)); fov = 74 + Math.min(8, (c.v || 0) / 12); break;
     case "tcam": want = pos.clone().addScaledVector(fwd, -1.05).add(tmp.set(0, 1.32, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -1.1, 0)); fov = 64; break;
     case "wheel": want = pos.clone().addScaledVector(fwd, -0.9).addScaledVector(side, 1.05).add(tmp.set(0, 0.42, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, 0.1, 0)); fov = 70; break;
+    case "pitcam": case "pitwide": case "pitfront": {   // fixed cameras on the pit box: the car drives into frame
+      const cr = crews.get(c.id), bx = T.pit && T.pit.boxes && T.pit.boxes[c.slot];
+      const b = cr ? cr.frame : bx ? { x: bx.x, y: bx.y, h: bx.heading } : { x: c.x, y: c.y, h: c.h };
+      const o = P(b.x, b.y), bf = new THREE.Vector3(Math.cos(b.h), 0, -Math.sin(b.h)), bs = new THREE.Vector3(Math.sin(b.h), 0, Math.cos(b.h));
+      if (shot === "pitcam") { want = o.clone().addScaledVector(bf, 7.2).addScaledVector(bs, -6.2).add(tmp.set(0, 1.8, 0)); target = o.clone().addScaledVector(bf, -0.4).addScaledVector(bs, 0.6).add(tmp.set(0, 0.5, 0)); fov = 44; }
+      else if (shot === "pitwide") { want = o.clone().addScaledVector(bf, -7.5).addScaledVector(bs, -8.5).add(tmp.set(0, 5.2, 0)); target = o.clone().addScaledVector(bf, 0.6).addScaledVector(bs, 0.6).add(tmp.set(0, 0.3, 0)); fov = 46; }
+      else { want = o.clone().addScaledVector(bf, 13).addScaledVector(bs, -4.4).add(tmp.set(0, 1.05, 0)); target = o.clone().addScaledVector(bs, 0.3).add(tmp.set(0, 0.55, 0)); fov = 27; }
+      break;
+    }
     case "heli": want = pos.clone().addScaledVector(fwd, -45).addScaledVector(side, 18).add(tmp.set(0, 42, 0)); target = pos.clone().addScaledVector(fwd, 12); fov = 42; lerpK = 1 - Math.exp(-dt * 2.2); break;
     case "tv": {
       let best = tvCams[0], bd = 1e9;
@@ -1350,6 +1658,7 @@ function loop(now) {
   }
   runDirector(cars, now);
   syncCars(cars, dt);
+  updateCrews(cars, dt, now);
   updateFx(cars, dt);
   const sel = cars.find((c) => c.id === selected);
   place(sel, dt);
