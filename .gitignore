@@ -6,3 +6,7 @@ __pycache__/
 *.pyc
 .claude/
 .DS_Store
+
+# private: racing bots, bot tooling, tuned lines (never public)
+fast_bots/
+tools/
