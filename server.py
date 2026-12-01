@@ -30,6 +30,8 @@ from urllib.parse import urlparse, unquote, parse_qs
 import numpy as np
 
 from track import Track, HALF_WIDTH, KERB, WALL, PIT_SPEED
+from race.timing import Timing
+from botapi.controls import parse_v2
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("PITWALL_DATA") or os.path.join(ROOT, "data")   # never committed: accounts, sessions, scripts, stats
@@ -49,6 +51,7 @@ SLOTS_FILE = os.path.join(DATA_DIR, "slots.json")   # each car's permanent (rand
 REPLAY_DIR = os.path.join(DATA_DIR, "replay")      # full race recording: telemetry frames, events, cars, track
 SCRIPT_ARCHIVE = os.path.join(DATA_DIR, "scripts")  # every version of every uploaded bot script
 LIVE_FILE = os.path.join(DATA_DIR, "live.json")   # car positions, so a restart resumes mid-race
+MEM_DIR = os.path.join(DATA_DIR, "memory")        # API v2 bots' state["mem"] / state["team"], per player
 PORT = int(os.environ.get("PORT", "8765"))
 
 PHYS_HZ = 120
@@ -202,6 +205,9 @@ class BotHost:
         self.alive = False
         self.backoff = 0.0       # seconds before restarting a process that died on its own (doubles, max 30)
         self.retry_at = None
+        self.api = 1             # bot API version the script declared (reported by the runner when it loads)
+        self.memory = None       # API v2: {"mem": {car name: dict}, "team": dict}, persisted in MEM_DIR
+        self.mem_saved_at = 0.0
 
     def spawn(self):
         """(Re)start the process with the current set of cars. Called from the sim loop (under SIM.lock)."""
@@ -230,9 +236,13 @@ class BotHost:
             for w in ws:
                 w.error = "failed to start: %s" % e
             return
+        if self.memory is None:
+            self.memory = load_json(os.path.join(MEM_DIR, "%s.json" % self.owner), {"mem": {}, "team": {}})
         init = {"type": "init", "track": GEOM, "params": P, "tyres": {k: {"grip": v[0], "wear_rate": v[1]} for k, v in TYRES.items()},
                 "cars": [{"car_id": w.car.id, "name": w.car.name} for w in ws],
-                "car_id": ws[0].car.id, "name": ws[0].car.name}
+                "car_id": ws[0].car.id, "name": ws[0].car.name,
+                "mem": {str(w.car.id): self.memory.get("mem", {}).get(w.car.name, {}) for w in ws},
+                "team": self.memory.get("team", {})}
         if _linux_bot_user():   # the bot user can't read the data volume, so send the code itself
             try:
                 with open(self.path) as f:
@@ -263,6 +273,10 @@ class BotHost:
                         w.error, w.latest = msg.get("error", "fatal error"), None
                 continue
             if msg.get("type") == "ready":
+                self.api = msg.get("api", 1) if msg.get("api") in (1, 2) else 1
+                continue
+            if msg.get("type") == "mem":
+                self._memory(msg)
                 continue
             self.busy_since = None
             self.backoff = 0.0   # healthy again
@@ -277,6 +291,28 @@ class BotHost:
             for w in list(self.workers.values()):
                 if not w.error:
                     w.error = "bot process exited (restarting in %.0f s)" % self.backoff
+
+    def _memory(self, msg):
+        """API v2 memory from the bot process: keep it (by car name, ids change across restarts) and save it."""
+        by_id = {str(w.car.id): w.car.name for w in list(self.workers.values())}
+        mem = self.memory.setdefault("mem", {})
+        for cid, m in (msg.get("mem") or {}).items():
+            if cid in by_id and isinstance(m, dict):
+                mem[by_id[cid]] = m
+        if isinstance(msg.get("team"), dict):
+            self.memory["team"] = msg["team"]
+        for cid, err in (msg.get("errors") or {}).items():
+            for w in list(self.workers.values()):
+                if cid == "team" or str(w.car.id) == cid:
+                    with w.lock:
+                        w.log = (w.log + ["[memory] " + err])[-12:]
+        if time.time() - self.mem_saved_at > 10:
+            self.mem_saved_at = time.time()
+            try:
+                os.makedirs(MEM_DIR, exist_ok=True)
+                save_json(os.path.join(MEM_DIR, "%s.json" % self.owner), self.memory)
+            except Exception:
+                pass
 
     def _stderr(self, proc, gen):
         for line in proc.stderr:
@@ -488,6 +524,11 @@ class Car:
         self.a_lat = 0.0
         self.collisions = 0
         self.pit_stops = 0
+        self.tyre_laps0 = 0      # lap count when the current tyres went on (tyre age = laps - this)
+        self.ers_cmd = 0.0       # API v2 inputs (used as the features land)
+        self.service = {}
+        self.release = False
+        self.ctrl_warned = set()
         self.lidar = [LIDAR_RANGE] * LIDAR_RAYS
         self.lidar_hit = ["none"] * LIDAR_RAYS
         self.lidar_car = [None] * LIDAR_RAYS
@@ -506,6 +547,13 @@ class Car:
     def speed(self):
         return math.hypot(self.vx, self.vy)
 
+    @property
+    def api(self):
+        """Bot API version: what the car's bot process declared (1 until it has loaded)."""
+        w = self.worker
+        h = getattr(w, "host", None)
+        return getattr(h, "api", None) or getattr(w, "api", 1)
+
     def put_in_box(self, first=False, wait=1.5):
         self.status = "boxed"
         self.pit_u = track.box_u(self.slot)
@@ -520,6 +568,7 @@ class Car:
         if first:
             self.wear = 0.0
             self.compound = "medium"
+            self.tyre_laps0 = self.laps
 
     def _pose_from_pit(self):
         bu = track.box_u(self.slot)
@@ -665,6 +714,7 @@ class Car:
             if self.box_timer <= 0 and not held:
                 self.compound = self.next_tyre if self.next_tyre in TYRES else "medium"
                 self.wear = 0.0
+                self.tyre_laps0 = self.laps
                 self.damage = 0.0
                 self.status = "pit_out"
         elif self.status == "pit_out":
@@ -990,6 +1040,7 @@ class Sim:
         self.quali_cur = None   # car currently on its qualifying run
         self.quali_t0 = 0.0     # sim time that run started
         self.quali_tried = set()
+        self.timing = Timing(L)    # 50 m timing points: real time gaps between cars
         self.clock = time.time      # wall clock for starts/holds; tests swap in a fake one
         self.rng = random.Random()  # box shuffles, quali order: seedable for reproducible tests
 
@@ -1179,13 +1230,39 @@ class Sim:
         """One JSON line describing every car, shared by all bots this tick (botview.py builds each bot's state)."""
         world = {"type": "tick", "tick": self.tick, "t": self.t, "dt": 1.0 / CTRL_HZ,
                  "cars": [car_full(c, self) for c in cars]}
+        if any(c.api == 2 for c in cars):   # v1 bots never read "x2", so their state is unchanged
+            world["x2"] = self.v2_extras(cars)
         return json.dumps(world, separators=(",", ":")) + "\n"
+
+    def v2_extras(self, cars):
+        """API v2 sensors, computed once per tick for everyone (botapi/v2.py merges them into each state)."""
+        nb = self.timing.neighbours(cars)
+        ranked = sorted(cars, key=lambda c: -self.timing.progress(c))
+        ext = {}
+        for i, c in enumerate(ranked):
+            a, ga, b, gb = nb.get(c.id, (None, None, None, None))
+            bu = track.box_u(c.slot)
+            e = {"slot": c.slot, "box_u": bu, "tyre_age_laps": c.laps - c.tyre_laps0,
+                 "car_ahead": a.id if a else None, "gap_ahead": ga, "car_behind": b.id if b else None, "gap_behind": gb,
+                 "race_gap": self.timing.race_gap(c, ranked[i - 1]) if i > 0 else None,
+                 "leader_gap": self.timing.race_gap(c, ranked[0]) if i > 0 else 0.0}
+            if c.status != "track":
+                e["pit"] = {"state": c.status, "u": c.pit_u, "box_u": bu, "error_m": c.pit_u - bu,
+                            "service_left_s": c.box_timer if c.status == "boxed" else None}
+            ext[str(c.id)] = e
+        session = {"type": self.phase, "race_id": None, "lap": ranked[0].laps if ranked else 0, "laps_total": None,
+                   "time_left": None, "flag": "green", "lights": 0, "t": self.t}
+        pit_lane = [{"id": c.id, "status": c.status, "u": c.pit_u, "speed": c.speed}
+                    for c in cars if c.status in ("pit_in", "boxed", "pit_out")]
+        return {"session": session, "cars": ext, "pit_lane": pit_lane}
 
     def apply_controls(self, car, c):
         if c is None:
             # bot is erroring: coast to a stop
             car.throttle, car.brake, car.steer = 0.0, 0.4, 0.0
             return
+        if car.api == 2:
+            return self.apply_controls_v2(car, c)
         car.throttle = clamp(num(c.get("throttle", 0)), -1, 1)
         car.brake = clamp(num(c.get("brake", 0)), 0, 1)
         car.steer = clamp(num(c.get("steer", 0)), -1, 1)
@@ -1194,6 +1271,26 @@ class Sim:
         tyre = c.get("tyre", c.get("tire"))
         if isinstance(tyre, str) and tyre.lower() in TYRES:
             car.next_tyre = tyre.lower()
+
+    def apply_controls_v2(self, car, c):
+        """API v2: strict parsing; anything malformed is ignored and explained once in the bot's log."""
+        v, warns = parse_v2(c, tuple(TYRES))
+        car.throttle = v.get("throttle", 0.0)
+        car.brake = v.get("brake", 0.0)
+        car.steer = v.get("steer", 0.0)
+        car.drs_cmd = v.get("drs", 0.0) / 100.0
+        car.ers_cmd = v.get("ers", 0.0)
+        car.pit_req = v.get("pit", False)
+        if "tyre" in v:
+            car.next_tyre = v["tyre"]
+        car.service = v.get("service", {})
+        car.release = v.get("release", False)
+        new = [w for w in warns if w not in car.ctrl_warned]
+        if new:
+            car.ctrl_warned.update(new)
+            w = car.worker
+            with w.lock:
+                w.log = (w.log + ["[controls] " + m for m in new])[-12:]
 
     def step(self, dt):
         with self.lock:
@@ -1303,6 +1400,7 @@ class Sim:
                     if hit > 10:
                         event("crash", "%s hit the wall (%.0f km/h)" % (c.name, hit * 3.6), car=c.id)
             self.t += dt
+            self.timing.update(cars, self.t)
 
     def rank(self):
         def progress(c):   # where the car really is: laps done + metres into the current lap

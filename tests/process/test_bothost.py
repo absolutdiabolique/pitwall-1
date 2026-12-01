@@ -31,8 +31,11 @@ def test_sys_exit_in_drive_is_an_error_not_a_dead_process():
     import server as S
     car = one_car(S, "exit_on_tick.py")
     try:
-        drive_ticks(S, 0.4)                      # spawned and replying (it exits on its 20th call)
         h = car.worker.host
+        for _ in range(50):                      # spawned and replying (it exits on its 20th call)
+            drive_ticks(S, 0.1)
+            if car.worker.latest is not None:
+                break
         gen0 = h.gen
         drive_ticks(S, 3.0)
         assert h.alive and h.gen == gen0, "process died on sys.exit() (it had to be restarted)"
@@ -47,11 +50,17 @@ def test_process_that_dies_is_restarted_with_backoff():
     import server as S
     car = one_car(S, "hard_exit.py")
     try:
-        drive_ticks(S, 2.0)                      # it dies on its 10th tick
         h = car.worker.host
+        for _ in range(100):                     # it dies on its 10th tick (poll: CI machines can be slow)
+            drive_ticks(S, 0.1)
+            if h.retry_at is not None:
+                break
+        assert h.retry_at is not None and h.backoff >= 1.0, "process never died?"
         gen_dead = h.gen
-        assert h.backoff >= 1.0
-        drive_ticks(S, h.backoff + 1.5)          # ...and comes back after the backoff
+        for _ in range(100):                     # ...and comes back after the backoff
+            drive_ticks(S, 0.1)
+            if h.gen > gen_dead:
+                break
         assert h.gen > gen_dead, "dead bot process was never restarted"
     finally:
         car.worker.stop()
