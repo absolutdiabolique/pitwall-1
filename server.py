@@ -101,6 +101,40 @@ COLORS = ["#ff2d55", "#00c2ff", "#ffb800", "#2bd96b", "#b76dff", "#ff7a1a", "#f5
           "#00e0c6", "#ff5fd2", "#9adf2a", "#4f7dff", "#ffd84d", "#c0c0c0", "#ff4040",
           "#33ffaa", "#a8865f", "#7fd1ff", "#e0a3ff", "#88ff66", "#ff9e9e"]
 
+
+
+def _lab(hexc):
+    """sRGB hex -> CIE Lab, for judging how different two team colours look."""
+    rgb = [int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    x = (lin[0] * 0.4124 + lin[1] * 0.3576 + lin[2] * 0.1805) / 0.95047
+    y = lin[0] * 0.2126 + lin[1] * 0.7152 + lin[2] * 0.0722
+    z = (lin[0] * 0.0193 + lin[1] * 0.1192 + lin[2] * 0.9505) / 1.08883
+    f = lambda t: t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
+    fx, fy, fz = f(x), f(y), f(z)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def _hsl_hex(h, s, l):
+    import colorsys
+    r, g, b = colorsys.hls_to_rgb(h, l, s)
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+COLOR_CANDIDATES = [c for c in COLORS if c not in ("#a8865f", "#c0c0c0", "#f5f5f5")] + [_hsl_hex(h / 72, s, l) for h in range(72) for s, l in ((0.9, 0.55), (0.85, 0.68), (0.8, 0.42))]
+
+
+def fresh_color(used):
+    """The candidate colour that looks most different from every colour already taken."""
+    taken = [_lab(c) for c in used if isinstance(c, str) and re.match(r"^#[0-9a-fA-F]{6}$", c)]
+    if not taken:
+        return COLORS[0]
+    def gap(c):
+        L1, a1, b1 = _lab(c)
+        return min(((L1 - L2) * 0.6) ** 2 + (a1 - a2) ** 2 + (b1 - b2) ** 2 for L2, a2, b2 in taken)
+    return max(COLOR_CANDIDATES, key=gap)
+
+
 track = Track()
 GEOM = track.geometry()
 L = track.length
@@ -1165,9 +1199,14 @@ class Sim:
         with self.lock:
             have = {c.num for c in self.team(owner)}
             color = ACCOUNTS.get(owner, {}).get("color")
-            if not color:
+            if not color:   # a new team: the colour most unlike every team's, kept on the account for good
                 used = {c.color for c in self.cars.values() if c.owner != owner}
-                color = next((c for c in COLORS if c not in used), "#%06x" % random.randint(0, 0xffffff))
+                used |= {a.get("color") for u, a in ACCOUNTS.items() if u != owner and a.get("color")}
+                color = fresh_color(used)
+                if owner in ACCOUNTS:
+                    with ACC_LOCK:
+                        ACCOUNTS[owner]["color"] = color
+                        save_json(ACCOUNTS_FILE, ACCOUNTS)
             for num in range(1, CARS_PER_PLAYER + 1):
                 if num in have:
                     continue
