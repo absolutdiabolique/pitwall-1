@@ -1035,7 +1035,7 @@ function buildCrewGfx() {
   const ringG = mergeGeos([new THREE.RingGeometry(0.27, 0.31, 26).translate(0, 0, 0.182), new THREE.RingGeometry(0.27, 0.31, 26).rotateY(Math.PI).translate(0, 0, -0.182)]);
   crewGfx = {
     head: mk(new THREE.SphereGeometry(1, 18, 12).scale(1.05, 1, 0.95), std({ color: 0xffffff, roughness: 0.22, metalness: 0.15 }), N),
-    visor: mk(new THREE.SphereGeometry(1.03, 16, 6, Math.PI - 0.8, 1.6, 1.2, 0.55).scale(1.05, 1, 0.95), std({ color: 0x07080b, roughness: 0.05, metalness: 0.8 }), N, false),
+    visor: mk(new THREE.SphereGeometry(1.03, 16, 6, Math.PI - 0.8, 1.6, 1.2, 0.55).scale(1.05, 1, 0.95), std({ color: 0xffffff, roughness: 0.08, metalness: 0.5 }), N, false),
     limb: mk(cyl(1, 1, 1, 7).translate(0, 0.5, 0), suit, N * 8 + CREW_MAX * 10),
     gun: mk(gunG, std({ color: 0xffffff, roughness: 0.35, metalness: 0.55 }), CREW_MAX * 4),
     jack: mk(jackG, std({ color: 0xffffff, roughness: 0.4, metalness: 0.45 }), CREW_MAX * 2),
@@ -1074,53 +1074,61 @@ function twoBone(a, b, L1, L2, pole) {   // returns [joint, end] for a two-segme
   return [a.clone().addScaledVector(dir, x).addScaledVector(perp, h), a.clone().addScaledVector(dir, d)];
 }
 const yawTo = (fx, fz) => Math.atan2(-fz, fx);   // facing vector (box frame) -> rotation about y
-// ---- the mechanics: a CC0 rigged human ("Male Base Mesh", Orange Juice Games), one skinned mesh per person.
-// Its bones are aimed by the same two-bone IK, using the model's own bone lengths. Vertex colours split it into
-// team-colour suit, dark trousers, boots and gloves; an instanced helmet + visor sits on the head bone.
+// ---- the mechanics: Microsoft Rocketbox "Construction_Male_05" (MIT licence), hard hat and textures stripped.
+// One skinned mesh per person, bones aimed by the same two-bone IK using the model's own bone lengths. Faceless and
+// single-colour on purpose: the team colour, shaded only by the workwear's folds/pockets (normal + soft shade map),
+// with a team-colour helmet over the head.
 let manProto = null;
 const men = [], manMats = [];
 const _qBox = new THREE.Quaternion(), _Finv = new THREE.Matrix4(), _pq = new THREE.Quaternion(), _yq = new THREE.Quaternion();
+const BN = { hips: "Bip01 Pelvis", neck: "Bip01 Neck", head: "Bip01 Head" };
+for (const x of ["L", "R"]) Object.assign(BN, { ["thigh" + x]: `Bip01 ${x} Thigh`, ["shin" + x]: `Bip01 ${x} Calf`, ["foot" + x]: `Bip01 ${x} Foot`,
+  ["toe" + x]: `Bip01 ${x} Toe0`, ["upper" + x]: `Bip01 ${x} UpperArm`, ["fore" + x]: `Bip01 ${x} Forearm`, ["hand" + x]: `Bip01 ${x} Hand` });
+const bk = (n) => n.replace(/[.\s_]/g, "");   // GLTFLoader rewrites node names ("Bip01 L Thigh" -> "Bip01_L_Thigh")
+let manTex = null;
 new GLTFLoader().load("assets/mechanic.glb", (g) => { manProto = prepMan(g.scene); }, undefined, (e) => console.warn("crew model failed to load", e));
-const bk = (n) => n.replace(/[.\s]/g, "");   // GLTFLoader strips dots from node names ("toe.L" -> "toeL")
-function findBones(o) { const b = {}; o.traverse((x) => { if (x.isBone) b[bk(x.name)] = x; if (x.isSkinnedMesh) b.__mesh = x; }); return b; }
+function findBones(o) {
+  const b = { __meshes: [] };
+  o.traverse((x) => { if (x.isBone) b[bk(x.name)] = x; if (x.isSkinnedMesh) b.__meshes.push(x); });
+  for (const k in BN) b[k] = b[bk(BN[k])];
+  return b;
+}
 function prepMan(root) {
-  const b = findBones(root), mesh = b.__mesh, geo = mesh.geometry;
-  const si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight, bones = mesh.skeleton.bones;
-  const col = new Float32Array(si.count * 3);
-  for (let i = 0; i < si.count; i++) {
-    let best = 0, bw = -1;
-    for (let k = 0; k < 4; k++) { const w = sw.getComponent(i, k); if (w > bw) { bw = w; best = si.getComponent(i, k); } }
-    const n = bones[best].name;
-    const v = /^(thigh|shin)/.test(n) ? 0.06 : /^(foot|toe|heel)/.test(n) ? 0.012 : /^(hand|f_|thumb)/.test(n) ? 0.02 : 1;
-    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = v;
-  }
-  geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
-  // measure the rest pose at 1.8 m tall: which way it faces, bone lengths, hip/ankle heights
+  const b = findBones(root);
   root.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(mesh);
-  root.scale.multiplyScalar(1.8 / (box.max.y - box.min.y)); root.updateMatrixWorld(true);
-  box.setFromObject(mesh);
-  const W = (n) => b[bk(n)].getWorldPosition(new THREE.Vector3()), WQ = (n) => b[bk(n)].getWorldQuaternion(new THREE.Quaternion());
-  const f0 = W("toe.L").sub(W("foot.L"));
+  const box = new THREE.Box3().setFromObject(root);
+  root.scale.multiplyScalar(1.78 / (box.max.y - box.min.y)); root.updateMatrixWorld(true);
+  box.setFromObject(root);
+  const W = (n) => b[n].getWorldPosition(new THREE.Vector3()), WQ = (n) => b[n].getWorldQuaternion(new THREE.Quaternion());
+  const f0 = W("toeL").sub(W("footL")).setY(0);
   const corr = new THREE.Quaternion().setFromAxisAngle(_UP, -Math.atan2(-f0.z, f0.x));   // rotate so the model faces +x
   const rest = {};
-  for (const [n, c] of [["spine", "spine.003"], ["thigh.L", "shin.L"], ["shin.L", "foot.L"], ["thigh.R", "shin.R"], ["shin.R", "foot.R"],
-    ["upper_arm.L", "forearm.L"], ["forearm.L", "hand.L"], ["upper_arm.R", "forearm.R"], ["forearm.R", "hand.R"], ["foot.L"], ["foot.R"], ["spine.005"]]) {
+  for (const [n, c] of [["hips", "neck"], ["thighL", "shinL"], ["shinL", "footL"], ["thighR", "shinR"], ["shinR", "footR"],
+    ["upperL", "foreL"], ["foreL", "handL"], ["upperR", "foreR"], ["foreR", "handR"], ["footL"], ["footR"], ["head"]]) {
     rest[n] = { q: corr.clone().multiply(WQ(n)), d: c ? W(c).sub(W(n)).applyQuaternion(corr).normalize() : null };
   }
   const len = (a, c) => W(a).distanceTo(W(c)), floor = box.min.y;
-  return { root, rest, leftSign: Math.sign(W("thigh.L").sub(W("spine")).applyQuaternion(corr).z) || -1,
-    hipH: W("spine").y - floor, ankle: W("foot.L").y - floor,
-    thigh: len("thigh.L", "shin.L"), shin: len("shin.L", "foot.L"), upper: len("upper_arm.L", "forearm.L"), fore: len("forearm.L", "hand.L") + 0.07,
-    helmet: Math.max(0.05, box.max.y - W("spine.005").y - 0.115) };
+  const tl = new THREE.TextureLoader();
+  const tex = (u, srgb) => { const t = tl.load(u); t.flipY = false; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; };
+  manTex = { shade: tex("assets/mech_shade.jpg", true), normal: tex("assets/mech_normal.jpg", false) };
+  return { root, rest, leftSign: Math.sign(W("thighL").sub(W("hips")).applyQuaternion(corr).z) || -1,
+    hipH: W("hips").y - floor, ankle: W("footL").y - floor,
+    thigh: len("thighL", "shinL"), shin: len("shinL", "footL"), upper: len("upperL", "foreL"), fore: len("foreL", "handL") + 0.07,
+    helmet: Math.max(0.04, box.max.y - W("head").y - 0.125) };
 }
 function ensureMen() {
   if (men.length || !manProto) return;
-  for (let j = 0; j < CREW_MAX; j++) manMats.push(new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.62 }));
+  for (let j = 0; j < CREW_MAX; j++) manMats.push({
+    body: new THREE.MeshStandardMaterial({ color: 0xffffff, map: manTex.shade, normalMap: manTex.normal, normalScale: new THREE.Vector2(1.2, 1.2), roughness: 0.78 }),
+    head: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 }),
+    set(c) { this.body.color.set(c); this.head.color.set(c); },
+  });
   for (let i = 0; i < CREW_MAX * ROLES.length; i++) {
-    const o = skClone(manProto.root), b = findBones(o);
-    b.__mesh.material = manMats[Math.floor(i / ROLES.length)];
-    b.__mesh.castShadow = true; b.__mesh.frustumCulled = false;
+    const o = skClone(manProto.root), b = findBones(o), mm = manMats[Math.floor(i / ROLES.length)];
+    for (const m of b.__meshes) {
+      m.material = /head/i.test(m.material.name) ? mm.head : mm.body;
+      m.castShadow = true; m.frustumCulled = false;
+    }
     o.visible = false; scene.add(o); o.updateMatrixWorld(true);
     men.push({ o, b });
   }
@@ -1135,9 +1143,10 @@ function setBone(bone, qB, posB) {   // orientation (and optionally position) gi
 function aim(man, n, dirB, posB) {   // point bone n along dirB, twisting as little as possible from its rest pose
   const r = manProto.rest[n];
   const q = new THREE.Quaternion().setFromUnitVectors(r.d.clone().applyQuaternion(_yq), dirB.clone().normalize()).multiply(_yq.clone().multiply(r.q));
-  setBone(man.b[bk(n)], q, posB);
+  setBone(man.b[n], q, posB);
 }
-const boneB = (man, n) => man.b[bk(n)].getWorldPosition(new THREE.Vector3()).applyMatrix4(_Finv);
+const boneB = (man, n) => man.b[n].getWorldPosition(new THREE.Vector3()).applyMatrix4(_Finv);
+const _visor = new THREE.Color();
 // one mechanic. f: {x, z, yaw, crouch, lean, hands:[L,R] (Vector3 or null), walk (phase, or null)}. Returns the hand positions.
 function poseMan(man, f, suit) {
   const M = manProto;
@@ -1149,31 +1158,32 @@ function poseMan(man, f, suit) {
   const lean = f.lean || 0, tdir = _UP.clone().multiplyScalar(Math.cos(lean)).addScaledVector(fwd, Math.sin(lean));
   man.o.visible = true;
   man.o.updateMatrixWorld(true);
-  aim(man, "spine", tdir, root.clone().setY(hipH).addScaledVector(fwd, -crouch * 0.06));
+  aim(man, "hips", tdir, root.clone().setY(hipH).addScaledVector(fwd, -crouch * 0.06));
   for (const sd of [-1, 1]) {
     const n = sd === M.leftSign ? "L" : "R";
-    const hip = boneB(man, "thigh." + n);
+    const hip = boneB(man, "thigh" + n);
     const foot = root.clone().addScaledVector(lat, sd * 0.12).addScaledVector(fwd, sd * stride + crouch * 0.22).setY(M.ankle);
     const [knee, end] = twoBone(hip, foot, M.thigh, M.shin, fwd.clone().addScaledVector(lat, sd * 0.15));
-    aim(man, "thigh." + n, knee.clone().sub(hip));
-    aim(man, "shin." + n, end.clone().sub(knee));
-    setBone(man.b["foot" + n], _yq.clone().multiply(M.rest["foot." + n].q));
+    aim(man, "thigh" + n, knee.clone().sub(hip));
+    aim(man, "shin" + n, end.clone().sub(knee));
+    setBone(man.b["foot" + n], _yq.clone().multiply(M.rest["foot" + n].q));
   }
   const hands = [];
   [-1, 1].forEach((sd, i) => {
     const n = sd === M.leftSign ? "L" : "R";
-    const sh = boneB(man, "upper_arm." + n);
+    const sh = boneB(man, "upper" + n);
     const tgt = (f.hands && f.hands[i]) || sh.clone().add(V(0, -0.58, 0)).addScaledVector(fwd, 0.08 - (walking ? sd * stride * 0.7 : 0)).addScaledVector(lat, sd * 0.1);
     const [elb, hand] = twoBone(sh, tgt, M.upper, M.fore, V(0, -0.6, 0).addScaledVector(lat, sd * 0.55).addScaledVector(fwd, -0.35));
-    aim(man, "upper_arm." + n, elb.clone().sub(sh));
-    aim(man, "forearm." + n, hand.clone().sub(elb));
+    aim(man, "upper" + n, elb.clone().sub(sh));
+    aim(man, "fore" + n, hand.clone().sub(elb));
     hands.push(hand);
   });
-  // helmet + visor on the head bone
-  const hb = man.b.spine005, hq = hb.getWorldQuaternion(new THREE.Quaternion()).multiply(M.rest["spine.005"].q.clone().invert());
-  const hp = hb.getWorldPosition(new THREE.Vector3()).add(V(0.012, M.helmet, 0).applyQuaternion(hq));
-  const hm = new THREE.Matrix4().compose(hp, hq, new THREE.Vector3(0.142, 0.142, 0.142));
-  for (const im of [crewGfx.head, crewGfx.visor]) { const k = im.count++; im.setMatrixAt(k, hm); if (im === crewGfx.head) im.setColorAt(k, suit); }
+  // helmet + visor on the head bone, same colour family: no face
+  const hb = man.b.head, hq = hb.getWorldQuaternion(new THREE.Quaternion()).multiply(M.rest.head.q.clone().invert());
+  const hp = hb.getWorldPosition(new THREE.Vector3()).add(V(0.015, M.helmet, 0).applyQuaternion(hq));
+  const hm = new THREE.Matrix4().compose(hp, hq, new THREE.Vector3(0.15, 0.15, 0.15));
+  let k = crewGfx.head.count++; crewGfx.head.setMatrixAt(k, hm); crewGfx.head.setColorAt(k, suit);
+  k = crewGfx.visor.count++; crewGfx.visor.setMatrixAt(k, hm); crewGfx.visor.setColorAt(k, _visor.copy(suit).multiplyScalar(0.18));
   return hands;
 }
 
@@ -1254,7 +1264,7 @@ const _tc = new THREE.Color();
 function drawCrew(cr, now, slot) {
   const b = cr.frame;
   _F.makeRotationY(b.h).setPosition(b.x, 0, -b.y); _Finv.copy(_F).invert(); _qBox.setFromAxisAngle(_UP, b.h);
-  if (manMats[slot]) manMats[slot].color.set(cr.color);
+  if (manMats[slot]) manMats[slot].set(cr.color);
   const suit = _c.set(cr.color), legs = _dark.copy(suit).multiplyScalar(0.035).add(_tc.setRGB(0.012, 0.013, 0.016));
   const s = cr.stopT, D = cr.dur, rel = cr.relT;
   const lift = LIFT * (s > 0 ? seg(s, 0.1, 0.28) * (1 - seg(s, D - 0.32, D - 0.08)) : 0) * (rel >= 0 ? 1 - seg(rel, 0, 0.1) : 1);
