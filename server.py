@@ -31,6 +31,7 @@ import numpy as np
 
 from track import Track, HALF_WIDTH, KERB, WALL, PIT_SPEED
 from race.timing import Timing
+from race import setup as SETUP
 from botapi.controls import parse_v2
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -96,6 +97,21 @@ TYRES = {
     "hard":   (0.955, 0.62),
 }
 WEAR_BASE = 4.0e-5   # per metre at moderate load (medium)
+# ---- v2 rules (not in P, so v1 bots' params are unchanged; v2 bots get them in state["rules"]) ----
+V2 = {
+    "ers_deploy_kw": 150.0,      # extra power at ers=1 (x throttle)
+    "ers_harvest_kw": 250.0,     # harvest power at ers=-1: free under braking, extra drag otherwise
+    "ers_efficiency": 0.85,      # stored / harvested
+    "ers_deploy_per_lap_mj": 4.0,
+    "pit_throttle_accel": 8.0,   # v2 pit lane: your throttle/brake drive the car along the lane
+    "pit_brake_accel": 25.0,
+    "pit_queue_gap": 6.0,
+    "park_free_m": 0.5, "park_per_m_s": 0.6, "park_far_s": 2.5, "park_pushback_s": 6.0, "park_window_m": 4.0,
+    "service_reaction_s": 0.3, "service_4_tyres_s": 2.4, "service_2_tyres_s": 1.7, "repair_per_damage_s": 6.0,
+    "two_tyre_wear_keep": 0.55,
+    "unsafe_release_penalty_s": 5.0, "auto_release_gap_s": 3.5,
+    "legacy_pit_speed": 12.0, "legacy_stop_s": 9.0, "legacy_repair_per_damage_s": 8.0, "legacy_clear_s": 4.0,
+}
 INERTIA = 1400.0
 LIDAR_RAYS = 36
 LIDAR_RANGE = 150.0
@@ -525,6 +541,18 @@ class Car:
         self.collisions = 0
         self.pit_stops = 0
         self.tyre_laps0 = 0      # lap count when the current tyres went on (tyre age = laps - this)
+        self.mass = P["mass"]    # setup: v1 cars stay at exactly these neutral values
+        self.k_down_m = 1.0
+        self.k_drag_m = 1.0
+        self.wear_m = 1.0
+        self.setup = None        # validated setup levels (API v2 only)
+        self.ers_cap = 0.0       # J; 0 = no battery (every v1 car)
+        self.soc = 0.0           # J stored
+        self.deploy_lap = 0.0    # J deployed since the line
+        self.ers_now = 0.0       # W, + deploying / - harvesting (telemetry)
+        self.penalty = 0.0       # s added to race time (unsafe release, ...)
+        self.service_left = 0.0  # v2 pit stop: crew still working
+        self.serviced = False
         self.ers_cmd = 0.0       # API v2 inputs (used as the features land)
         self.service = {}
         self.release = False
@@ -546,6 +574,18 @@ class Car:
     @property
     def speed(self):
         return math.hypot(self.vx, self.vy)
+
+    def apply_setup(self, levels):
+        """API v2: a validated setup (race/setup.py) -> this car's physics. Fills the battery."""
+        e = SETUP.effects(levels)
+        self.setup = dict(levels)
+        self.mass = e["mass"]
+        self.k_down_m = e["k_down"] * (SETUP.BASE_MASS / self.mass)   # mass scales downforce and drag accel
+        self.k_drag_m = e["k_drag"] * (SETUP.BASE_MASS / self.mass)
+        self.wear_m = e["wear"]
+        self.ers_cap = e["ers_capacity"]
+        self.soc = self.ers_cap
+        self.deploy_lap = 0.0
 
     @property
     def api(self):
@@ -590,7 +630,7 @@ class Car:
 
     def grip(self):
         surf = P["surface"][self.surface]
-        down = P["k_down"] * (1 - P["drs_down_cut"] * self.drs) * (1 - 0.35 * self.damage)
+        down = P["k_down"] * self.k_down_m * (1 - P["drs_down_cut"] * self.drs) * (1 - 0.35 * self.damage)
         v = self.speed
         g = P["mu"] * surf * tyre_grip(self.compound, self.wear) * (P["g"] + down * v * v)
         if self.sliding:
@@ -622,9 +662,17 @@ class Car:
         # longitudinal tyre force demand
         thr = self.throttle
         a_tyre = 0.0
+        p_dep = 0.0
+        if self.ers_cap > 0.0 and self.ers_cmd > 0.0 and thr > 0.0 and not SIM.sc_on:   # ERS deploy (v2)
+            want = V2["ers_deploy_kw"] * 1e3 * self.ers_cmd * thr * dt
+            used = min(want, self.soc, V2["ers_deploy_per_lap_mj"] * 1e6 - self.deploy_lap)
+            if used > 0.0:
+                p_dep = used / dt
+                self.soc -= used
+                self.deploy_lap += used
         if thr >= 0:
-            power = P["power"] * (1 - 0.25 * self.damage)
-            a_drive = thr * min(power / P["mass"] / max(abs(vl), 1.0), P["max_drive_accel"])
+            power = (P["power"] + p_dep) * (1 - 0.25 * self.damage)
+            a_drive = thr * min(power / self.mass / max(abs(vl), 1.0), P["max_drive_accel"])
             if vl < -0.5:  # throttle while rolling backwards acts as a brake
                 a_drive = thr * P["max_drive_accel"]
             a_tyre += min(a_drive, P["traction_limit"] * grip)   # built-in traction control
@@ -641,8 +689,17 @@ class Car:
         a_lat = clamp(a_lat_need, -lat_avail, lat_avail)
 
         # resistances
-        kd = P["k_drag"] * (1 - P["drs_drag_cut"] * self.drs) * (1 + 0.25 * self.damage)
+        kd = P["k_drag"] * self.k_drag_m * (1 - P["drs_drag_cut"] * self.drs) * (1 + 0.25 * self.damage)
         a_res = kd * vl * abs(vl) + math.copysign(P["rolling"], vl) * (abs(vl) > 0.1)
+        self.ers_now = p_dep
+        if self.ers_cap > 0.0 and self.ers_cmd < 0.0 and self.soc < self.ers_cap and abs(vl) > 1.0:   # ERS harvest (v2)
+            p_h = V2["ers_harvest_kw"] * 1e3 * -self.ers_cmd
+            if self.brake > 0:   # recovered from braking you were doing anyway: no handling change
+                p_h = min(p_h, abs(a_tyre) * self.mass * abs(vl)) if a_tyre * vl < 0 else 0.0
+            else:                # off the brakes the motor-generator drags the car
+                a_res += math.copysign(p_h / (self.mass * max(abs(vl), 5.0)), vl)
+            self.soc = min(self.ers_cap, self.soc + V2["ers_efficiency"] * p_h * dt)
+            self.ers_now = -p_h
         if self.surface == "grass":
             a_res += math.copysign(P["grass_drag"] + 0.04 * abs(vl), vl) * (abs(vl) > 0.1)
         if self.brake > 0 and abs(vl) <= 0.3 and thr <= 0.05:
@@ -675,7 +732,7 @@ class Car:
 
         # tyre wear
         usage = min(1.5, math.hypot(a_tyre, a_lat) / max(grip, 1e-3))
-        rate = TYRES.get(self.compound, TYRES["medium"])[1]
+        rate = TYRES.get(self.compound, TYRES["medium"])[1] * self.wear_m
         self.wear += rate * WEAR_BASE * speed * dt * (0.25 + 0.75 * usage * usage)
         if self.sliding:
             self.wear += rate * 0.0010 * abs(vt_new) * dt + (0.0004 * speed * dt if long_slip else 0)
@@ -684,9 +741,16 @@ class Car:
         self.wear = min(self.wear, 1.0)
 
     # ---- pit-lane autopilot ----
+    def held(self):
+        """Waiting for a start: grid start time not reached, or single-car quali and it isn't this car's run."""
+        return SIM.clock() < SIM.start_at or (SIM.phase == "quali" and SIM.quali_cur is not None and SIM.quali_cur != self.name)
+
     def step_pit(self, dt):
+        if self.api == 2:
+            return self.step_pit_v2(dt)
+        legacy = SIM.rules == "race"   # v1 bots in a real race: the old crew, deliberately slow
         bu = track.box_u(self.slot)
-        lim = PIT_SPEED
+        lim = V2["legacy_pit_speed"] if legacy else PIT_SPEED
         if self.status == "pit_in":
             # stop at the box
             dist = bu - self.pit_u
@@ -700,7 +764,10 @@ class Car:
                 self.pit_u = bu
                 self.pit_v = 0.0
                 self.status = "boxed"
-                t = P["pit_stop_time"] + P["repair_time_per_damage"] * self.damage
+                if legacy:
+                    t = V2["legacy_stop_s"] + V2["legacy_repair_per_damage_s"] * self.damage
+                else:
+                    t = P["pit_stop_time"] + P["repair_time_per_damage"] * self.damage
                 self.box_timer = t
                 self.pit_stops += 1
                 old = self.compound
@@ -711,6 +778,8 @@ class Car:
             # grid start: everyone waits in their box; single-car quali: only the car on its run may leave
             if not held:
                 self.box_timer -= dt
+            if self.box_timer <= 0 and not held and legacy and SIM.lane_busy(self, V2["legacy_clear_s"]):
+                held = True   # the legacy crew waits for a big gap before releasing
             if self.box_timer <= 0 and not held:
                 self.compound = self.next_tyre if self.next_tyre in TYRES else "medium"
                 self.wear = 0.0
@@ -728,6 +797,100 @@ class Car:
                 self.idx, self.s, self.lat = track.project(x, y, track.idx_at(track.pit_s(track.pit_len)), 4)
                 self.ghost = True
                 return
+        self._move_on_rails(dt)
+
+    def step_pit_v2(self, dt):
+        """API v2 pit stop: you drive the car down the lane (throttle/brake on rails, limiter automatic), stop on
+        your box mark (graded), the crew does what `service` asked, then you choose when to `release`."""
+        bu = track.box_u(self.slot)
+        if self.status == "pit_in":
+            a = V2["pit_throttle_accel"] * max(0.0, self.throttle) - V2["pit_brake_accel"] * self.brake
+            v = min(max(0.0, self.pit_v + a * dt), max(PIT_SPEED, self.pit_v))   # limiter: no accelerating past 80 km/h
+            ahead = SIM.lane_ahead(self)                                   # single file: no driving through cars
+            if ahead is not None:
+                v = min(v, max(0.0, (ahead - self.pit_u - V2["pit_queue_gap"]) / max(dt, 1e-3)))
+            self.pit_v = v
+            err = self.pit_u - bu
+            if err > 12.0:                                                 # drove straight past the box: no service
+                self.status = "pit_out"
+                event("pit", "%s drove past their pit box" % self.name, car=self.id)
+            elif v < 0.1 and abs(err) <= V2["park_window_m"] or (v < 0.1 and err > V2["park_window_m"]):
+                self.park(err)
+                return
+        elif self.status == "boxed":
+            self.pit_v = 0.0
+            if self.held():
+                return
+            if self.service_left > 0:
+                self.service_left -= dt
+                if self.service_left <= 0:
+                    self.finish_service()
+                return
+            rel = self.release
+            if rel is True or (rel == "auto" and not SIM.lane_busy(self, V2["auto_release_gap_s"])):
+                if rel is True and SIM.lane_busy(self, 1.5, behind=30.0):
+                    self.penalty += V2["unsafe_release_penalty_s"]
+                    event("penalty", "%s: unsafe release, +%.0f s" % (self.name, V2["unsafe_release_penalty_s"]), car=self.id)
+                self.status = "pit_out"
+            return
+        elif self.status == "pit_out":
+            self.pit_v = min(PIT_SPEED, self.pit_v + 9.0 * dt)
+            if self.pit_u >= track.pit_len - 0.5:
+                self.status = "track"
+                x, y, hd = track.point_at(track.pit_s(track.pit_len), 0.0)
+                self.x, self.y, self.h = x, y, hd
+                self.vx, self.vy = math.cos(hd) * self.pit_v, math.sin(hd) * self.pit_v
+                self.idx, self.s, self.lat = track.project(x, y, track.idx_at(track.pit_s(track.pit_len)), 4)
+                self.ghost = True
+                return
+        self._move_on_rails(dt)
+
+    def park(self, err):
+        """Stopped near the box: grade the stop, start the service the bot asked for."""
+        bu = track.box_u(self.slot)
+        e = abs(err)
+        if err > V2["park_window_m"]:
+            extra = V2["park_pushback_s"]                      # overshot: the crew pushes the car back
+        elif e <= V2["park_free_m"]:
+            extra = 0.0
+        elif e <= 2.0:
+            extra = V2["park_per_m_s"] * (e - V2["park_free_m"])
+        else:
+            extra = V2["park_far_s"]
+        sv = self.service or {}
+        tyres = sv.get("tyres", 4)
+        comp = sv.get("compound", self.next_tyre if self.next_tyre in TYRES else self.compound)
+        if tyres == 2 and comp != self.compound:
+            tyres = 4                                          # two-tyre stops keep the same compound
+        repair = sv.get("repair", True) and self.damage > 0
+        t = V2["service_reaction_s"] + extra
+        t += {0: 0.0, 2: V2["service_2_tyres_s"], 4: V2["service_4_tyres_s"]}[tyres]
+        t += V2["repair_per_damage_s"] * self.damage if repair else 0.0
+        self.pit_u, self.pit_v = bu, 0.0
+        self._pose_from_pit()
+        self.vx = self.vy = self.omega = 0.0
+        self.status = "boxed"
+        self.service_left = t
+        self.serviced = False
+        self._plan = (tyres, comp, repair)
+        self.pit_stops += 1
+        self.park_err = err
+        event("pit", "%s pit stop: %s, parked %+.2f m, %s%s (%.1fs)" % (
+            self.name, "%d tyres %s" % (tyres, comp) if tyres else "no tyres", err,
+            "repair " if repair else "", "+%.1fs parking" % extra if extra else "", t), car=self.id)
+
+    def finish_service(self):
+        tyres, comp, repair = getattr(self, "_plan", (4, self.next_tyre, True))
+        if tyres == 4:
+            self.compound, self.wear, self.tyre_laps0 = comp, 0.0, self.laps
+        elif tyres == 2:
+            self.wear *= V2["two_tyre_wear_keep"]
+        if repair:
+            self.damage = 0.0
+        self.service_left = 0.0
+        self.serviced = True
+
+    def _move_on_rails(self, dt):
         prev_s = self.s
         self.pit_u = min(self.pit_u + self.pit_v * dt, track.pit_len)
         old = (self.x, self.y, self.h)
@@ -770,6 +933,7 @@ class Car:
                 self.laps += 1
                 event("lap", "%s lap %d" % (self.name, self.laps), car=self.id)
             self.lap_start = now
+            self.deploy_lap = 0.0                  # ERS: a fresh 4 MJ allowance every lap
             self.flying = self.status == "track"   # lap started at speed on track (not from the pit lane)
             self.cp = [False, False, False]
         elif prev_s < 0.2 * L and self.s > 0.8 * L:
@@ -1041,6 +1205,8 @@ class Sim:
         self.quali_t0 = 0.0     # sim time that run started
         self.quali_tried = set()
         self.timing = Timing(L)    # 50 m timing points: real time gaps between cars
+        self.rules = "practice"     # "race" turns on race rules (legacy v1 pit crew, DRS gating, SC, ...)
+        self.sc_on = False          # safety car deployed
         self.clock = time.time      # wall clock for starts/holds; tests swap in a fake one
         self.rng = random.Random()  # box shuffles, quali order: seedable for reproducible tests
 
@@ -1245,16 +1411,23 @@ class Sim:
             e = {"slot": c.slot, "box_u": bu, "tyre_age_laps": c.laps - c.tyre_laps0,
                  "car_ahead": a.id if a else None, "gap_ahead": ga, "car_behind": b.id if b else None, "gap_behind": gb,
                  "race_gap": self.timing.race_gap(c, ranked[i - 1]) if i > 0 else None,
-                 "leader_gap": self.timing.race_gap(c, ranked[0]) if i > 0 else 0.0}
+                 "leader_gap": self.timing.race_gap(c, ranked[0]) if i > 0 else 0.0,
+                 "battery": c.soc / c.ers_cap if c.ers_cap else 0.0,
+                 "ers": {"soc": c.soc / c.ers_cap if c.ers_cap else 0.0, "capacity_mj": c.ers_cap / 1e6,
+                         "deployed_lap_mj": c.deploy_lap / 1e6,
+                         "deploy_left_mj": max(0.0, V2["ers_deploy_per_lap_mj"] - c.deploy_lap / 1e6) if c.ers_cap else 0.0,
+                         "power_kw": c.ers_now / 1e3},
+                 "setup": c.setup, "mass": c.mass, "penalty_s": c.penalty}
             if c.status != "track":
                 e["pit"] = {"state": c.status, "u": c.pit_u, "box_u": bu, "error_m": c.pit_u - bu,
-                            "service_left_s": c.box_timer if c.status == "boxed" else None}
+                            "service_left_s": (c.service_left if c.api == 2 else c.box_timer) if c.status == "boxed" else None,
+                            "serviced": c.serviced}
             ext[str(c.id)] = e
         session = {"type": self.phase, "race_id": None, "lap": ranked[0].laps if ranked else 0, "laps_total": None,
                    "time_left": None, "flag": "green", "lights": 0, "t": self.t}
         pit_lane = [{"id": c.id, "status": c.status, "u": c.pit_u, "speed": c.speed}
                     for c in cars if c.status in ("pit_in", "boxed", "pit_out")]
-        return {"session": session, "cars": ext, "pit_lane": pit_lane}
+        return {"session": session, "cars": ext, "pit_lane": pit_lane, "rules": V2}
 
     def apply_controls(self, car, c):
         if c is None:
@@ -1272,6 +1445,27 @@ class Sim:
         if isinstance(tyre, str) and tyre.lower() in TYRES:
             car.next_tyre = tyre.lower()
 
+    def lane_ahead(self, car):
+        """pit_u of the nearest car ahead of `car` in the pit lane (still moving in it), or None."""
+        best = None
+        for o in self.cars.values():
+            if o is car or o.status not in ("pit_in", "pit_out"):
+                continue
+            if o.pit_u > car.pit_u and (best is None or o.pit_u < best):
+                best = o.pit_u
+        return best
+
+    def lane_busy(self, car, secs, behind=60.0):
+        """Would leaving the box now put `car` in front of a car arriving within `secs`? (unsafe / not clear)"""
+        bu = track.box_u(car.slot)
+        for o in self.cars.values():
+            if o is car or o.status not in ("pit_in", "pit_out"):
+                continue
+            gap = bu - o.pit_u
+            if -6.0 <= gap <= behind and (gap <= 6.0 or gap / max(o.pit_v, 0.1) < secs):
+                return True
+        return False
+
     def apply_controls_v2(self, car, c):
         """API v2: strict parsing; anything malformed is ignored and explained once in the bot's log."""
         v, warns = parse_v2(c, tuple(TYRES))
@@ -1284,7 +1478,7 @@ class Sim:
         if "tyre" in v:
             car.next_tyre = v["tyre"]
         car.service = v.get("service", {})
-        car.release = v.get("release", False)
+        car.release = v.get("release", "auto")   # bots that don't choose get the cautious automatic release
         new = [w for w in warns if w not in car.ctrl_warned]
         if new:
             car.ctrl_warned.update(new)
