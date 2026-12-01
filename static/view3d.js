@@ -13,6 +13,7 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 
 const CAMS = [
   ["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["heli", "Heli"],
@@ -25,6 +26,8 @@ window.v3 = v3;
 v3.setCam = (k) => setCam(k); v3.set3d = (on) => set3d(on);
 let renderer, composer, scene, camera, sky, sunLight, carProto = null, tvCams = [], gantryLights = [];
 let smooth = null, lastT = performance.now();
+const TIME = { value: 0 };          // shared shader clock (flags, clouds)
+let clouds = null, fx = null, sunDirV = null;
 const stage = document.getElementById("stage");
 
 // ---------------------------------------------------------- DOM: canvas, HUD, camera bar, minimap
@@ -216,9 +219,33 @@ function build() {
   const sun = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(73), THREE.MathUtils.degToRad(228));
   Object.assign(sky.material.uniforms, {});
   sky.material.uniforms.turbidity.value = 6.5; sky.material.uniforms.rayleigh.value = 2.4;
-  sky.material.uniforms.mieCoefficient.value = 0.0045; sky.material.uniforms.mieDirectionalG.value = 0.86;
+  sky.material.uniforms.mieCoefficient.value = 0.003; sky.material.uniforms.mieDirectionalG.value = 0.86;
   sky.material.uniforms.sunPosition.value.copy(sun);
   scene.add(sky);
+  sunDirV = sun.clone();
+  // clouds: a dome shaded with layered noise, lit from the sun side, drifting slowly
+  clouds = new THREE.Mesh(new THREE.SphereGeometry(5000, 48, 24), new THREE.ShaderMaterial({
+    uniforms: { time: TIME, sunDir: { value: sun.clone() } },
+    vertexShader: "varying vec3 vDir; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vDir = w.xyz - cameraPosition; gl_Position = projectionMatrix * viewMatrix * w; }",
+    fragmentShader: GLSL_NOISE + `
+      uniform float time; uniform vec3 sunDir; varying vec3 vDir;
+      float fb5(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.02 + 11.3; a *= 0.5; } return s; }
+      void main(){
+        vec3 d = normalize(vDir);
+        if (d.y < 0.004) discard;
+        vec2 p = d.xz / (d.y + 0.06) * 1.6 + vec2(time * 0.006, time * 0.002);
+        float n = fb5(p);
+        float cov = smoothstep(0.5, 0.8, n);
+        if (cov < 0.01) discard;
+        float n2 = fb5(p + sunDir.xz * 0.18);
+        float lit = clamp(1.0 - (n2 - n) * 5.0, 0.3, 1.15);
+        float toward = pow(max(dot(d, sunDir), 0.0), 5.0);
+        vec3 col = mix(vec3(0.42, 0.46, 0.56), vec3(1.0, 0.9, 0.78), lit) + vec3(1.0, 0.62, 0.3) * toward * 0.9;
+        gl_FragColor = vec4(col * 0.9, cov * smoothstep(0.0, 0.14, d.y) * 0.95);
+      }`,
+    transparent: true, depthWrite: false, side: THREE.BackSide, fog: false,
+  }));
+  clouds.renderOrder = -1; scene.add(clouds);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene(); const sky2 = new Sky(); sky2.scale.setScalar(100); sky2.material.uniforms.sunPosition.value.copy(sun);
   for (const k of ["turbidity", "rayleigh", "mieCoefficient", "mieDirectionalG"]) sky2.material.uniforms[k].value = sky.material.uniforms[k].value;
@@ -442,6 +469,7 @@ function build() {
     g.position.set(p0[0], 0, -p0[1]); g.rotation.y = h0; scene.add(g);
   }
   // grandstands along straights, facing the track
+  const flagSpots = [];
   {
     const seat = std({ color: 0x3b4352, roughness: 0.8 });
     const crowdTex = canvasTex(512, 64, (x, w, h) => {
@@ -468,6 +496,8 @@ function build() {
         for (const x of [-len / 2, 0, len / 2]) { const c = new THREE.Mesh(new THREE.BoxGeometry(0.5, 12.5, 0.5), roofM); c.position.set(x, 6.25, 15.5); g.add(c); }
         g.position.set(p[0], 0, -p[1]); g.rotation.y = T.heading[i] + (sd > 0 ? Math.PI : 0);
         scene.add(g); placed++;
+        g.updateMatrixWorld(true);
+        for (let f = -3; f <= 3; f++) flagSpots.push(new THREE.Vector3(f * 11, 12.7, 1.5).applyMatrix4(g.matrixWorld));
         for (let k = -40; k <= 40; k += 4) { const q = offset(cl, (i + k + n) % n, sd * (W + 15)); addPt(q[0], q[1]); }
         i += 60;
       }
@@ -550,6 +580,96 @@ function build() {
       ring.position.set(cx, H / 2 - 2, -cy); scene.add(ring);
     });
   }
+  // tyre walls on the outside of corners, in front of the barrier
+  {
+    const tyreTex = canvasTex(32, 128, (x, w, h) => {
+      for (let i = 0; i < 4; i++) {
+        const g = x.createLinearGradient(0, i * h / 4, 0, (i + 1) * h / 4);
+        g.addColorStop(0, "#050505"); g.addColorStop(0.5, "#2a2a2a"); g.addColorStop(1, "#050505");
+        x.fillStyle = g; x.fillRect(0, i * h / 4, w, h / 4);
+      }
+    }, false);
+    const stack = new THREE.CylinderGeometry(0.34, 0.34, 1.0, 10, 1, false); stack.translate(0, 0.5, 0);
+    const pts = [];
+    for (const [w, sd] of [[T.wall_left, 1], [T.wall_right, -1]]) {
+      for (let i = 0; i < n; i++) {
+        let outside = false;
+        for (let k = -4; k <= 8 && !outside; k++) if (T.curvature[(i + k + n) % n] * sd < -0.0085) outside = true;
+        if (!outside) continue;
+        const a = w[i], b = w[(i + 1) % n], c0 = cl[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const toC = Math.hypot(c0[0] - a[0], c0[1] - a[1]) || 1, ix = (c0[0] - a[0]) / toC * 0.45, iy = (c0[1] - a[1]) / toC * 0.45;
+        for (let t = 0; t < len; t += 0.68) pts.push([a[0] + (b[0] - a[0]) * t / len + ix, a[1] + (b[1] - a[1]) * t / len + iy]);
+      }
+    }
+    if (pts.length) {
+      const tw = new THREE.InstancedMesh(stack, std({ map: tyreTex, roughness: 0.9 }), pts.length), m4 = new THREE.Matrix4();
+      pts.forEach(([x, y], i) => tw.setMatrixAt(i, m4.makeTranslation(x, 0, -y)));
+      tw.castShadow = tw.receiveShadow = true; tw.computeBoundingSphere(); scene.add(tw);
+    }
+  }
+  // brake marker boards (300 / 200 / 100 m) before the big stops
+  {
+    const zones = [];
+    for (let i = 0; i < n; i++) {
+      if (Math.abs(T.curvature[i]) < 0.011 || Math.abs(T.curvature[(i - 1 + n) % n]) >= 0.011) continue;
+      let straight = 0;
+      for (let k = 20; k <= 90; k++) if (Math.abs(T.curvature[(i - k + n) % n]) < 0.004) straight++;
+      if (straight > 55 && !zones.some((z) => Math.abs(z - i) < 60)) zones.push(i);
+    }
+    const metres = [300, 200, 100], boards = metres.map((mtr) => ({ mtr, at: [] }));
+    for (const zi of zones) {
+      const sd = T.curvature[zi] > 0 ? -1 : 1;   // outside of the corner
+      for (const b of boards) {
+        let j = zi, d = 0;
+        while (d < b.mtr) { const pj = (j - 1 + n) % n; d += Math.hypot(cl[j][0] - cl[pj][0], cl[j][1] - cl[pj][1]); j = pj; }
+        b.at.push([offset(cl, j, sd * (hw + kerb + 4)), T.heading[j] + (sd > 0 ? 0 : 0)]);
+      }
+    }
+    const post = new THREE.BoxGeometry(0.12, 1.6, 0.12); post.translate(0, 0.8, 0);
+    const panel = new THREE.PlaneGeometry(1.3, 0.9); panel.rotateY(-Math.PI / 2); panel.translate(-0.07, 1.35, 0);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0), ps = new THREE.Vector3();
+    const all = boards.flatMap((b) => b.at);
+    if (all.length) {
+      const posts = new THREE.InstancedMesh(post, std({ color: 0x9aa0a8, metalness: 0.6, roughness: 0.4 }), all.length);
+      all.forEach(([p, h], i) => posts.setMatrixAt(i, m4.compose(ps.set(p[0], 0, -p[1]), q.setFromAxisAngle(up, h), one)));
+      posts.computeBoundingSphere(); scene.add(posts);
+      for (const b of boards) {
+        if (!b.at.length) continue;
+        const tex = canvasTex(256, 176, (x, w, h) => {
+          x.fillStyle = "#f4f4f4"; x.fillRect(0, 0, w, h); x.fillStyle = "#111"; x.fillRect(0, 0, w, 14); x.fillRect(0, h - 14, w, 14);
+          x.font = "900 112px 'Titillium Web', Arial, sans-serif"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText(String(b.mtr), w / 2, h / 2 + 4);
+        }, false);
+        const im = new THREE.InstancedMesh(panel, std({ map: tex, roughness: 0.5, side: THREE.DoubleSide }), b.at.length);
+        b.at.forEach(([p, h], i) => im.setMatrixAt(i, m4.compose(ps.set(p[0], 0, -p[1]), q.setFromAxisAngle(up, h), one)));
+        im.castShadow = true; im.computeBoundingSphere(); scene.add(im);
+      }
+    }
+  }
+  // flags on the grandstand roofs, waving in the shader
+  if (flagSpots.length) {
+    const poleG = new THREE.CylinderGeometry(0.05, 0.06, 4, 5); poleG.translate(0, 2, 0);
+    const flagG = new THREE.PlaneGeometry(2.4, 1.5, 12, 1); flagG.translate(1.2, 3.2, 0);
+    const flagMat = std({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide });
+    flagMat.onBeforeCompile = (sh) => {
+      sh.uniforms.time = TIME;
+      sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nuniform float time;")
+        .replace("#include <begin_vertex>", `#include <begin_vertex>
+          float ph = instanceMatrix[3].x * 0.31 + instanceMatrix[3].z * 0.17;
+          float k = position.x / 2.4;
+          transformed.z += sin(position.x * 2.6 - time * 7.0 + ph) * 0.22 * k;
+          transformed.y += sin(position.x * 1.7 - time * 5.0 + ph) * 0.06 * k;`);
+    };
+    const poles = new THREE.InstancedMesh(poleG, std({ color: 0xcfd3d9, metalness: 0.7, roughness: 0.35 }), flagSpots.length);
+    const flags = new THREE.InstancedMesh(flagG, flagMat, flagSpots.length), m4 = new THREE.Matrix4(), col = new THREE.Color();
+    const fc = ["#ff2d3f", "#00c2ff", "#ffd60a", "#2bd96b", "#a259ff", "#ff8a3d", "#f2f2f2", "#111111"];
+    flagSpots.forEach((p, i) => {
+      poles.setMatrixAt(i, m4.makeTranslation(p.x, p.y, p.z)); flags.setMatrixAt(i, m4.makeTranslation(p.x, p.y, p.z));
+      flags.setColorAt(i, col.set(fc[i % fc.length]));
+    });
+    flags.castShadow = true; poles.computeBoundingSphere(); flags.computeBoundingSphere(); flags.frustumCulled = false;
+    scene.add(poles, flags);
+  }
+  fx = v3.fx = buildFx();
   // TV camera positions: every ~250 m outside the wall
   for (let i = 0; i < n; i += 55) {
     const sd = T.curvature[i] > 0 ? -1 : 1, p = offset(cl, i, sd * (W + 7));
@@ -560,20 +680,38 @@ function build() {
   const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: Math.min(4, renderer.capabilities.maxSamples || 4) });
   composer = new EffectComposer(renderer, rt);
   composer.addPass(new RenderPass(scene, camera));
+  if (!MOBILE) {   // ambient occlusion: soft contact darkening where things meet (cars on track, trees, garages)
+    const ao = new GTAOPass(scene, camera, 1, 1);
+    ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.4, thickness: 2, distanceFallOff: 1, scale: 1.1, samples: 12 });
+    ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
+    ao.blendIntensity = 0.9;
+    const ov = ao.overrideVisibility.bind(ao);
+    ao.overrideVisibility = () => { ov(); scene.traverse((o) => { if (o.isSprite || o.isPoints || o.userData.noAO) o.visible = false; }); };
+    composer.addPass(ao); v3.ao = ao;
+  }
   v3.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.35, 0.4, 2.6); composer.addPass(v3.bloom);
   composer.addPass(new OutputPass());
-  composer.addPass(new ShaderPass({   // gentle vignette + grade, broadcast look
-    uniforms: { tDiffuse: { value: null } },
+  composer.addPass(v3.grade = new ShaderPass({   // speed blur + sun glare + grade + vignette, broadcast look
+    uniforms: { tDiffuse: { value: null }, blur: { value: 0 }, sunUv: { value: new THREE.Vector2(-9, -9) }, sunVis: { value: 0 }, aspect: { value: 1.6 } },
     vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
-    fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float blur, sunVis, aspect; uniform vec2 sunUv; varying vec2 vUv;
       void main(){
         vec4 c = texture2D(tDiffuse, vUv);
+        if (blur > 0.0) {   // radial motion blur toward the edges at speed (onboard/chase)
+          vec2 dir = vUv - 0.5; float m = smoothstep(0.12, 0.62, length(dir));
+          vec3 acc = c.rgb; for (int i = 1; i < 7; i++) acc += texture2D(tDiffuse, vUv - dir * blur * float(i)).rgb;
+          c.rgb = mix(c.rgb, acc / 7.0, m);
+        }
+        if (sunVis > 0.0) {   // low sun: soft glare + a faint horizontal streak
+          vec2 q = (vUv - sunUv) * vec2(aspect, 1.0); float r = length(q);
+          c.rgb += vec3(1.0, 0.78, 0.5) * sunVis * (0.12 * exp(-r * 10.0) + 0.025 * exp(-r * 2.5) + 0.03 * exp(-abs(q.y) * 110.0) * exp(-abs(q.x) * 3.0));
+        }
         float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
         c.rgb = mix(vec3(l), c.rgb, 1.12);                                   // a touch more colour
         c.rgb = mix(c.rgb * vec3(0.96, 1.0, 1.05), c.rgb * vec3(1.04, 1.0, 0.95), smoothstep(0.2, 0.8, l));   // cool shadows, warm highlights
         c.rgb = c.rgb * c.rgb * (3.0 - 2.0 * c.rgb) * 0.35 + c.rgb * 0.65;   // gentle S-curve
         vec2 d = vUv - 0.5; c.rgb *= mix(0.8, 1.0, smoothstep(0.85, 0.3, length(d * vec2(1.0, 0.8))));
-        gl_FragColor = c; }`,
+        gl_FragColor = vec4(c.rgb, 1.0); }`,
   }));
   composer.addPass(new SMAAPass(1, 1));
   v3.gfx = { renderer, scene, camera, composer };   // for debugging from the console
@@ -595,6 +733,89 @@ function mergeGeos(geos) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
   return g;
+}
+
+// ---------------------------------------------------------- race effects: sparks, tyre smoke, skid marks
+const pendingSparks = [];
+if (typeof onSnap === "function") {
+  const origSnap = onSnap;
+  window.onSnap = (s) => { if (v3.on && s.sparks && s.sparks.length && pendingSparks.length < 200) pendingSparks.push(...s.sparks); origSnap(s); };
+}
+function pointsPool(cap, frag, blending) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute("a", new THREE.BufferAttribute(new Float32Array(cap), 1).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute("sz", new THREE.BufferAttribute(new Float32Array(cap), 1).setUsage(THREE.DynamicDrawUsage));
+  const m = new THREE.ShaderMaterial({
+    vertexShader: `attribute float a; attribute float sz; varying float vA;
+      void main(){ vA = a; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = sz * 700.0 / max(1.0, -mv.z); }`,
+    fragmentShader: "varying float vA; void main(){ vec2 d = gl_PointCoord - 0.5; float r = length(d); if (r > 0.5) discard; " + frag + " }",
+    transparent: true, depthWrite: false, blending, fog: false,
+  });
+  const pts = new THREE.Points(g, m); pts.frustumCulled = false; pts.userData.noAO = true;
+  return { pts, cap, list: [] };
+}
+function buildFx() {
+  const spark = pointsPool(700, "gl_FragColor = vec4(vec3(6.0, 3.4, 1.2) * vA, vA * (1.0 - r * 2.0));", THREE.AdditiveBlending);
+  const smoke = pointsPool(900, "float f = (1.0 - smoothstep(0.1, 0.5, r)); gl_FragColor = vec4(vec3(0.78, 0.77, 0.75), f * vA);", THREE.NormalBlending);
+  scene.add(spark.pts, smoke.pts);
+  const SK = 4000, skidG = new THREE.PlaneGeometry(1, 0.26); skidG.rotateX(-Math.PI / 2);
+  const skid = new THREE.InstancedMesh(skidG, layer(new THREE.MeshBasicMaterial({ color: 0x0a0a0a, transparent: true, opacity: 0.42, depthWrite: false }), 5), SK);
+  skid.count = 0; skid.frustumCulled = false; skid.userData.noAO = true; scene.add(skid);
+  return { spark, smoke, skid, skidN: 0, SK, lastSnap: null, rear: new Map() };
+}
+const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+function updateFx(cars, dt) {
+  if (!fx) return;
+  // collision sparks queued from every snapshot (none are missed if frames drop)
+  {
+    const queued = pendingSparks.splice(0);
+    for (const sp of queued) for (let i = 0; i < 10 + 22 * sp.p && fx.spark.list.length < fx.spark.cap; i++) {
+      const a = Math.random() * Math.PI * 2, v = 6 + Math.random() * 22, life = 0.25 + Math.random() * 0.5;
+      fx.spark.list.push({ x: sp.x, y: 0.35, z: -sp.y, vx: Math.cos(a) * v, vy: 1.5 + Math.random() * 6, vz: Math.sin(a) * v, life, max: life, s: 0.05 + Math.random() * 0.05 });
+    }
+  }
+  for (const c of cars) {
+    const v = c.v || 0, ch = Math.cos(c.h), sh = Math.sin(c.h);
+    const sliding = c.slide && v > 6, locking = (c.brk || 0) > 0.92 && v > 35 && Math.random() < 0.25;
+    if ((sliding || locking) && fx.smoke.list.length < fx.smoke.cap) {
+      for (const sd of [1, -1]) {
+        const wx = c.x - ch * 1.95 - sh * 0.8 * sd, wy = c.y - sh * 1.95 + ch * 0.8 * sd, life = 1.4 + Math.random() * 1.4;
+        fx.smoke.list.push({ x: wx, y: 0.35, z: -wy, vx: -ch * v * 0.08 + (Math.random() - 0.5), vy: 0.6 + Math.random() * 0.8, vz: sh * v * 0.08 + (Math.random() - 0.5), life, max: life, s: 0.7 });
+      }
+    }
+    // skid marks from the rear tyres while sliding
+    const rx = c.x - ch * 1.95, ry = c.y - sh * 1.95, prev = fx.rear.get(c.id);
+    if (prev) {
+      const d = Math.hypot(rx - prev.x, ry - prev.y);
+      if ((sliding || (c.brk || 0) > 0.95) && d > 0.25 && d < 6) {
+        for (const sd of [1, -1]) {
+          const ox = -sh * 0.8 * sd, oy = ch * 0.8 * sd, mx = (rx + prev.x) / 2 + ox, my = (ry + prev.y) / 2 + oy;
+          _q.setFromAxisAngle(_up, Math.atan2(ry - prev.y, rx - prev.x));
+          fx.skid.setMatrixAt(fx.skidN % fx.SK, _m4.compose(_v.set(mx, 0.03, -my), _q, _s.set(d + 0.05, 1, 1)));
+          fx.skidN++;
+        }
+        fx.skid.count = Math.min(fx.SK, fx.skidN); fx.skid.instanceMatrix.needsUpdate = true;
+      }
+      if (d > 0.25) fx.rear.set(c.id, { x: rx, y: ry });
+    } else fx.rear.set(c.id, { x: rx, y: ry });
+  }
+  const step = (pool, grav, drag, grow, fade) => {
+    const P = pool.pts.geometry.attributes.position.array, A = pool.pts.geometry.attributes.a.array, S = pool.pts.geometry.attributes.sz.array;
+    let n = 0;
+    for (const p of pool.list) {
+      p.life -= dt; if (p.life <= 0) continue;
+      p.vy -= grav * dt; p.vx *= drag; p.vy *= drag; p.vz *= drag;
+      p.x += p.vx * dt; p.y = Math.max(0.05, p.y + p.vy * dt); p.z += p.vz * dt; p.s += grow * dt;
+      const k = p.life / p.max;
+      P[n * 3] = p.x; P[n * 3 + 1] = p.y; P[n * 3 + 2] = p.z; A[n] = fade(k); S[n] = p.s; pool.list[n++] = p;
+    }
+    pool.list.length = n;
+    pool.pts.geometry.setDrawRange(0, n);
+    for (const k of ["position", "a", "sz"]) pool.pts.geometry.attributes[k].needsUpdate = true;
+  };
+  step(fx.spark, 14, 0.985, 0, (k) => k);
+  step(fx.smoke, -0.15, 0.97, 2.2, (k) => 0.42 * k * Math.min(1, (1 - k) * 6));
 }
 
 // ---------------------------------------------------------- the car
@@ -669,6 +890,8 @@ function buildCarMeshes(m, color) {
     const spin = new THREE.Group(); steer.add(spin); add(spin, k + "_spin");
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.27, 0.31, 28), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, emissive: 0xffffff, emissiveIntensity: 0.15 }));
     ring.position.z = side * 0.24; if (side < 0) ring.rotation.y = Math.PI; spin.add(ring);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.16, 18), m.discMat || (m.discMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, emissive: 0xff4a10, emissiveIntensity: 0, roughness: 0.4, metalness: 0.6 })));
+    disc.position.z = side * 0.03; if (side < 0) disc.rotation.y = Math.PI; steer.add(disc);
     m.wheels.push({ steer, spin, ring, front: k[0] === "F" });
   }
   const bl = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.09, 0.16), new THREE.MeshStandardMaterial({ color: 0x300000, emissive: 0xff0a0a, emissiveIntensity: 0 }));
@@ -729,6 +952,10 @@ function syncCars(cars, dt) {
     m.roll = (m.roll || 0) + (rollT - (m.roll || 0)) * Math.min(1, dt * 6);
     if (m.body) { m.body.rotation.z = -m.pitch; m.body.rotation.x = m.roll; }
     if (m.brake) m.brake.material.emissiveIntensity = (c.brk || 0) > 0.1 ? 14 : 0;
+    if (m.discMat) {   // brake discs heat up under hard braking at speed and cool on the straights
+      m.heat = Math.max(0, Math.min(1, (m.heat || 0) + ((c.brk || 0) * Math.min(1, v / 60) * 1.6 - (m.heat || 0) * 0.45) * dt));
+      m.discMat.emissiveIntensity = m.heat * m.heat * 24;
+    }
     const isSel = c.id === selected;
     const tag = `${c.pos ?? ""}|${c.name}|${isSel}`;
     if (tag !== m.tag) { m.tag = tag; drawTag(m, c, isSel); }
@@ -946,6 +1173,7 @@ function govern(dt, now) {
   let next = pr;
   if (gov.ema > 21 && pr > gov.min) next = Math.max(gov.min, pr - 0.25);
   else if (gov.ema < 13 && pr < gov.max) next = Math.min(gov.max, pr + 0.25);
+  if (gov.ema > 24 && v3.ao && v3.ao.enabled) { v3.ao.enabled = false; gov.at = now; return; }   // AO is the first thing to go
   if (next !== pr) { gov.at = now; renderer.setPixelRatio(next); onResize(); v3.bloom && (v3.bloom.enabled = next >= 1); }
   else if (now - gov.at > 1500) gov.at = now - 1000;
 }
@@ -974,8 +1202,19 @@ function loop(now) {
   }
   runDirector(cars, now);
   syncCars(cars, dt);
+  updateFx(cars, dt);
   const sel = cars.find((c) => c.id === selected);
   place(sel, dt);
+  TIME.value = now / 1000;
+  if (clouds) clouds.position.copy(camera.position);
+  if (v3.grade) {
+    const u = v3.grade.uniforms, shot = sel ? curShot() : "orbit";
+    u.blur.value = ["chase", "cockpit", "tcam", "wheel"].includes(shot) && sel ? Math.max(0, Math.min(1, ((sel.v || 0) - 45) / 45)) * (shot === "chase" ? 0.006 : 0.01) : 0;
+    const sp = _v.copy(camera.position).addScaledVector(sunDirV, 3000).project(camera);
+    const on = sp.z < 1 && Math.abs(sp.x) < 1.6 && Math.abs(sp.y) < 1.6;
+    u.sunUv.value.set(sp.x * 0.5 + 0.5, sp.y * 0.5 + 0.5); u.sunVis.value = on ? Math.max(0, 1 - Math.max(Math.abs(sp.x), Math.abs(sp.y)) / 1.6) : 0;
+    u.aspect.value = camera.aspect;
+  }
   updateGantry();
   if (now - hudAt > 80) { hudAt = now; updateHud(sel); }
   if (now - miniAt > 60) { miniAt = now; drawMini(cars); }

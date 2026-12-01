@@ -374,7 +374,10 @@ function frame(now) {
   if (skids.length > 6000) skids = skids.slice(-5000);
   if (skids.length && now - skids[0].t > 40000) skids = skids.filter((s) => now - s.t < 40000);
 
-  // ---- main view
+  // ---- main view (skipped while the 3D view is showing: the 2D canvas is hidden then)
+  const in3d = !!(window.v3 && v3.on);
+  if (in3d) sparks.length = 0;
+  else {
   const W = fitCanvas(world);
   if (!view.fitted) fitView();
   if (opts.follow && sel) { view.cx = sel.x; view.cy = sel.y; }
@@ -413,7 +416,9 @@ function frame(now) {
     }
   }
 
-  // ---- onboard camera
+  }
+  // ---- onboard camera (only when its panel is on screen)
+  if (!cam.offsetParent) return;
   const C = fitCanvas(cam);
   cctx.setTransform(C.dpr, 0, 0, C.dpr, 0, 0);
   cctx.fillStyle = "#0c120e"; cctx.fillRect(0, 0, C.w, C.h);
