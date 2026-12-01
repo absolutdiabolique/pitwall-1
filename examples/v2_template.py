@@ -138,11 +138,19 @@ def drive(state):
 
     # ---------- pit lane (API v2: you stop the car on your box mark) ----------
     pl = me.get("pit")
-    if pl and pl["state"] == "pit_in":
-        togo = pl["box_u"] - pl["u"]                  # metres to the box mark
-        vt = math.sqrt(max(0.0, 2 * 7.0 * max(togo - 0.15, 0.0)))
-        if togo < 0.3 and v < 0.6:
-            vt = 0.0
+    if pl and pl["state"] in ("pit_in", "pit_out"):
+        # no limiter: stay under 80 km/h between the speed-limit lines or take a penalty
+        lim = pl["speed_limit"] - 0.8
+        v = pl["speed"]
+        if pl["state"] == "pit_out":
+            vt = lim if pl["u"] < pl["limit_to_u"] else 60.0
+        else:
+            togo = pl["box_u"] - pl["u"]              # metres to the box mark
+            line = pl["limit_from_u"] - pl["u"]       # metres to the speed-limit line
+            vt = min(math.sqrt(lim * lim + 2 * 20.0 * max(line, 0.0)), 60.0)
+            vt = min(vt, math.sqrt(max(0.0, 2 * 7.0 * max(togo - 0.15, 0.0))))
+            if togo < 0.3 and v < 0.6:
+                vt = 0.0
         if v < vt - 0.3:
             out["throttle"], out["brake"] = 1.0, 0.0
         elif v > vt + 0.2:

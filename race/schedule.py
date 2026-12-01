@@ -1,0 +1,79 @@
+"""The race day, in Pacific time: 9 races, qualifying at 08:00, 09:30 ... 20:00; nothing runs overnight.
+
+Each slot: qualifying (15 min) -> grid (3 min) -> 50-lap race -> results -> break until the next slot.
+A slot's exact track is revealed when the break before it begins (REVEAL_BEFORE before its qualifying,
+or at the start of the day for the first race); only the track *type* is in the morning schedule.
+"""
+import datetime as dt
+import hashlib
+import hmac
+import os
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo("America/Los_Angeles")
+FIRST = (8, 0)
+EVERY_MIN = 90
+RACES_PER_DAY = 9
+DAY_END = (22, 0)
+REVEAL_BEFORE = 25 * 60          # seconds before qualifying the track is shown (the break before it)
+TYPES = ("power", "technical", "flowing", "street", "mixed")
+SECRET = os.environ.get("PITWALL_TRACK_SECRET", "dev-secret").encode()
+
+
+def _local(date, hm):
+    return dt.datetime(date.year, date.month, date.day, hm[0], hm[1], tzinfo=TZ)
+
+
+def race_id(date, i):
+    t = _local(date, FIRST) + dt.timedelta(minutes=EVERY_MIN * i)
+    return "%s-%02d%02d" % (date.isoformat(), t.hour, t.minute)
+
+
+def seed_for(rid):
+    """Secret, so nobody can compute an upcoming track before it is revealed."""
+    return int.from_bytes(hmac.new(SECRET, rid.encode(), hashlib.sha256).digest()[:8], "big")
+
+
+def day(date):
+    """The day's slots: [{race_id, quali_at, reveal_at, type, classic}] (epoch seconds)."""
+    out = []
+    order = list(TYPES)
+    r = seed_for("types-" + date.isoformat())
+    for i in range(len(order) - 1, 0, -1):    # seeded shuffle of track types for the day
+        r, j = divmod(r, i + 1)
+        order[i], order[j] = order[j], order[i]
+    classic = seed_for("classic-" + date.isoformat()) % RACES_PER_DAY
+    first = _local(date, FIRST)
+    for i in range(RACES_PER_DAY):
+        q = first + dt.timedelta(minutes=EVERY_MIN * i)
+        rid = race_id(date, i)
+        out.append({"race_id": rid, "index": i, "quali_at": q.timestamp(),
+                    "reveal_at": (q.timestamp() - REVEAL_BEFORE) if i else (first.timestamp() - REVEAL_BEFORE),
+                    "type": "classic" if i == classic else order[i % len(order)], "classic": i == classic})
+    return out
+
+
+def local_date(t):
+    return dt.datetime.fromtimestamp(t, TZ).date()
+
+
+def next_slot(now):
+    """The next slot whose qualifying hasn't started yet (today or a later day)."""
+    d = local_date(now)
+    for k in range(3):
+        for s in day(d + dt.timedelta(days=k)):
+            if s["quali_at"] > now:
+                return s
+    return None
+
+
+def is_overnight(now):
+    """Between the end of the day's last race and the reveal before the first one."""
+    d = local_date(now)
+    first = day(d)[0]
+    end = _local(d, DAY_END).timestamp()
+    return now < first["reveal_at"] or now >= end
+
+
+def season_id(rid):
+    return rid[:7]           # monthly seasons: "2026-12"

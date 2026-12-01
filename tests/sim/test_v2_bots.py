@@ -65,3 +65,13 @@ def test_v1_legacy_pit_is_painfully_slow_in_races():
         return t0["out"] - t0["in"]
     practice, race = stop_time("practice"), stop_time("race")
     assert race > practice + 20.0, (practice, race)
+
+
+def test_pit_speeding_is_penalised_and_careful_bots_are_not():
+    (fast,) = grid(S, [("v2_speeder", "s")])
+    assert run_until(S, lambda: fast.status == "track", 60)     # leaving the box at the start, flat out
+    assert fast.penalty == S.V2["pit_speeding_penalty_s"] + S.V2["pit_speeding_bad_penalty_s"]
+    assert any(e["kind"] == "penalty" and "speeding" in e["text"] for e in S.EVENTS)
+    (careful,) = grid(S, [("v2_pitter", "c")])
+    assert run_until(S, lambda: careful.pit_stops >= 1 and careful.status == "track", 400)
+    assert careful.penalty == 0.0, [e["text"] for e in S.EVENTS if e["kind"] == "penalty"]

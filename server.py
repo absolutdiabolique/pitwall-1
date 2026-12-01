@@ -110,6 +110,9 @@ V2 = {
     "service_reaction_s": 0.3, "service_4_tyres_s": 2.4, "service_2_tyres_s": 1.7, "repair_per_damage_s": 6.0,
     "two_tyre_wear_keep": 0.55,
     "unsafe_release_penalty_s": 5.0, "auto_release_gap_s": 3.5,
+    # no limiter for v2 drivers: over 80 km/h between the speed-limit lines is a time penalty (once per tier per visit)
+    "pit_limit_from_u": 90.0, "pit_limit_to_end_m": 40.0, "pit_speed_tolerance": 0.3,
+    "pit_speeding_penalty_s": 5.0, "pit_speeding_bad_kmh": 10.0, "pit_speeding_bad_penalty_s": 10.0, "pit_max_speed": 60.0,
     "legacy_pit_speed": 12.0, "legacy_stop_s": 9.0, "legacy_repair_per_damage_s": 8.0, "legacy_clear_s": 4.0,
 }
 INERTIA = 1400.0
@@ -805,7 +808,7 @@ class Car:
         bu = track.box_u(self.slot)
         if self.status == "pit_in":
             a = V2["pit_throttle_accel"] * max(0.0, self.throttle) - V2["pit_brake_accel"] * self.brake
-            v = min(max(0.0, self.pit_v + a * dt), max(PIT_SPEED, self.pit_v))   # limiter: no accelerating past 80 km/h
+            v = min(max(0.0, self.pit_v + a * dt), V2["pit_max_speed"])        # no limiter: your speed, your problem
             ahead = SIM.lane_ahead(self)                                   # single file: no driving through cars
             if ahead is not None:
                 v = min(v, max(0.0, (ahead - self.pit_u - V2["pit_queue_gap"]) / max(dt, 1e-3)))
@@ -834,7 +837,12 @@ class Car:
                 self.status = "pit_out"
             return
         elif self.status == "pit_out":
-            self.pit_v = min(PIT_SPEED, self.pit_v + 9.0 * dt)
+            a = V2["pit_throttle_accel"] * max(0.0, self.throttle) - V2["pit_brake_accel"] * self.brake
+            v = min(max(0.0, self.pit_v + a * dt), V2["pit_max_speed"])
+            ahead = SIM.lane_ahead(self)
+            if ahead is not None:
+                v = min(v, max(0.0, (ahead - self.pit_u - V2["pit_queue_gap"]) / max(dt, 1e-3)))
+            self.pit_v = v
             if self.pit_u >= track.pit_len - 0.5:
                 self.status = "track"
                 x, y, hd = track.point_at(track.pit_s(track.pit_len), 0.0)
@@ -843,7 +851,25 @@ class Car:
                 self.idx, self.s, self.lat = track.project(x, y, track.idx_at(track.pit_s(track.pit_len)), 4)
                 self.ghost = True
                 return
+        self.check_pit_speed()
         self._move_on_rails(dt)
+
+    def check_pit_speed(self):
+        """Over the limit between the speed-limit lines = time penalty: +5 s, and +10 s more if > 10 km/h over."""
+        if not (V2["pit_limit_from_u"] <= self.pit_u <= track.pit_len - V2["pit_limit_to_end_m"]):
+            return
+        over = self.pit_v - PIT_SPEED
+        if over <= V2["pit_speed_tolerance"]:
+            return
+        tier = 2 if over * 3.6 > V2["pit_speeding_bad_kmh"] else 1
+        done = getattr(self, "speeding_tier", 0)
+        if tier > done:
+            pen = V2["pit_speeding_penalty_s"] if done == 0 else 0.0
+            if tier == 2:
+                pen += V2["pit_speeding_bad_penalty_s"]
+            self.speeding_tier = tier
+            self.penalty += pen
+            event("penalty", "%s: speeding in the pit lane (%.0f km/h), +%.0f s" % (self.name, self.pit_v * 3.6, pen), car=self.id)
 
     def park(self, err):
         """Stopped near the box: grade the stop, start the service the bot asked for."""
@@ -1419,7 +1445,9 @@ class Sim:
                          "power_kw": c.ers_now / 1e3},
                  "setup": c.setup, "mass": c.mass, "penalty_s": c.penalty}
             if c.status != "track":
-                e["pit"] = {"state": c.status, "u": c.pit_u, "box_u": bu, "error_m": c.pit_u - bu,
+                e["pit"] = {"state": c.status, "u": c.pit_u, "box_u": bu, "error_m": c.pit_u - bu, "speed": c.pit_v,
+                            "speed_limit": PIT_SPEED, "limit_from_u": V2["pit_limit_from_u"],
+                            "limit_to_u": track.pit_len - V2["pit_limit_to_end_m"], "lane_length": track.pit_len,
                             "service_left_s": (c.service_left if c.api == 2 else c.box_timer) if c.status == "boxed" else None,
                             "serviced": c.serviced}
             ext[str(c.id)] = e
@@ -1540,6 +1568,7 @@ class Sim:
                         u = (car.s - track.pit_entry_s) % L
                         if u < 25 and car.lat < 4.0 and abs(wrap_angle(car.h - track.hd[car.idx])) < 1.0:
                             car.status = "pit_in"
+                            car.speeding_tier = 0
                             car.pit_u = u
                             car.pit_blend = car.lat
                             car.pit_v = max(car.speed, 5.0)
@@ -1555,7 +1584,7 @@ class Sim:
                     else:
                         car.stuck = 0
                 else:
-                    if car.status == "pit_in" and car.pit_v > PIT_SPEED:
+                    if car.status == "pit_in" and car.pit_v > PIT_SPEED and car.api != 2:   # v1: crew limiter
                         car.pit_v = max(PIT_SPEED, car.pit_v - 28 * dt)  # brake for limiter
                     car.step_pit(dt)
 
