@@ -75,7 +75,7 @@ def main():
             if callable(g.get("init")):
                 g["init"](track, params)
             spaces[c["car_id"]] = g
-    except Exception:
+    except BaseException:
         sys.stdout = proto
         out({"type": "fatal", "error": traceback.format_exc(limit=6)})
         # keep draining so the server doesn't block; report the error each tick
@@ -118,7 +118,7 @@ def main():
                 ms = (time.perf_counter() - t0) * 1000
                 sys.stdout = proto
                 res_all[str(cid)] = {"controls": res, "log": buf.getvalue()[-2000:], "ms": ms}
-            except Exception:
+            except BaseException:   # SystemExit / KeyboardInterrupt from a bot must not kill its teammates' process
                 sys.stdout = proto
                 res_all[str(cid)] = {"error": traceback.format_exc(limit=4), "log": buf.getvalue()[-2000:]}
         try:

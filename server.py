@@ -135,9 +135,9 @@ def fresh_color(used):
     return max(COLOR_CANDIDATES, key=gap)
 
 
-track = Track()
-GEOM = track.geometry()
-L = track.length
+# The track being raced. One race runs at a time, so the module-level names below are the current race's;
+# set_world() swaps them (and the lidar arrays) between races. tools/ and tests import these names.
+WORLD = track = GEOM = L = None
 
 
 def clamp(v, a, b):
@@ -200,6 +200,8 @@ class BotHost:
         self.busy_since = None
         self.dirty = False
         self.alive = False
+        self.backoff = 0.0       # seconds before restarting a process that died on its own (doubles, max 30)
+        self.retry_at = None
 
     def spawn(self):
         """(Re)start the process with the current set of cars. Called from the sim loop (under SIM.lock)."""
@@ -208,6 +210,7 @@ class BotHost:
         self.gen += 1
         gen = self.gen
         self.busy_since = None
+        self.retry_at = None
         ws = list(self.workers.values())
         if not ws:
             return
@@ -262,15 +265,18 @@ class BotHost:
             if msg.get("type") == "ready":
                 continue
             self.busy_since = None
+            self.backoff = 0.0   # healthy again
             for cid, r in (msg.get("r") or {}).items():
                 w = self.workers.get(int(cid))
                 if w:
                     w.result(r)
         if gen == self.gen:
             self.alive = False
+            self.backoff = min(30.0, self.backoff * 2 or 1.0)
+            self.retry_at = time.time() + self.backoff   # check_hang() restarts it then
             for w in list(self.workers.values()):
                 if not w.error:
-                    w.error = "bot process exited"
+                    w.error = "bot process exited (restarting in %.0f s)" % self.backoff
 
     def _stderr(self, proc, gen):
         for line in proc.stderr:
@@ -296,11 +302,16 @@ class BotHost:
                 w.error = "pipe broken: %s" % e
 
     def check_hang(self):
-        if self.busy_since and time.time() - self.busy_since > 3.0:
+        now = time.time()
+        if self.busy_since and now - self.busy_since > 3.0:
             event("error", "%s: bot timed out, restarting" % self.owner)
             self.spawn()
             for w in list(self.workers.values()):
                 w.error = "drive() took > 3 s — restarted the bot"
+        elif not self.alive and not self.dirty and self.retry_at is not None and now >= self.retry_at and self.workers:
+            self.retry_at = None   # died on its own (os._exit, crash, OOM): bring it back, with backoff
+            event("error", "%s: bot process died, restarting" % self.owner)
+            self.spawn()
 
     def kill(self):
         self.gen += 1
@@ -386,53 +397,6 @@ class Worker:
     def check_hang(self):
         if self.host:
             self.host.check_hang()
-
-
-HUMAN_NUM = 4   # each player's hand-driven car is owner#4
-
-
-class HumanWorker:
-    """Stands in for a bot process: controls come from the player's keyboard via /api/drive."""
-    def __init__(self, car):
-        self.car = car
-        self.lock = threading.Lock()
-        self.latest = {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
-        self.error = None
-        self.log = []
-        self.ms = 0.0
-        self.alive = True
-        self.generation = 0
-        self.busy_since = None
-        self.last_input = time.time()
-
-    def start(self):
-        pass
-
-    def stop(self):
-        self.alive = False
-
-    def ready(self):
-        return False   # never gets the bot world line
-
-    def send(self, line):
-        pass
-
-    def input(self, d):
-        with self.lock:
-            self.latest = {"throttle": clamp(num(d.get("t", 0)), 0, 1), "brake": clamp(num(d.get("b", 0)), 0, 1),
-                           "steer": clamp(num(d.get("s", 0)), -1, 1), "drs": clamp(num(d.get("drs", 0)), 0, 100),
-                           "pit": bool(d.get("pit", False)), "tyre": d.get("tyre") if d.get("tyre") in TYRES else None}
-            if self.latest["tyre"] is None:
-                del self.latest["tyre"]
-            self.last_input = time.time()
-
-    def check_hang(self):
-        idle = time.time() - self.last_input
-        if idle > 1.0:   # connection dropped or tab hidden: lift and brake
-            with self.lock:
-                self.latest = {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
-        if idle > 45.0:
-            SIM.drop_human(self.car.owner, "parked (no input)")
 
 
 def bot_command(path):
@@ -694,7 +658,7 @@ class Car:
                 event("pit", "%s pit stop: %s → %s (%.1fs)" % (self.name, old, self.next_tyre, t), car=self.id)
         elif self.status == "boxed":
             self.pit_v = 0.0
-            held = time.time() < SIM.start_at or (SIM.phase == "quali" and SIM.quali_cur != self.name)
+            held = SIM.clock() < SIM.start_at or (SIM.phase == "quali" and SIM.quali_cur != self.name)
             # grid start: everyone waits in their box; single-car quali: only the car on its run may leave
             if not held:
                 self.box_timer -= dt
@@ -936,17 +900,31 @@ def wall_collide(car):
 
 
 # ---------------- lidar (numpy raycast) ----------------
-# static boundary segments: [left edge, right edge, left wall, right wall], flattened once
-_N = track.n
-_SA = np.concatenate([np.array(GEOM[k], dtype=float) for k in ("left", "right", "wall_left", "wall_right")])
-_SB = np.concatenate([np.roll(np.array(GEOM[k], dtype=float), -1, axis=0) for k in ("left", "right", "wall_left", "wall_right")])
+# static boundary segments: [left edge, right edge, left wall, right wall], flattened per track by set_world()
+_N = _SA = _SB = _POLY_OFF = None
 _KIND_NAMES = ("edge", "wall", "car")
 _HIT_CHARS = "ewc"
 RAY_ANGLES = np.array([-math.pi + i * 2 * math.pi / LIDAR_RAYS for i in range(LIDAR_RAYS)])
 _LIDAR_W = 40                                     # +-40 points (+-160 m) covers the 150 m range
 _WIN = np.arange(-_LIDAR_W, _LIDAR_W)
-_POLY_OFF = (np.arange(4) * _N)[:, None]
 _STATIC_KINDS = np.repeat(np.array([0, 0, 1, 1]), len(_WIN))
+
+
+def set_world(new_track=None):
+    """Race on `new_track` (a track.Track; None = the Classic). Rebinds track/GEOM/L and the lidar segment
+    arrays that the whole module reads. Bots must be respawned afterwards so they get the new geometry."""
+    global WORLD, track, GEOM, L, _N, _SA, _SB, _POLY_OFF
+    t = new_track if new_track is not None else Track()
+    g = t.geometry()
+    WORLD, track, GEOM, L = t, t, g, t.length
+    _N = t.n
+    _SA = np.concatenate([np.array(g[k], dtype=float) for k in ("left", "right", "wall_left", "wall_right")])
+    _SB = np.concatenate([np.roll(np.array(g[k], dtype=float), -1, axis=0) for k in ("left", "right", "wall_left", "wall_right")])
+    _POLY_OFF = (np.arange(4) * _N)[:, None]
+    return t
+
+
+set_world()
 
 
 def lidar_scan(car, cars):
@@ -1012,6 +990,8 @@ class Sim:
         self.quali_cur = None   # car currently on its qualifying run
         self.quali_t0 = 0.0     # sim time that run started
         self.quali_tried = set()
+        self.clock = time.time      # wall clock for starts/holds; tests swap in a fake one
+        self.rng = random.Random()  # box shuffles, quali order: seedable for reproducible tests
 
     def free_slot(self, name=None):
         """A car's permanent pit box: the one in SLOTS if it's free, otherwise a random free box
@@ -1024,7 +1004,7 @@ class Sim:
                [i for i in range(track.max_boxes) if i not in used]
         if not free:
             return None
-        slot = random.choice(free)
+        slot = self.rng.choice(free)
         if name:
             SLOTS[name] = slot
             save_json(SLOTS_FILE, SLOTS)
@@ -1033,7 +1013,6 @@ class Sim:
     def start_quali(self, at):
         """Qualifying: reset everything, every car leaves its (permanent) box at `at`, does an out-lap and one
         timed lap. Then the grid forms in time order and the race starts with everyone launching together."""
-        self.drop_all_humans()
         with self.lock:
             STATS.clear()
             for c in self.cars.values():
@@ -1042,12 +1021,12 @@ class Sim:
                 c.put_in_box(first=True, wait=0.0)
             self.quali = {}
             owners = sorted({c.owner for c in self.cars.values()})
-            self.quali_order = random.sample(owners, len(owners))   # one run per PLAYER; their time counts for all 3 cars
+            self.quali_order = self.rng.sample(owners, len(owners))   # one run per PLAYER; their time counts for all 3 cars
             self.quali_cur = None
             self.quali_tried = set()
             self.phase = "quali"
             self.start_at = at
-            self.quali_end = self.t + 420.0 + max(0.0, at - time.time()) * self.speed
+            self.quali_end = self.t + 420.0 + max(0.0, at - self.clock()) * self.speed
         save_stats()
         event("quali", "QUALIFYING: one car per player, out-lap + one flying lap; that time sets all 3 of their cars")
 
@@ -1093,12 +1072,8 @@ class Sim:
     def form_grid(self, cars, order=None):
         """Line everyone up behind the start line (2 wide, staggered) and hold them. Qualifying order
         unless an explicit order is given."""
-        self.drop_all_humans()
-        cars = [c for c in cars if c.num != HUMAN_NUM]
         if order is None:
             order = sorted(cars, key=lambda c: (self.quali.get(c.name, 1e9), c.owner, c.num))
-        else:
-            order = [c for c in order if c.num != HUMAN_NUM]
         STATS.clear()
         for i, c in enumerate(order):
             s0 = (L - 14.0 - 9.0 * i) % L
@@ -1119,17 +1094,16 @@ class Sim:
             c.grid_hold = True
             c.dist = -(L - s0) if s0 > L / 2 else s0   # distance from the start line, so standings start in grid order
         self.phase = "grid"
-        self.start_at = math.ceil((time.time() + 45.0) / 300.0) * 300.0   # lights out on the next 5-minute mark
+        self.start_at = math.ceil((self.clock() + 45.0) / 300.0) * 300.0   # lights out on the next 5-minute mark
         event("grid", "GRID: " + ", ".join("P%d %s %s" % (i + 1, c.name, fmt_time(self.quali[c.name]) if c.name in self.quali else "no time")
                                            for i, c in enumerate(order)))
 
     def grid_start(self, at):
         """Reset every lap count, shuffle all cars into random permanent pit boxes, and hold them
         there until wall-clock time `at`, when they all leave at once."""
-        self.drop_all_humans()
         with self.lock:
             cars = list(self.cars.values())
-            boxes = random.sample(range(track.max_boxes), len(cars))
+            boxes = self.rng.sample(range(track.max_boxes), len(cars))
             SLOTS.clear()
             for c, b in zip(cars, boxes):
                 c.slot = b
@@ -1152,45 +1126,8 @@ class Sim:
         event("reset", "Race control: laps reset, cars to random pit boxes, lights out at %s" %
               time.strftime("%H:%M:%S UTC", time.gmtime(at)))
 
-    def team(self, owner, humans=False):
-        return sorted((c for c in self.cars.values() if c.owner == owner and (humans or c.num != HUMAN_NUM)), key=lambda c: c.num)
-
-    def human_car(self, owner):
-        return self.cars.get("%s#%d" % (owner, HUMAN_NUM))
-
-    def add_human(self, owner):
-        """Pull the player's 4th car out of the pits for them to drive by hand (races only)."""
-        with self.lock:
-            car = self.human_car(owner)
-            if car:
-                return car, None
-            if self.phase != "race" or time.time() < self.start_at:
-                return None, "you can drive once the race is on"
-            name = "%s#%d" % (owner, HUMAN_NUM)
-            slot = self.free_slot(name)
-            if slot is None:
-                return None, "no free pit box right now"
-            team = self.team(owner)
-            color = team[0].color if team else (ACCOUNTS.get(owner, {}).get("color") or "#cccccc")
-            path = bot_path(owner) if os.path.exists(bot_path(owner)) else TEMPLATE_FILE
-            car = Car(self.next_id, owner, HUMAN_NUM, path, slot, color)
-            self.next_id += 1
-            car.worker = HumanWorker(car)
-            car.box_timer = 1.0
-            self.cars[name] = car
-        event("join", "%s is driving by hand! (pit box %d)" % (owner, slot + 1), car=car.id)
-        return car, None
-
-    def drop_human(self, owner, why="parked"):
-        with self.lock:
-            car = self.cars.pop("%s#%d" % (owner, HUMAN_NUM), None)
-        if car:
-            event("info", "%s %s" % (car.name, why), car=car.id)
-        return car is not None
-
-    def drop_all_humans(self):
-        for c in [c for c in self.cars.values() if c.num == HUMAN_NUM]:
-            self.drop_human(c.owner, "back in the garage for qualifying")
+    def team(self, owner, humans=False):   # `humans` kept for callers; hand-driven cars no longer exist
+        return sorted((c for c in self.cars.values() if c.owner == owner), key=lambda c: c.num)
 
     def add_team(self, owner, path):
         """Give a player their cars (all running the same script). Only adds the ones they don't have yet,
@@ -1290,14 +1227,15 @@ class Sim:
                         sent.add(h)
                         h.send(line)
 
-            if self.phase == "quali" and time.time() >= self.start_at:
+            now = self.clock()
+            if self.phase == "quali" and now >= self.start_at:
                 self.quali_tick(cars)
-            if self.phase == "grid" and time.time() >= self.start_at:
+            if self.phase == "grid" and now >= self.start_at:
                 self.phase = "race"
                 event("start", "LIGHTS OUT — race on!")
             for car in cars:
                 if car.grid_hold:
-                    if time.time() < self.start_at:
+                    if now < self.start_at:
                         car.vx = car.vy = car.omega = car.omega_ext = 0.0
                         continue
                     car.grid_hold = False
@@ -1403,9 +1341,9 @@ class Sim:
                     "dmg": round(c.damage, 3), "st": c.status, "slide": c.sliding, "slip": round(c.slip, 1),
                     "ghost": c.ghost, "surf": c.surface, "pitreq": c.pit_req, "stops": c.pit_stops,
                     "glat": round(c.a_lat / 9.81, 2), "glong": round(c.a_long / 9.81, 2),
-                    "err": bool(err), "ms": round(ms, 2), "alive": alive, "human": isinstance(w, HumanWorker),
+                    "err": bool(err), "ms": round(ms, 2), "alive": alive, "human": False,
                 })
-            return {"t": round(self.t, 3), "paused": self.paused, "speed": self.speed, "rate": round(self.rate, 2), "start_at": self.start_at, "now": time.time(), "phase": self.phase, "cars_per_player": CARS_PER_PLAYER,
+            return {"t": round(self.t, 3), "paused": self.paused, "speed": self.speed, "rate": round(self.rate, 2), "start_at": self.start_at, "now": self.clock(), "phase": self.phase, "cars_per_player": CARS_PER_PLAYER,
                     "quali": self.quali, "qcur": self.quali_cur, "qorder": self.quali_order,
                     "qfly": bool(self.cars[self.quali_cur].flying) if self.quali_cur in self.cars else False, "cars": out, "sparks": []}
 
@@ -1947,10 +1885,10 @@ class Handler(BaseHTTPRequestHandler):
             with SIM.lock:
                 SIM.quali_cur = None
                 SIM.quali = {}
-                cars = [c for c in SIM.cars.values() if c.num != HUMAN_NUM]
+                cars = list(SIM.cars.values())
                 front = [c for c in cars if c.owner not in back]
                 rear = [c for c in cars if c.owner in back]
-                random.shuffle(front); random.shuffle(rear)
+                SIM.rng.shuffle(front); SIM.rng.shuffle(rear)
                 SIM.form_grid(cars, order=front + rear)
             save_stats()
             save_live()
@@ -2017,20 +1955,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "that script is a copy of another player's. Write your own: one account per person."})
             deploy_script(user, code)
             return self._send(200, {"ok": True})
-        if path == "/api/drive":
-            car = SIM.human_car(user)
-            if not car:
-                return self._send(404, {"error": "not driving"})
-            car.worker.input(data)
-            return self._send(200, {"ok": True})
-        if path == "/api/drive/start":
-            car, err = SIM.add_human(user)
-            if err:
-                return self._send(409, {"error": err})
-            return self._send(200, {"ok": True, "id": car.id, "name": car.name})
-        if path == "/api/drive/stop":
-            SIM.drop_human(user)
-            return self._send(200, {"ok": True})
+        if path.startswith("/api/drive"):
+            return self._send(410, {"error": "hand driving has been removed"})
         if path == "/api/my/box":
             for car in SIM.team(user):
                 if data.get("id") in (None, car.id):
@@ -2133,8 +2059,7 @@ class Handler(BaseHTTPRequestHandler):
                     next_slow = now + SLOW_DT
                 tail, seq = fast_tail(seq, who[1])
                 send(fast_frame() + tail, 0x2)
-                driving = who[0] and SIM.human_car(who[0]) is not None
-                time.sleep(1.0 / (20 if driving else FAST_HZ))
+                time.sleep(1.0 / FAST_HZ)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         closed.set()
@@ -2180,17 +2105,6 @@ def ws_input(data, who):
         with SESS_LOCK:
             who[0] = SESSIONS.get(hashlib.sha256(str(msg["auth"]).encode()).hexdigest())
         return
-    d = msg.get("d")
-    if not who[0] or not isinstance(d, list) or len(d) < 3:
-        return
-    car = SIM.human_car(who[0])
-    if not car:
-        return
-    car.worker.input({"t": d[0], "b": d[1], "s": d[2], "drs": d[3] if len(d) > 3 else 0, "pit": d[4] if len(d) > 4 else False})
-    with SIM.lock:   # apply now instead of waiting for the next 20 Hz control tick
-        with car.worker.lock:
-            c = dict(car.worker.latest)
-        SIM.apply_controls(car, c)
 
 
 # ---------------- compact live stream (v2) ----------------
