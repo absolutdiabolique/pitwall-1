@@ -301,30 +301,44 @@ function build() {
   scene.add(ground);
 
   // asphalt with the telemetry-baked rubber line and brake marks
-  const AS = 1024, hgt = new Float32Array(AS * AS);
+  // asphalt: soft mottling + fine, low-contrast aggregate (high contrast reads as grain/shimmer at speed)
+  const AS = 1024;
   const aspTex = canvasTex(AS, AS, (x, w, h) => {
-    x.fillStyle = "#45484d"; x.fillRect(0, 0, w, h);
-    for (let i = 0; i < 260000; i++) {   // stone aggregate
-      const px = Math.random() * w | 0, py = Math.random() * h | 0, r = Math.random() < 0.9 ? 1 : 2, v = Math.random();
-      const c = v < 0.5 ? 30 + v * 40 : 80 + v * 70;
-      x.fillStyle = `rgb(${c | 0},${c | 0},${(c + 4) | 0})`; x.fillRect(px, py, r, r);
-      for (let a = 0; a < r; a++) for (let b = 0; b < r; b++) hgt[((py + b) % h) * w + ((px + a) % w)] = v;
+    x.fillStyle = "#3e4044"; x.fillRect(0, 0, w, h);
+    for (let i = 0; i < 1400; i++) {   // large soft patches
+      const px = Math.random() * w, py = Math.random() * h, r = 20 + Math.random() * 70, lt = Math.random() < 0.5;
+      const g = x.createRadialGradient(px, py, 0, px, py, r);
+      g.addColorStop(0, lt ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.05)"); g.addColorStop(1, "rgba(0,0,0,0)");
+      x.fillStyle = g; x.fillRect(px - r, py - r, r * 2, r * 2);
+    }
+    for (let i = 0; i < 140000; i++) {   // aggregate
+      const v = (Math.random() - 0.5) * 30 + 62 | 0;
+      x.fillStyle = `rgba(${v},${v},${v + 2},0.45)`; x.fillRect(Math.random() * w | 0, Math.random() * h | 0, 1 + (Math.random() < 0.15), 1 + (Math.random() < 0.15));
     }
   });
-  const aspNrm = (() => {   // normal map from the same aggregate heights
-    const c = document.createElement("canvas"); c.width = c.height = AS;
-    const x = c.getContext("2d"), img = x.createImageData(AS, AS), d = img.data;
-    for (let y = 0; y < AS; y++) for (let i = 0; i < AS; i++) {
-      const dx = hgt[y * AS + (i + 1) % AS] - hgt[y * AS + (i + AS - 1) % AS], dy = hgt[((y + 1) % AS) * AS + i] - hgt[((y + AS - 1) % AS) * AS + i];
-      const nx = -dx * 1.6, ny = -dy * 1.6, nz = 1, l = Math.hypot(nx, ny, nz), o = (y * AS + i) * 4;
-      d[o] = (nx / l * 0.5 + 0.5) * 255; d[o + 1] = (ny / l * 0.5 + 0.5) * 255; d[o + 2] = (nz / l * 0.5 + 0.5) * 255; d[o + 3] = 255;
+  const aspNrm = (() => {   // gentle bump from blurred noise (no per-texel sparkle)
+    const N = 256, hgt = new Float32Array(N * N);
+    for (let i = 0; i < N * N; i++) hgt[i] = Math.random();
+    for (let pass = 0; pass < 2; pass++) {
+      const t = hgt.slice();
+      for (let y = 0; y < N; y++) for (let i = 0; i < N; i++) {
+        let sum = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) sum += t[((y + dy + N) % N) * N + (i + dx + N) % N];
+        hgt[y * N + i] = sum / 9;
+      }
+    }
+    const c = document.createElement("canvas"); c.width = c.height = N;
+    const x = c.getContext("2d"), img = x.createImageData(N, N), d = img.data;
+    for (let y = 0; y < N; y++) for (let i = 0; i < N; i++) {
+      const dx = hgt[y * N + (i + 1) % N] - hgt[y * N + (i + N - 1) % N], dy = hgt[((y + 1) % N) * N + i] - hgt[((y + N - 1) % N) * N + i];
+      const nx = -dx * 3, ny = -dy * 3, l = Math.hypot(nx, ny, 1), o = (y * N + i) * 4;
+      d[o] = (nx / l * 0.5 + 0.5) * 255; d[o + 1] = (ny / l * 0.5 + 0.5) * 255; d[o + 2] = (1 / l * 0.5 + 0.5) * 255; d[o + 3] = 255;
     }
     x.putImageData(img, 0, 0);
     const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; return t;
   })();
   const rubTex = new THREE.TextureLoader().load("assets/rubber.png");
   rubTex.colorSpace = THREE.NoColorSpace; rubTex.anisotropy = 8; rubTex.wrapS = THREE.RepeatWrapping;
-  const aspMat = layer(std({ map: aspTex, normalMap: aspNrm, normalScale: new THREE.Vector2(0.45, 0.45), roughness: 0.88, metalness: 0 }), 2);
+  const aspMat = layer(std({ map: aspTex, normalMap: aspNrm, normalScale: new THREE.Vector2(0.12, 0.12), roughness: 0.9, metalness: 0 }), 2);
   aspMat.onBeforeCompile = (sh) => {
     sh.uniforms.rubber = { value: rubTex };
     sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 uvR; varying vec2 vUvR;")
@@ -389,9 +403,9 @@ function build() {
     const cap = std({ color: 0xc9ccd2, roughness: 0.5, metalness: 0.4 });
     const fence = std({
       map: canvasTex(64, 64, (x, w, h) => {   // fine chain-link diamonds
-        x.clearRect(0, 0, w, h); x.strokeStyle = "rgba(160,166,174,0.9)"; x.lineWidth = 2.2;
+        x.clearRect(0, 0, w, h); x.strokeStyle = "rgba(120,126,134,0.95)"; x.lineWidth = 1.4;
         x.beginPath(); x.moveTo(0, h / 2); x.lineTo(w / 2, 0); x.lineTo(w, h / 2); x.lineTo(w / 2, h); x.closePath(); x.stroke();
-      }), transparent: false, alphaTest: 0.3, alphaToCoverage: true, side: THREE.DoubleSide, metalness: 0.7, roughness: 0.45,
+      }), transparent: false, alphaTest: 0.45, alphaToCoverage: true, side: THREE.DoubleSide, metalness: 0.5, roughness: 0.6,
     });
     fence.map.repeat.set(1, 1);
     const posts = [];
@@ -682,9 +696,9 @@ function build() {
   composer.addPass(new RenderPass(scene, camera));
   if (!MOBILE) {   // ambient occlusion: soft contact darkening where things meet (cars on track, trees, garages)
     const ao = new GTAOPass(scene, camera, 1, 1);
-    ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.4, thickness: 2, distanceFallOff: 1, scale: 1.1, samples: 12 });
-    ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
-    ao.blendIntensity = 0.9;
+    ao.updateGtaoMaterial({ radius: 1.4, distanceExponent: 1.5, thickness: 2, distanceFallOff: 0.8, scale: 1.0, samples: 16 });
+    ao.updatePdMaterial({ lumaPhi: 8, depthPhi: 2.5, normalPhi: 4, radius: 9, rings: 3, samples: 20 });
+    ao.blendIntensity = 0.75;
     const ov = ao.overrideVisibility.bind(ao);
     ao.overrideVisibility = () => { ov(); scene.traverse((o) => { if (o.isSprite || o.isPoints || o.userData.noAO) o.visible = false; }); };
     composer.addPass(ao); v3.ao = ao;
@@ -1298,7 +1312,7 @@ window.addEventListener("resize", onResize);
 
 let hudAt = 0, miniAt = 0, towerAt = 0;
 // quality governor: scale render resolution with measured frame time (ignores throttled/background frames)
-const gov = { ema: 16, at: 0, max: MOBILE ? 1.5 : Math.min(2, window.devicePixelRatio || 1), min: 0.6 };
+const gov = { ema: 16, at: 0, max: MOBILE ? 1.5 : Math.min(2, window.devicePixelRatio || 1), min: MOBILE ? 0.75 : 1 };
 function govern(dt, now) {
   if (dt <= 0 || dt > 0.1 || document.hidden) return;
   gov.ema += (dt * 1000 - gov.ema) * 0.05;
@@ -1307,7 +1321,7 @@ function govern(dt, now) {
   let next = pr;
   if (gov.ema > 21 && pr > gov.min) next = Math.max(gov.min, pr - 0.25);
   else if (gov.ema < 13 && pr < gov.max) next = Math.min(gov.max, pr + 0.25);
-  if (gov.ema > 24 && v3.ao && v3.ao.enabled) { v3.ao.enabled = false; gov.at = now; return; }   // AO is the first thing to go
+  if (gov.ema > 19 && v3.ao && v3.ao.enabled) { v3.ao.enabled = false; gov.at = now; return; }   // AO goes before resolution does
   if (next !== pr) { gov.at = now; renderer.setPixelRatio(next); onResize(); v3.bloom && (v3.bloom.enabled = next >= 1); }
   else if (now - gov.at > 1500) gov.at = now - 1000;
 }
