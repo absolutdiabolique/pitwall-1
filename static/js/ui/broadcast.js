@@ -222,10 +222,10 @@ export async function mount(el) {
     if (k === "retired" || k === "dnf") return { kind: "retired", text: t, prio: 4 };
     if (k === "penalty") return { kind: "penalty", text: t.replace(/^PENALTY:?\s*/i, ""), prio: 3 };
     if (k === "start") return { kind: "start", text: t, prio: 5 };
-    if (k === "flag" || /CHEQUERED/i.test(t)) return { kind: "flag", text: t, prio: 5 };
-    if (k === "results") return { kind: "results", text: t, prio: 4 };
+    if (k === "flag" || /CHEQUERED/i.test(t)) return { kind: "flag", text: t.replace(/^CHEQUERED FLAG:?\s*/i, "").replace(/\s*\(laps already started still count\)/i, " · last laps count"), prio: 5 };
+    if (k === "results") return { kind: "results", text: t.replace(/^RESULTS\s+[\d-]+:\s*/i, ""), prio: 4 };
     if (k === "quali" && /QUALI(FYING)? \d|QUALIFYING/.test(t)) return { kind: "quali", text: t, prio: 2 };
-    if (k === "track") return { kind: "track", text: t, prio: 2 };
+    if (k === "track") return { kind: "track", text: t.replace(/^NEXT RACE\s+[\d-]+:\s*/i, ""), prio: 2 };
     return null;
   }
   subs.push(on("director", (d) => {   // the 3D director's own calls: overtakes, moments, battles

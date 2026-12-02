@@ -3016,7 +3016,9 @@ def main():
                                 quali_s=float(os.environ.get("PITWALL_QUALI_S", "180" if demo else "900")),
                                 grid_s=30.0 if demo else 180.0, results_s=60.0 if demo else 120.0,
                                 schedule=SCHED.DemoSchedule(time.time() + 60, float(os.environ.get("PITWALL_DEMO_EVERY", "900")))
-                                if demo else None)
+                                if demo else None,
+                                weather_cells=[(20.0, 6000.0, float(os.environ["PITWALL_DEMO_RAIN"]))]
+                                if demo and os.environ.get("PITWALL_DEMO_RAIN") else None)
         if not demo:
             SIM.director.restore(load_json(os.path.join(DATA_DIR, "director.json"), {}))
         today = SCHED.local_date(time.time())

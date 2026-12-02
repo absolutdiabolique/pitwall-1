@@ -197,23 +197,24 @@ function build() {
   sunDirV = sun.clone();
   // clouds: a dome shaded with layered noise, lit from the sun side, drifting slowly
   clouds = new THREE.Mesh(new THREE.SphereGeometry(5000, 48, 24), new THREE.ShaderMaterial({
-    uniforms: { time: TIME, sunDir: { value: sun.clone() } },
+    uniforms: { time: TIME, sunDir: { value: sun.clone() }, cover: WX.cover },
     vertexShader: "varying vec3 vDir; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vDir = w.xyz - cameraPosition; gl_Position = projectionMatrix * viewMatrix * w; }",
     fragmentShader: GLSL_NOISE + `
-      uniform float time; uniform vec3 sunDir; varying vec3 vDir;
+      uniform float time; uniform vec3 sunDir; uniform float cover; varying vec3 vDir;
       float fb5(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.02 + 11.3; a *= 0.5; } return s; }
       void main(){
         vec3 d = normalize(vDir);
         if (d.y < 0.004) discard;
         vec2 p = d.xz / (d.y + 0.06) * 1.6 + vec2(time * 0.006, time * 0.002);
         float n = fb5(p);
-        float cov = smoothstep(0.5, 0.8, n);
+        float cov = smoothstep(0.5 - cover * 0.42, 0.8 - cover * 0.32, n);
         if (cov < 0.01) discard;
         float n2 = fb5(p + sunDir.xz * 0.18);
         float lit = clamp(1.0 - (n2 - n) * 5.0, 0.3, 1.15);
         float toward = pow(max(dot(d, sunDir), 0.0), 5.0);
-        vec3 col = mix(vec3(0.42, 0.46, 0.56), vec3(1.0, 0.9, 0.78), lit) + vec3(1.0, 0.62, 0.3) * toward * 0.9;
-        gl_FragColor = vec4(col * 0.9, cov * smoothstep(0.0, 0.14, d.y) * 0.95);
+        vec3 col = mix(vec3(0.42, 0.46, 0.56), vec3(1.0, 0.9, 0.78), lit) + vec3(1.0, 0.62, 0.3) * toward * 0.9 * (1.0 - cover);
+        col = mix(col, vec3(0.36, 0.39, 0.44) * (0.75 + 0.35 * lit), cover * 0.85);   // rain clouds: flat and grey
+        gl_FragColor = vec4(col * 0.9, cov * smoothstep(0.0, 0.14, d.y) * (0.95 + 0.05 * cover));
       }`,
     transparent: true, depthWrite: false, side: THREE.BackSide, fog: false,
   }));
@@ -223,7 +224,9 @@ function build() {
   for (const k of ["turbidity", "rayleigh", "mieCoefficient", "mieDirectionalG"]) sky2.material.uniforms[k].value = sky.material.uniforms[k].value;
   envScene.add(sky2);
   scene.environment = pmrem.fromScene(envScene, 0, 0.1, 1000).texture;
-  scene.add(new THREE.HemisphereLight(0xa9c6ff, 0x3a4628, 0.6));
+  const hemi = new THREE.HemisphereLight(0xa9c6ff, 0x3a4628, 0.6);
+  scene.add(hemi);
+  WX.hemi = hemi;
   sunLight = new THREE.DirectionalLight(0xffcf9a, 6.4);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(MOBILE ? 1024 : 2048, MOBILE ? 1024 : 2048);
@@ -239,6 +242,7 @@ function build() {
   v3.center = { cx, cy, span, minx, maxx, miny, maxy };
   // aerial perspective: the far scenery melts into the horizon haze
   scene.fog = new THREE.FogExp2(0xc3d2e0, Math.sqrt(1.1) / (span * 1.9));
+  WX.fog0 = scene.fog.density;
   // coarse lookup to keep scenery off the circuit
   const grid = new Map(), GS = 40;
   const addPt = (x, y) => { const k = Math.floor(x / GS) + "," + Math.floor(y / GS); (grid.get(k) || grid.set(k, []).get(k)).push([x, y]); };
@@ -323,6 +327,7 @@ function build() {
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor *= 1.0 - 0.28 * rb.r;");
   };
   const asphalt = new THREE.Mesh(strip(cl, T.s, L, hw, -hw, 0.02, 0.02, { su: 1 / 9, sv: 1 / 9, rub: true }), aspMat);
+  WX.mats = [[aspMat, 0.9, 0.5, 0.55, 0.45], [grassMat, 0.97, 0.88, 0.25, 0.0]];   // [material, dry rough, wet rough, darken, extra env]
   asphalt.receiveShadow = true; scene.add(asphalt);
   const white = layer(std({ color: 0xeeeeee, roughness: 0.6 }), 4);
   for (const sd of [1, -1]) scene.add(new THREE.Mesh(strip(cl, T.s, L, sd * (hw - 0.35), sd * (hw - 0.1), 0.026, 0.026), white));
@@ -655,7 +660,7 @@ function build() {
     flags.castShadow = true; poles.computeBoundingSphere(); flags.computeBoundingSphere(); flags.frustumCulled = false;
     scene.add(poles, flags);
   }
-  fx = v3.fx = buildFx();
+  fx = v3.fx = buildFx(); buildRain();
   // TV camera positions: every ~250 m outside the wall
   for (let i = 0; i < n; i += 55) {
     const sd = T.curvature[i] > 0 ? -1 : 1, p = offset(cl, i, sd * (W + 7));
@@ -742,14 +747,74 @@ function pointsPool(cap, frag, blending) {
   const pts = new THREE.Points(g, m); pts.frustumCulled = false; pts.userData.noAO = true;
   return { pts, cap, list: [] };
 }
+// ---------------------------------------------------------- weather: rain, wet track, spray, a darker sky
+// All driven by the server's weather {rain, wetness}: rain = falling streaks + clouds + light, wetness = the
+// track (darker, glossier, reflective) and spray behind cars.
+const WX = { rain: 0, wet: 0, cover: { value: 0 }, hemi: null, fog0: 0, mats: [], drops: null, spray: null, force: null };
+try { const m = /[?&]wx=([\d.]+)/.exec(location.search); if (m) WX.force = Math.min(1, +m[1]); } catch {}
+function buildRain() {
+  const N = MOBILE ? 2600 : 9000, pos = new Float32Array(N * 6), p0 = new Float32Array(N * 6), end = new Float32Array(N * 2);
+  for (let i = 0; i < N; i++) {
+    const a = [Math.random(), Math.random(), Math.random()];
+    for (let k = 0; k < 2; k++) { p0.set(a, (i * 2 + k) * 3); end[i * 2 + k] = k; }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("p0", new THREE.BufferAttribute(p0, 3));
+  g.setAttribute("endv", new THREE.BufferAttribute(end, 1));
+  const m = new THREE.ShaderMaterial({
+    uniforms: { time: TIME, cam: { value: new THREE.Vector3() }, inten: { value: 0 }, box: { value: new THREE.Vector3(70, 34, 70) } },
+    vertexShader: `uniform float time; uniform vec3 cam; uniform float inten; uniform vec3 box;
+      attribute vec3 p0; attribute float endv; varying float vA;
+      void main(){
+        vec3 vel = vec3(1.6, -17.0, 0.9);
+        vec3 lo = cam - box * 0.5;
+        vec3 w = lo + mod(p0 * box * 7.0 + vel * time - lo, box);          // world-anchored, wraps around the camera
+        w -= endv * normalize(vel) * 0.85;                                  // a short streak
+        float on = step(fract(p0.y * 41.0 + p0.x * 13.0), inten);           // fewer drops in light rain
+        vA = on * mix(0.32, 0.05, endv) * smoothstep(0.0, 6.0, distance(w, cam));
+        gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+      }`,
+    fragmentShader: "varying float vA; void main(){ if (vA < 0.005) discard; gl_FragColor = vec4(0.82, 0.86, 0.92, vA); }",
+    transparent: true, depthWrite: false, fog: false,
+  });
+  const lines = new THREE.LineSegments(g, m);
+  lines.frustumCulled = false; lines.userData.noAO = true; lines.renderOrder = 5;
+  scene.add(lines);
+  WX.drops = lines;
+}
+function updateWeather(dt) {
+  const w = (S.latest && S.latest.weather) || { rain: 0, wetness: 0 };
+  const tRain = WX.force != null ? WX.force : w.rain || 0, tWet = WX.force != null ? Math.min(1, WX.force * 1.1) : w.wetness || 0;
+  WX.rain += (tRain - WX.rain) * Math.min(1, dt * 0.6);
+  WX.wet += (tWet - WX.wet) * Math.min(1, dt * 0.4);
+  const r = WX.rain, wt = WX.wet, gloom = Math.min(1, r * 1.2);
+  if (WX.drops) {
+    WX.drops.visible = r > 0.02;
+    WX.drops.material.uniforms.inten.value = r;
+    WX.drops.material.uniforms.cam.value.copy(camera.position);
+  }
+  WX.cover.value = gloom;
+  if (sunLight) sunLight.intensity = 6.4 * (1 - 0.72 * gloom);
+  if (WX.hemi) { WX.hemi.intensity = 0.6 + 0.25 * gloom; WX.hemi.color.setRGB(0.66 + 0.1 * gloom, 0.78 - 0.04 * gloom, 1.0 - 0.18 * gloom); }
+  if (scene.fog && WX.fog0) { scene.fog.density = WX.fog0 * (1 + 3.5 * gloom); scene.fog.color.setRGB(0.765 - 0.24 * gloom, 0.824 - 0.25 * gloom, 0.878 - 0.24 * gloom); }
+  for (const [m, dry, wetR, dark, env] of WX.mats) {   // wet track: darker with a soft sheen (not a mirror)
+    m.roughness = dry + (wetR - dry) * wt;
+    m.color.setScalar(1 - dark * wt);
+    m.envMapIntensity = 1 + env * wt;
+  }
+  if (sky) sky.material.uniforms.turbidity.value = 6.5 + 10 * gloom;
+}
+
 function buildFx() {
   const spark = pointsPool(700, "gl_FragColor = vec4(vec3(6.0, 3.4, 1.2) * vA, vA * (1.0 - r * 2.0));", THREE.AdditiveBlending);
   const smoke = pointsPool(900, "float f = (1.0 - smoothstep(0.1, 0.5, r)); gl_FragColor = vec4(vec3(0.78, 0.77, 0.75), f * vA);", THREE.NormalBlending);
-  scene.add(spark.pts, smoke.pts);
+  const spray = pointsPool(MOBILE ? 900 : 2600, "float f = (1.0 - smoothstep(0.05, 0.5, r)); gl_FragColor = vec4(vec3(0.84, 0.87, 0.9), f * vA);", THREE.NormalBlending);
+  scene.add(spark.pts, smoke.pts, spray.pts);
   const SK = 4000, skidG = new THREE.PlaneGeometry(1, 0.26); skidG.rotateX(-Math.PI / 2);
   const skid = new THREE.InstancedMesh(skidG, layer(new THREE.MeshBasicMaterial({ color: 0x0a0a0a, transparent: true, opacity: 0.42, depthWrite: false }), 5), SK);
   skid.count = 0; skid.frustumCulled = false; skid.userData.noAO = true; scene.add(skid);
-  return { spark, smoke, skid, skidN: 0, SK, lastSnap: null, rear: new Map() };
+  return { spark, smoke, spray, skid, skidN: 0, SK, lastSnap: null, rear: new Map() };
 }
 const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
 function updateFx(cars, dt) {
@@ -769,6 +834,13 @@ function updateFx(cars, dt) {
       for (const sd of [1, -1]) {
         const wx = c.x - ch * 1.95 - sh * 0.8 * sd, wy = c.y - sh * 1.95 + ch * 0.8 * sd, life = 1.4 + Math.random() * 1.4;
         fx.smoke.list.push({ x: wx, y: 0.35, z: -wy, vx: -ch * v * 0.08 + (Math.random() - 0.5), vy: 0.6 + Math.random() * 0.8, vz: sh * v * 0.08 + (Math.random() - 0.5), life, max: life, s: 0.7 });
+      }
+    }
+    // wet track: spray off the rear tyres, more with speed
+    if (WX.wet > 0.12 && v > 12 && fx.spray.list.length < fx.spray.cap && Math.random() < WX.wet * Math.min(1, v / 60) * 1.6) {
+      for (const sd of [1, -1]) {
+        const wx = c.x - ch * 2.25 - sh * 0.78 * sd, wy = c.y - sh * 2.25 + ch * 0.78 * sd, life = 0.5 + Math.random() * 0.6;
+        fx.spray.list.push({ x: wx, y: 0.3, z: -wy, vx: ch * v * 0.55 + (Math.random() - 0.5) * 3, vy: 1.2 + Math.random() * 1.8, vz: -sh * v * 0.55 + (Math.random() - 0.5) * 3, life, max: life, s: 0.5 + Math.random() * 0.4 });
       }
     }
     // skid marks from the rear tyres while sliding
@@ -803,6 +875,7 @@ function updateFx(cars, dt) {
   };
   step(fx.spark, 14, 0.985, 0, (k) => k);
   step(fx.smoke, -0.15, 0.97, 2.2, (k) => 0.42 * k * Math.min(1, (1 - k) * 6));
+  step(fx.spray, 2.5, 0.93, 3.4, (k) => 0.3 * k * Math.min(1, (1 - k) * 8));
 }
 
 // ---------------------------------------------------------- the car
@@ -1571,6 +1644,7 @@ function loop(now) {
   syncCars(cars, dt);
   updateCrews(cars, dt, now);
   updateFx(cars, dt);
+  updateWeather(dt);
   const sel = cars.find((c) => c.id === S.selected);
   place(sel, dt);
   TIME.value = now / 1000;
