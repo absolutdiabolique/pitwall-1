@@ -197,6 +197,10 @@ class Director:
                 c.penalty = 0.0
             self.garage = {}
         self.respawn_bots()
+        self.store.save_race(slot["race_id"], "track", S.GEOM)       # for replays and the race page
+        self.store.save_race(slot["race_id"], "meta", {"race_id": slot["race_id"], "type": slot["type"],
+                                                       "track_id": getattr(trk, "id", "classic"),
+                                                       "name": trk.meta.get("name", "Classic"), "laps": self.laps_total})
         S.event("track", "NEXT RACE %s: %s track revealed%s" % (slot["race_id"], slot["type"], "" if slot.get("classic") else ""))
         self.save()
 

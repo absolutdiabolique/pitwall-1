@@ -14,6 +14,7 @@ def run(name):
     import server as S
     from tests.support.inproc import InProcWorker
     bots, T = SCENARIOS[name]
+    S.set_world()            # always the Classic
     S.SIM.__init__()
     S.EVENTS.clear()
     S.SIM.cars = {}

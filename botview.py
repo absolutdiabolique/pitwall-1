@@ -89,6 +89,45 @@ class TrackView:
                 for d, a, b, c, e in zip(_AHEAD_D.tolist(), x.tolist(), y.tolist(), h.tolist(), self.tk[i].tolist())]
 
 
+class LazyRays(list):
+    """state["lidar"], computed the first time the bot looks at it (most bots never do, and the raycast is
+    the most expensive part of building a state). Behaves like the list it becomes."""
+    __slots__ = ("_args",)
+
+    def __init__(self, args):
+        super().__init__()
+        self._args = args
+
+    def _fill(self):
+        a = self._args
+        if a is not None:
+            self._args = None
+            view, x, y, h, idx, others = a
+            dist, hit, cid = view.lidar(x, y, h, idx, others)
+            list.extend(self, [{"angle": RAY_ANGLE_LIST[i], "dist": dist[i], "hit": hit[i], "car_id": cid[i]}
+                               for i in range(LIDAR_RAYS)])
+        return self
+
+
+def _lazy(name):
+    base = getattr(list, name)
+
+    def m(self, *a, **k):
+        LazyRays._fill(self)
+        return base(self, *a, **k)
+    m.__name__ = name
+    return m
+
+
+for _n in ("__getitem__", "__iter__", "__len__", "__contains__", "__repr__", "__str__", "__eq__", "__ne__", "__lt__",
+           "__le__", "__gt__", "__ge__", "__add__", "__mul__", "__rmul__", "__reversed__", "__reduce_ex__", "__format__",
+           "__setitem__", "__delitem__", "__iadd__", "__imul__", "index", "count", "copy", "append", "extend",
+           "insert", "pop", "remove", "reverse", "sort", "clear"):
+    setattr(LazyRays, _n, _lazy(_n))
+LazyRays.__bool__ = lambda self: True          # always 36 rays
+LazyRays.__hash__ = None
+
+
 def build_state(view, world, my_id):
     """Turn the shared world snapshot into the documented per-bot state dict."""
     me = None
@@ -113,10 +152,12 @@ def build_state(view, world, my_id):
         gap = (o["s"] - me["s"]) % L
         o["track_gap"] = gap if gap < L / 2 else gap - L
         o["teammate"] = o["owner"] == me["owner"]
-    dist, hit, cid = view.lidar(x, y, h, idx, others)
+    # lidar only sees what's on track now: snapshot the bits it needs (the bot may edit `cars` before looking)
+    seen = [{"status": o["status"], "x": o["x"], "y": o["y"], "id": o["id"], "hitbox": {"corners": o["hitbox"]["corners"]}}
+            for o in others]
     return {
         "type": "tick", "tick": world["tick"], "t": world["t"], "dt": world["dt"],
         "me": me, "cars": others,
-        "lidar": [{"angle": RAY_ANGLE_LIST[i], "dist": dist[i], "hit": hit[i], "car_id": cid[i]} for i in range(LIDAR_RAYS)],
+        "lidar": LazyRays((view, x, y, h, idx, seen)),
         "ahead": view.ahead(me["s"]),
     }

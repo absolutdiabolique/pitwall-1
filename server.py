@@ -110,10 +110,11 @@ V2 = {
     "park_free_m": 0.5, "park_per_m_s": 0.6, "park_far_s": 2.5, "park_pushback_s": 6.0, "park_window_m": 4.0,
     "service_reaction_s": 0.3, "service_4_tyres_s": 2.4, "service_2_tyres_s": 1.7, "repair_per_damage_s": 6.0,
     "two_tyre_wear_keep": 0.55,
-    "unsafe_release_penalty_s": 5.0, "auto_release_gap_s": 3.5,
-    # no limiter for v2 drivers: over 80 km/h between the speed-limit lines is a time penalty (once per tier per visit)
+    "unsafe_release_penalty_s": 10.0, "auto_release_gap_s": 3.5,
+    # adults are adults: no limiter for v2 drivers. Over 80 km/h between the speed-limit lines = +15 s, and +25 s
+    # more if over by > 10 km/h (once per tier per visit). Brutal on purpose.
     "pit_limit_from_u": 90.0, "pit_limit_to_end_m": 40.0, "pit_speed_tolerance": 0.3,
-    "pit_speeding_penalty_s": 5.0, "pit_speeding_bad_kmh": 10.0, "pit_speeding_bad_penalty_s": 10.0, "pit_max_speed": 60.0,
+    "pit_speeding_penalty_s": 15.0, "pit_speeding_bad_kmh": 10.0, "pit_speeding_bad_penalty_s": 25.0, "pit_max_speed": 60.0,
     "legacy_pit_speed": 12.0, "legacy_stop_s": 9.0, "legacy_repair_per_damage_s": 8.0, "legacy_clear_s": 4.0,
 }
 INERTIA = 1400.0
@@ -893,7 +894,7 @@ class Car:
         self._move_on_rails(dt)
 
     def check_pit_speed(self):
-        """Over the limit between the speed-limit lines = time penalty: +5 s, and +10 s more if > 10 km/h over."""
+        """Over the limit between the speed-limit lines = time penalty: +15 s, and +25 s more if > 10 km/h over."""
         if not (V2["pit_limit_from_u"] <= self.pit_u <= track.pit_len - V2["pit_limit_to_end_m"]):
             return
         over = self.pit_v - PIT_SPEED
@@ -1868,6 +1869,7 @@ class Sim:
     def _snapshot(self, now):
         with self.lock:
             cars = self.rank()
+            nb = self.timing.neighbours(cars)
             out = []
             for c in cars:
                 w = c.worker
@@ -1885,6 +1887,11 @@ class Sim:
                     "ghost": c.ghost, "surf": c.surface, "pitreq": c.pit_req, "stops": c.pit_stops,
                     "glat": round(c.a_lat / 9.81, 2), "glong": round(c.a_long / 9.81, 2),
                     "err": bool(err), "ms": round(ms, 2), "alive": alive, "human": False,
+                    "api": c.api, "bat": round(c.soc / c.ers_cap, 3) if c.ers_cap else None, "ers": round(c.ers_now / 1e3, 1),
+                    "age": c.laps - c.tyre_laps0, "pen": c.penalty, "setup": c.setup, "mass": round(c.mass, 1),
+                    "gap": (lambda g: round(g, 3) if g is not None else None)(nb.get(c.id, (None, None))[1]),
+                    "int": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[len(out) - 1]) if out else None),
+                    "lead": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[0]) if out else 0.0),
                 })
             return {"t": round(self.t, 3), "paused": self.paused, "speed": self.speed, "rate": round(self.rate, 2), "start_at": self.start_at, "now": self.clock(), "phase": self.phase, "cars_per_player": CARS_PER_PLAYER,
                     "quali": self.quali, "qcur": self.quali_cur, "qorder": self.quali_order,
@@ -1932,7 +1939,9 @@ class Sim:
             if win_real >= 1.0:
                 self.rate = 0.0 if self.paused else win_sim / win_real
                 win_real = win_sim = 0.0
-            time.sleep(0.001)
+            # sleep until the next physics step is due (was a flat 1 ms: 1000 wakeups/s for 120 steps/s)
+            due = (dt - acc) / max(self.speed, 1e-6) if not self.paused else 0.05
+            time.sleep(min(0.05, max(0.001, due)))
 
 
 STATS = {}
@@ -2140,7 +2149,84 @@ def deploy_script(user, code):
 
 # ---------------- recorder (everything needed to replay a race later) ----------------
 FRAME_FIELDS = ["id", "x", "y", "h", "v", "s", "lat", "laps", "pos", "st", "tyre", "wear", "dmg", "drs",
-                "thr", "brk", "str", "slide", "lt", "last", "best", "stops", "pitreq", "next"]
+                "thr", "brk", "str", "slide", "lt", "last", "best", "stops", "pitreq", "next", "bat", "ers", "pen"]
+
+
+def build_frame():
+    """One 10 Hz telemetry frame of every car (+ identities), for replays."""
+    with SIM.lock:
+        rows, idn = [], {}
+        SIM.rank()
+        for c in sorted(SIM.cars.values(), key=lambda c: c.id):
+            idn[c.id] = (c.name, c.owner, c.num, c.color, c.slot)
+            rows.append([c.id, round(c.x, 2), round(c.y, 2), round(c.h, 3), round(c.speed, 2), round(c.s, 1),
+                         round(c.lat, 2), c.laps, getattr(c, "position", None), c.status, c.compound,
+                         round(c.wear, 4), round(c.damage, 3), round(c.drs, 2), round(c.throttle, 2),
+                         round(c.brake, 2), round(c.steer, 3), c.sliding,
+                         round(SIM.t - c.lap_start, 2) if c.lap_start is not None else None,
+                         c.last_lap and round(c.last_lap, 3), c.best_lap and round(c.best_lap, 3),
+                         c.pit_stops, c.pit_req, c.next_tyre,
+                         round(c.soc / c.ers_cap, 3) if c.ers_cap else None, round(c.ers_now / 1e3), c.penalty])
+        frame = {"w": round(time.time(), 2), "t": round(SIM.t, 2), "ph": SIM.phase,
+                 "paused": SIM.paused, "speed": SIM.speed, "c": rows}
+    return frame, idn
+
+
+class RaceRecorder:
+    """Per-race replay: DATA_DIR/races/<id>/replay/<n>.jsonl.gz, one chunk per 60 s of sim time, each starting
+    with {"fields", "cars"} so it can be played on its own; index.json lists the chunks; events.jsonl the race
+    events. Written while a session is on (quali, grid, race, results)."""
+    CHUNK_S = 60.0
+
+    def __init__(self):
+        self.rid = None
+        self.buf, self.t0, self.n, self.cars = [], None, 0, {}
+
+    def _dir(self):
+        return os.path.join(SIM.director.store.race_dir(self.rid), "replay")
+
+    def add(self, frame, idn):
+        d = SIM.director
+        rid = d.slot["race_id"] if d is not None and d.slot and d.phase in ("quali", "grid", "race", "results") else None
+        if rid != self.rid:
+            self.flush()
+            self.rid, self.buf, self.t0, self.n = rid, [], None, 0
+            if rid and os.path.exists(os.path.join(self._dir(), "index.json")):
+                self.n = len(load_json(os.path.join(self._dir(), "index.json"), {}).get("chunks", []))
+        if not rid:
+            return
+        self.cars = {i: dict(zip(("name", "owner", "num", "color", "slot"), v)) for i, v in idn.items()}
+        frame = dict(frame, ph=d.phase)
+        if self.t0 is None:
+            self.t0 = frame["t"]
+        self.buf.append(frame)
+        if frame["t"] - self.t0 >= self.CHUNK_S:
+            self.flush()
+
+    def flush(self):
+        if not self.rid or not self.buf:
+            return
+        import gzip
+        os.makedirs(self._dir(), exist_ok=True)
+        head = json.dumps({"fields": FRAME_FIELDS, "cars": self.cars})
+        body = "\n".join([head] + [json.dumps(f, separators=(",", ":")) for f in self.buf]) + "\n"
+        with open(os.path.join(self._dir(), "%d.jsonl.gz" % self.n), "wb") as f:
+            f.write(gzip.compress(body.encode(), 6))
+        ip = os.path.join(self._dir(), "index.json")
+        idx = load_json(ip, {"race_id": self.rid, "chunks": []})
+        idx["chunks"].append({"i": self.n, "t0": self.buf[0]["t"], "t1": self.buf[-1]["t"], "w0": self.buf[0]["w"]})
+        save_json(ip, idx)
+        self.n += 1
+        self.buf, self.t0 = [], None
+
+    def events(self, evs):
+        if self.rid and evs:
+            os.makedirs(self._dir(), exist_ok=True)
+            with open(os.path.join(self._dir(), "events.jsonl"), "a") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in evs))
+
+
+race_rec = RaceRecorder()
 
 
 def recorder():
@@ -2163,24 +2249,20 @@ def recorder():
             with SIM.lock:
                 if len(SIM.sparks) > 200:   # nobody watching: don't let unsent sparks pile up
                     del SIM.sparks[:-200]
-                rows, idn = [], {}
-                SIM.rank()
-                for c in sorted(SIM.cars.values(), key=lambda c: c.id):
-                    idn[c.id] = (c.name, c.owner, c.num, c.color, c.slot)
-                    rows.append([c.id, round(c.x, 2), round(c.y, 2), round(c.h, 3), round(c.speed, 2), round(c.s, 1),
-                                 round(c.lat, 2), c.laps, getattr(c, "position", None), c.status, c.compound,
-                                 round(c.wear, 4), round(c.damage, 3), round(c.drs, 2), round(c.throttle, 2),
-                                 round(c.brake, 2), round(c.steer, 3), c.sliding,
-                                 round(SIM.t - c.lap_start, 2) if c.lap_start is not None else None,
-                                 c.last_lap and round(c.last_lap, 3), c.best_lap and round(c.best_lap, 3),
-                                 c.pit_stops, c.pit_req, c.next_tyre])
-                frame = {"w": round(time.time(), 2), "t": round(SIM.t, 2), "ph": SIM.phase,
-                         "paused": SIM.paused, "speed": SIM.speed, "c": rows}
+            frame, idn = build_frame()
             if idn != ident:
                 with open(os.path.join(REPLAY_DIR, "cars.jsonl"), "a") as f:
                     f.write(json.dumps({"w": frame["w"], "cars": {i: dict(zip(("name", "owner", "num", "color", "slot"), v))
                                                                   for i, v in idn.items()}}) + "\n")
                 ident = idn
+            race_rec.add(frame, idn)
+            if SIM.director is not None:   # v2: per-race replays only (the daily firehose was ~200 MB/day)
+                buf = []
+                with EV_LOCK:
+                    evs = EV_LOG[:]
+                    del EV_LOG[:]
+                race_rec.events(evs)
+                continue
             buf.append(json.dumps(frame, separators=(",", ":")))
             if time.time() - last_flush >= 5:
                 last_flush = time.time()
@@ -2291,6 +2373,37 @@ class Handler(BaseHTTPRequestHandler):
             if not re.match(r"^\d{4}-\d{2}$", season):
                 return self._send(400, {"error": "season is YYYY-MM or 'all'"})
             return self._send(200, d.store.season(season))
+        m = re.match(r"^/api/replay/(\d{4}-\d{2}-\d{2}-\d{4})(?:/(\w+))?$", path)
+        if m and d is not None:   # public race replays: index, track, events, then 60 s gzip chunks
+            rdir = os.path.join(d.store.race_dir(m.group(1)), "replay")
+            what = m.group(2)
+            if what is None:
+                idx = load_json(os.path.join(rdir, "index.json"), None)
+                return self._send(200, idx) if idx else self._send(404, {"error": "no replay for that race"})
+            if what == "track":
+                tr = d.store.load_race(m.group(1), "track")
+                return self._send(200, tr) if tr else self._send(404, {"error": "no track"})
+            if what == "events":
+                try:
+                    with open(os.path.join(rdir, "events.jsonl")) as f:
+                        return self._send(200, {"events": [json.loads(x) for x in f if x.strip()]})
+                except OSError:
+                    return self._send(200, {"events": []})
+            if what.isdigit():
+                fp = os.path.join(rdir, "%d.jsonl.gz" % int(what))
+                if not os.path.exists(fp):
+                    return self._send(404, {"error": "no such chunk"})
+                with open(fp, "rb") as f:
+                    body = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/gzip")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            return self._send(404, {"error": "not found"})
         if path == "/api/races" and d is not None:
             return self._send(200, {"races": d.store.race_ids()})
         if path == "/api/results" and d is not None:
@@ -2641,7 +2754,9 @@ class Handler(BaseHTTPRequestHandler):
         who = [None, None]   # [user this socket is authenticated as (drive inputs), car id it wants lidar for]
         threading.Thread(target=reader, daemon=True).start()
         last_ev = max(0, EV_ID[0] - 30)
-        v2 = "v=2" in (urlparse(self.path).query or "")
+        q = urlparse(self.path).query or ""
+        v2 = "v=2" in q or "v=3" in q
+        ver = 3 if "v=3" in q else 2
         try:
             if not v2:   # a stale cached page: plain JSON, 2x/s, until it reloads
                 while not closed.is_set():
@@ -2656,7 +2771,7 @@ class Handler(BaseHTTPRequestHandler):
                     send(body, 0x2)
                     next_slow = now + SLOW_DT
                 tail, seq = fast_tail(seq, who[1])
-                send(fast_frame() + tail, 0x2)
+                send(fast_frame(ver) + tail, 0x2)
                 time.sleep(1.0 / FAST_HZ)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
@@ -2710,10 +2825,11 @@ def ws_input(data, who):
 #   type 1 (binary, FAST_HZ): t + per car id/x/y/heading/speed/pedals/steer, new sparks, lidar of the ONE car it is looking at
 #   type 2 (binary, 1 Hz):    deflate-raw JSON of the full snapshot + new events
 FAST_CAR = struct.Struct("<IffHhbBb")       # 19 bytes per car
+FAST_CAR3 = struct.Struct("<BbB")           # v3 extra: battery, ERS power, flags
 FAST_HEAD = struct.Struct("<BdH")
 SPARKS = collections.deque(maxlen=400)       # (seq, x, y, p)
 SPARK_SEQ = [0]
-_FAST = [0.0, b""]
+_FAST = [0.0, b"", b""]
 _FAST_LOCK = threading.Lock()
 _HIT = {"edge": "e", "wall": "w", "car": "c"}
 
@@ -2722,24 +2838,35 @@ def _q(v, k, lo, hi):
     return max(lo, min(hi, int(round(v * k))))
 
 
-def fast_frame():
-    """Shared by every viewer: rebuilt at most 40x/s however many sockets are open."""
+def car_flags(c):
+    """v3 per-car flag bits: 1 DRS open, 2 deploying, 4 harvesting, 8 in the pit lane, 16 retired, 32 penalty."""
+    return ((c.drs > 0.5) | (c.ers_now > 1.0) << 1 | (c.ers_now < -1.0) << 2 | (c.status in ("pit_in", "boxed", "pit_out")) << 3
+            | (c.status == "retired") << 4 | (c.penalty > 0) << 5)
+
+
+def fast_frame(ver=2):
+    """Shared by every viewer: rebuilt at most 40x/s however many sockets are open.
+    v2: type 1, 19 bytes/car. v3: type 3, + battery u8, ERS kW int8 (/150*127), flags u8 = 22 bytes/car."""
     now = time.perf_counter()
     with _FAST_LOCK:
         if now - _FAST[0] < 1 / 40:
-            return _FAST[1]
+            return _FAST[1] if ver == 2 else _FAST[2]
         with SIM.lock:
             cars = SIM.rank()
             new, SIM.sparks = SIM.sparks, []
             parts = [FAST_HEAD.pack(1, SIM.t, len(cars))]
+            parts3 = [FAST_HEAD.pack(3, SIM.t, len(cars))]
             for c in cars:
-                parts.append(FAST_CAR.pack(c.id, c.x, c.y, int((c.h % TAU) / TAU * 65536) & 0xFFFF, _q(c.speed, 100, -32768, 32767),
-                                           _q(c.throttle, 127, -127, 127), _q(c.brake, 255, 0, 255), _q(c.steer, 127, -127, 127)))
+                base = FAST_CAR.pack(c.id, c.x, c.y, int((c.h % TAU) / TAU * 65536) & 0xFFFF, _q(c.speed, 100, -32768, 32767),
+                                     _q(c.throttle, 127, -127, 127), _q(c.brake, 255, 0, 255), _q(c.steer, 127, -127, 127))
+                parts.append(base)
+                parts3.append(base + FAST_CAR3.pack(_q(c.soc / c.ers_cap if c.ers_cap else 0.0, 255, 0, 255),
+                                                    _q(c.ers_now / 150e3, 127, -127, 127), car_flags(c)))
         for sp in new:
             SPARK_SEQ[0] += 1
             SPARKS.append((SPARK_SEQ[0], sp["x"], sp["y"], sp["p"]))
-        _FAST[0], _FAST[1] = now, b"".join(parts)
-        return _FAST[1]
+        _FAST[0], _FAST[1], _FAST[2] = now, b"".join(parts), b"".join(parts3)
+        return _FAST[1] if ver == 2 else _FAST[2]
 
 
 def fast_tail(seq, sel):

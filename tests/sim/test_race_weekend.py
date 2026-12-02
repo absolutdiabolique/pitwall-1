@@ -35,6 +35,7 @@ def build_teams(teams):
 
 
 def run_day(teams, laps=3, quali_s=240.0, until=("results",), max_sim=3600.0, **director_kw):
+    S.set_world()
     S.SIM.__init__()
     S.EVENTS.clear()
     S.EV_LOG.clear()          # every event (EVENTS only keeps the last 200)

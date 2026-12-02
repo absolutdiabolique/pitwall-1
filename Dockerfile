@@ -1,6 +1,6 @@
 # PITWALL on Railway (or any Docker host). Mount a volume at /data so accounts, scripts and laps survive deploys.
 FROM python:3.13-slim
-RUN pip install --no-cache-dir numpy==2.2.5 tzdata==2025.2 \
+RUN pip install --no-cache-dir numpy==2.2.5 tzdata \
  && useradd --system --no-create-home --shell /usr/sbin/nologin bot
 WORKDIR /app
 COPY server.py runner.py runner_core.py botview.py track.py manage.py ./

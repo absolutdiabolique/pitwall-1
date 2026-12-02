@@ -16,6 +16,7 @@ def grid(S, entries, rules="practice", setup=None):
     """entries: [(bot name, owner)] -> cars boxed in slots 0.., leaving 1 s apart."""
     from tests.support.inproc import InProcWorker
     from race import setup as SETUP
+    S.set_world()            # the Classic (another test may have left a generated track loaded)
     S.SIM.__init__()
     S.SIM.rules = rules
     S.EVENTS.clear()
