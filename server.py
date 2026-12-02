@@ -32,6 +32,7 @@ import numpy as np
 from track import Track, HALF_WIDTH, KERB, WALL, PIT_SPEED
 from race.timing import Timing
 from race import setup as SETUP
+from race import weather as WX
 from botapi.controls import parse_v2
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -180,8 +181,11 @@ def wrap_angle(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+ALL_TYRES = dict(TYRES, **WX.WET_TYRES)     # + inter, wet (TYRES itself stays the 3 slicks v1 bots know)
+
+
 def tyre_grip(comp, wear):
-    base = TYRES.get(comp, TYRES["medium"])[0]
+    base = ALL_TYRES.get(comp, TYRES["medium"])[0]
     if wear <= 0.75:
         f = 1 - 0.16 * wear
     else:
@@ -605,6 +609,12 @@ class Car:
         self.soc = self.ers_cap
         self.deploy_lap = 0.0
 
+    def wet_factor(self, w):
+        """Grip multiplier for wetness w: the compound's wet grip vs its dry grip, and slippery kerbs/grass."""
+        dry = ALL_TYRES.get(self.compound, TYRES["medium"])[0]
+        surf = P["surface"][self.surface]
+        return (WX.grip_at(self.compound, w) / dry) * (WX.surface_wet(self.surface, surf, w) / surf)
+
     @property
     def api(self):
         """Bot API version: what the car's bot process declared (1 until it has loaded)."""
@@ -651,6 +661,9 @@ class Car:
         down = P["k_down"] * self.k_down_m * (1 - P["drs_down_cut"] * self.drs) * (1 - 0.35 * self.damage)
         v = self.speed
         g = P["mu"] * surf * tyre_grip(self.compound, self.wear) * (P["g"] + down * v * v)
+        wx = SIM.weather
+        if wx is not None:
+            g *= self.wet_factor(wx.w)
         if self.sliding:
             g *= P["kinetic_grip"]
         return g
@@ -727,6 +740,10 @@ class Car:
             if (vl > 0 and vl_new < 0 and thr >= 0) or (vl < 0 and vl_new > 0 and thr <= 0 and self.brake > 0):
                 vl_new = 0.0
         vt_new = vt + a_lat * dt
+        if SIM.sc_on:                                   # safety car: the field is governed to its pace
+            cap = SIM.sc_cap(self)
+            if vl_new > cap:
+                vl_new = max(cap, vl - 12.0 * dt)
         # sliding scrubs speed a bit
         if abs(vt_new) > 0.3:
             vl_new -= math.copysign(min(abs(vl_new), 0.15 * grip * dt * min(1.0, abs(vt_new) / 4)), vl_new)
@@ -750,7 +767,9 @@ class Car:
 
         # tyre wear
         usage = min(1.5, math.hypot(a_tyre, a_lat) / max(grip, 1e-3))
-        rate = TYRES.get(self.compound, TYRES["medium"])[1] * self.wear_m
+        rate = ALL_TYRES.get(self.compound, TYRES["medium"])[1] * self.wear_m
+        if SIM.weather is not None:
+            rate *= WX.wet_wear(self.compound, SIM.weather.w)
         self.wear += rate * WEAR_BASE * speed * dt * (0.25 + 0.75 * usage * usage)
         if self.sliding:
             self.wear += rate * 0.0010 * abs(vt_new) * dt + (0.0004 * speed * dt if long_slip else 0)
@@ -788,7 +807,10 @@ class Car:
                 self.box_timer = t
                 self.pit_stops += 1
                 old = self.compound
-                event("pit", "%s pit stop: %s → %s (%.1fs)" % (self.name, old, self.next_tyre, t), car=self.id)
+                new = self.next_tyre if self.next_tyre in TYRES else "medium"
+                if legacy and SIM.weather is not None:
+                    new = SIM.weather.legacy_tyre(new)
+                event("pit", "%s pit stop: %s → %s (%.1fs)" % (self.name, old, new, t), car=self.id)
         elif self.status == "boxed":
             self.pit_v = 0.0
             held = SIM.car_held(self)
@@ -799,6 +821,8 @@ class Car:
                 held = True   # the legacy crew waits for a big gap before releasing
             if self.box_timer <= 0 and not held:
                 self.compound = self.next_tyre if self.next_tyre in TYRES else "medium"
+                if legacy and SIM.weather is not None:
+                    self.compound = SIM.weather.legacy_tyre(self.compound)
                 self.wear = 0.0
                 self.tyre_laps0 = self.laps
                 self.damage = 0.0
@@ -1014,7 +1038,8 @@ def car_full(car, sim):
         "track_heading": hd, "heading_error": wrap_angle(car.h - hd),
         "lap_progress": car.s / L, "lap_time": (sim.t - car.lap_start) if car.lap_start is not None else None,
         "last_lap": car.last_lap, "best_lap": car.best_lap, "grip_now": car.grip(),
-        "tyre_grip_factor": tyre_grip(car.compound, car.wear), "next_tyre": car.next_tyre,
+        "tyre_grip_factor": tyre_grip(car.compound, car.wear) * (car.wet_factor(sim.weather.w) if sim.weather is not None else 1.0),
+        "next_tyre": car.next_tyre,
         "pit_stops": car.pit_stops, "collisions": car.collisions, "pit_requested": car.pit_req,
         "distance_to_pit_entry": (track.pit_entry_s - car.s) % L,
         "position": getattr(car, "position", None),
@@ -1175,7 +1200,45 @@ def set_world(new_track=None):
     _SA = np.concatenate([np.array(g[k], dtype=float) for k in ("left", "right", "wall_left", "wall_right")])
     _SB = np.concatenate([np.roll(np.array(g[k], dtype=float), -1, axis=0) for k in ("left", "right", "wall_left", "wall_right")])
     _POLY_OFF = (np.arange(4) * _N)[:, None]
+    _track_profiles(t)
     return t
+
+
+VREF = DRS_MASK = None
+
+
+def _track_profiles(t):
+    """Reference speed (safety car pace) and DRS straights for the current track."""
+    global VREF, DRS_MASK
+    n, k = t.n, np.abs(np.array(t.k, dtype=float))
+    mu, g, kd = P["mu"] * 0.9, P["g"], P["k_down"]
+    den = k - mu * kd
+    vc = np.where(den > 1e-6, np.sqrt(mu * g / np.maximum(den, 1e-6)), 90.0).clip(0, 90.0)
+    v = vc.copy()
+    ds = t.length / n
+    for _ in range(2):                       # braking pass backwards around the loop (twice: wraps)
+        for i in range(n - 1, -1, -1):
+            v[i] = min(v[i], math.sqrt(v[(i + 1) % n] ** 2 + 2 * 30.0 * ds))
+    VREF = v.tolist()
+    look = max(1, int(round(150.0 / ds)))
+    straight = np.array([k[(i + np.arange(look)) % n].max() < 1 / 700 for i in range(n)])
+    mask = np.zeros(n, bool)
+    need = int(round(250.0 / ds))
+    i = 0
+    if straight.all():
+        mask[:] = True
+    else:
+        start = int(np.argmin(straight))     # begin scanning at a non-straight point
+        run = []
+        for j in range(n + 1):
+            ii = (start + j) % n
+            if j < n and straight[ii]:
+                run.append(ii)
+            else:
+                if len(run) >= need:
+                    mask[run] = True
+                run = []
+    DRS_MASK = mask.tolist()
 
 
 set_world()
@@ -1248,6 +1311,11 @@ class Sim:
         self.rules = "practice"     # "race" turns on race rules (legacy v1 pit crew, DRS gating, SC, ...)
         self.director = None        # race/director.py runs the race day (None = old endless race / tools)
         self.sc_on = False          # safety car deployed
+        self.weather = None         # race/weather.Weather during quali + race (None = dry, practice)
+        self.sc = {}                # safety car state (see sc_* methods)
+        self.sc_last_end_lap = -99
+        self.drs_from_lap = 0       # no DRS before this leader lap (start, after a safety car)
+        self.spins = []             # (t, s) recent spins for the safety car rule
         self.clock = time.time      # wall clock for starts/holds; tests swap in a fake one
         self.rng = random.Random()  # box shuffles, quali order: seedable for reproducible tests
 
@@ -1473,7 +1541,17 @@ class Sim:
                    "time_left": None, "flag": "green", "lights": 0, "t": self.t}
         pit_lane = [{"id": c.id, "status": c.status, "u": c.pit_u, "speed": c.speed}
                     for c in cars if c.status in ("pit_in", "boxed", "pit_out")]
-        return {"session": session, "cars": ext, "pit_lane": pit_lane, "rules": V2}
+        out = {"session": session, "cars": ext, "pit_lane": pit_lane, "rules": V2}
+        if self.weather is not None:
+            fc = getattr(self, "_fc", None)
+            if fc is None or self.t - fc[0] >= 1.0:
+                self._fc = fc = (self.t, self.weather.forecast())
+            out["weather"] = dict(self.weather.public(), forecast=fc[1])
+        else:
+            out["weather"] = {"rain": 0.0, "wetness": 0.0, "grip": {k: WX.grip_at(k, 0.0) for k in WX.GRIP}, "forecast": []}
+        session["sc"] = {"on": self.sc_on, "ending": bool(self.sc.get("ending")) if self.sc_on else False}
+        session["drs_from_lap"] = self.drs_from_lap
+        return out
 
     def apply_controls(self, car, c):
         if c is None:
@@ -1490,6 +1568,98 @@ class Sim:
         tyre = c.get("tyre", c.get("tire"))
         if isinstance(tyre, str) and tyre.lower() in TYRES:
             car.next_tyre = tyre.lower()
+
+    def tick_acc_ctrl(self):
+        """True on the physics step right after a control tick (rules run at 20 Hz, not 120)."""
+        t = self.tick
+        if getattr(self, "_rules_tick", None) == t:
+            return False
+        self._rules_tick = t
+        return True
+
+    def race_rules(self, cars):
+        """20 Hz under race rules: weather, DRS gating, safety car."""
+        dt = 1.0 / CTRL_HZ
+        if self.weather is not None:
+            on = sum(1 for c in cars if c.status == "track")
+            self.weather.step(dt, on / 33.0)
+        nb = self.timing.neighbours(cars)
+        self._nb = nb
+        leader_laps = max((c.laps for c in cars), default=0)
+        for c in cars:
+            if c.drs_cmd > 0 and not self.drs_ok(c, nb, leader_laps):
+                c.drs_cmd = 0.0
+        if self.phase == "race":
+            self.sc_rules(cars, nb, leader_laps)
+
+    def drs_ok(self, c, nb, leader_laps):
+        if c.status != "track" or c.brake > 0.05 or not DRS_MASK[c.idx]:
+            return False
+        if self.phase == "quali":
+            return True
+        if self.phase != "race" or self.sc_on or leader_laps + 1 < 3 or leader_laps < self.drs_from_lap:
+            return False
+        if self.weather is not None and self.weather.w >= 0.35:
+            return False
+        a, gap, _, _ = nb.get(c.id, (None, None, None, None))
+        return a is not None and gap is not None and gap <= 1.0
+
+    # ---- safety car ----
+    def sc_cap(self, car):
+        base = min(0.62 * VREF[car.idx], 50.0)
+        nb = getattr(self, "_nb", {})
+        a, gap, _, _ = nb.get(car.id, (None, None, None, None))
+        return base * 1.2 if gap is not None and gap > 2.5 else base
+
+    def incident(self, why):
+        if self.rules != "race" or self.phase != "race" or self.sc_on:
+            return
+        leader = max((c.laps for c in self.cars.values()), default=0)
+        if leader - self.sc_last_end_lap < 3:
+            return
+        self.sc_on = True
+        order = sorted((c for c in self.cars.values() if c.status == "track"), key=lambda c: -self.timing.progress(c))
+        self.sc = {"since": self.t, "lap": leader, "why": why, "ending": False, "order": [c.id for c in order], "pass": {}}
+        event("sc", "SAFETY CAR: %s" % why)
+
+    def sc_rules(self, cars, nb, leader_laps):
+        if not self.sc_on:
+            for c in cars:   # a stopped car on the racing surface
+                if c.status == "track" and c.speed < 2.0 and abs(c.lat) < 9.5 and c.stuck > 4.0 and not c.grid_hold:
+                    self.incident("%s stopped on track" % c.name)
+                    return
+            return
+        sc = self.sc
+        # no overtaking: anyone who passes a car that was ahead at deployment has 10 s to give it back
+        if int(self.t * 2) != int((self.t - 1.0 / CTRL_HZ) * 2):
+            order = [c for c in sorted(cars, key=lambda c: -self.timing.progress(c)) if c.status == "track"]
+            rank = {c.id: i for i, c in enumerate(order)}
+            frozen = {cid: i for i, cid in enumerate(sc["order"])}
+            byid = {c.id: c for c in cars}
+            for c in order:
+                passed = any(rank.get(o, -1) > rank[c.id] and frozen.get(o, 1e9) < frozen.get(c.id, -1)
+                             and byid[o].speed > 0.5 * min(0.62 * VREF[byid[o].idx], 50.0)
+                             for o in frozen if o in byid and o != c.id)
+                if passed:
+                    since = sc["pass"].setdefault(c.id, self.t)
+                    if self.t - since > 10.0:
+                        c.penalty += 5.0
+                        event("penalty", "%s: overtook under the safety car, +5 s" % c.name, car=c.id)
+                        sc["order"] = [x.id for x in order]
+                        sc["pass"] = {}
+                        break
+                else:
+                    sc["pass"].pop(c.id, None)
+        stopped = any(c.status == "track" and c.speed < 2.0 and c.stuck > 0 for c in cars)
+        if not sc["ending"] and leader_laps - sc["lap"] >= 2 and not stopped:
+            sc["ending"] = True
+            sc["end_lap"] = leader_laps + 1
+            event("sc", "SAFETY CAR IN THIS LAP")
+        if sc["ending"] and leader_laps >= sc["end_lap"]:
+            self.sc_on = False
+            self.sc_last_end_lap = leader_laps
+            self.drs_from_lap = leader_laps + 2
+            event("sc", "GREEN FLAG: racing resumes")
 
     def car_held(self, car):
         """Must this boxed car stay put? (the director decides when one is running)"""
@@ -1520,7 +1690,7 @@ class Sim:
 
     def apply_controls_v2(self, car, c):
         """API v2: strict parsing; anything malformed is ignored and explained once in the bot's log."""
-        v, warns = parse_v2(c, tuple(TYRES))
+        v, warns = parse_v2(c, tuple(ALL_TYRES))
         car.throttle = v.get("throttle", 0.0)
         car.brake = v.get("brake", 0.0)
         car.steer = v.get("steer", 0.0)
@@ -1570,6 +1740,8 @@ class Sim:
                         sent.add(h)
                         h.send(line)
 
+            if self.rules == "race" and self.tick_acc_ctrl():
+                self.race_rules(cars)
             now = self.clock()
             if self.phase == "quali" and now >= self.start_at and self.director is None:   # old single-car quali
                 self.quali_tick(cars)
@@ -1582,6 +1754,8 @@ class Sim:
                         car.vx = car.vy = car.omega = car.omega_ext = 0.0
                         continue
                     car.grid_hold = False
+                if car.status == "retired":
+                    continue
                 if car.status == "track":
                     prev_s = car.s
                     car.step_track(dt)
@@ -1605,6 +1779,9 @@ class Sim:
                             car.stuck = 0
                             event("tow", "%s stuck — towed to the pits" % car.name, car=car.id)
                             car.put_in_box(wait=8.0)
+                            if car.api == 2:   # v2 cars: the crew still services a towed car (fresh tyres + repair)
+                                comp = car.next_tyre if car.next_tyre in ALL_TYRES else car.compound
+                                car.service_left, car._plan, car.serviced = 8.0, (4, comp, True), False
                     else:
                         car.stuck = 0
                 else:
@@ -1626,6 +1803,8 @@ class Sim:
                     if a.ghost or b.ghost:
                         continue
                     dv = resolve_pair(a, b, *r)
+                    if dv >= 15.0 and self.rules == "race":
+                        self.incident("heavy contact, %s and %s" % (a.name, b.name))
                     if dv > 3.0:
                         a.collisions += 1
                         b.collisions += 1
@@ -1641,11 +1820,28 @@ class Sim:
                         c.ghost = False
             for c in solid:
                 hit, pos = wall_collide(c)
+                if hit >= 20.0 and self.rules == "race":
+                    self.incident("%s in the wall" % c.name)
                 if hit > 3.0:
                     c.collisions += 1
                     self.sparks.append({"x": pos[0], "y": pos[1], "p": min(1, hit / 20)})
                     if hit > 10:
                         event("crash", "%s hit the wall (%.0f km/h)" % (c.name, hit * 3.6), car=c.id)
+            if self.rules == "race":
+                for c in cars:
+                    if c.status == "track" and c.damage >= 1.0:      # too damaged to continue: out of the race
+                        c.status = "retired"
+                        c.vx = c.vy = c.omega = 0.0
+                        event("retire", "%s retires (damage)" % c.name, car=c.id)
+                        self.incident("%s retired" % c.name)
+                    elif c.status == "track" and c.sliding and abs(wrap_angle(c.h - track.hd[c.idx])) > 1.6:
+                        if not self.spins or self.spins[-1][2] != c.id or self.t - self.spins[-1][0] > 5:
+                            self.spins.append((self.t, c.s, c.id))
+                            self.spins = [x for x in self.spins if self.t - x[0] < 60.0]
+                            near = [x for x in self.spins if abs(((x[1] - c.s + L / 2) % L) - L / 2) < 250.0]
+                            if len(near) >= 3:
+                                self.incident("spins at %d m" % c.s)
+                                self.spins = []
             self.t += dt
             self.timing.update(cars, self.t)
             if self.director is not None:
@@ -1694,6 +1890,8 @@ class Sim:
                     "quali": self.quali, "qcur": self.quali_cur, "qorder": self.quali_order,
                     "qfly": bool(self.cars[self.quali_cur].flying) if self.quali_cur in self.cars else False, "cars": out, "sparks": [],
                     "race": self.director.snapshot() if self.director is not None else None,
+                    "weather": {"rain": round(self.weather.rain(self.weather.t), 2), "wetness": round(self.weather.w, 3)} if self.weather else None,
+                    "sc": {"on": self.sc_on, "ending": bool(self.sc.get("ending"))} if self.sc_on else None,
                     "track_id": getattr(track, "id", "classic")}
 
     def run(self):

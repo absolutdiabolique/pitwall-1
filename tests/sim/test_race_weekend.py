@@ -34,15 +34,16 @@ def build_teams(teams):
             slot += 1
 
 
-def run_day(teams, laps=3, quali_s=240.0, until=("results",), max_sim=3600.0):
+def run_day(teams, laps=3, quali_s=240.0, until=("results",), max_sim=3600.0, **director_kw):
     S.SIM.__init__()
     S.EVENTS.clear()
+    S.EV_LOG.clear()          # every event (EVENTS only keeps the last 200)
     start = dt.datetime(2026, 12, 1, 7, 30, tzinfo=SC.TZ).timestamp()
     clock = FakeClock(start)
     S.SIM.clock = clock
     S.SIM.rng.seed(7)
     tmp = tempfile.mkdtemp()
-    d = Director(S, tmp, laps_total=laps, quali_s=quali_s, grid_s=10.0, results_s=30.0)
+    d = Director(S, tmp, laps_total=laps, quali_s=quali_s, grid_s=10.0, results_s=30.0, **director_kw)
     S.SIM.director = d
     build_teams(teams)
     dt_ = 1.0 / S.PHYS_HZ
@@ -76,7 +77,8 @@ def test_short_race_day_end_to_end():
     rows = res["rows"]
     assert len(rows) == 9 and [r["pos"] for r in rows] == list(range(1, 10))
     from race.standings import POINTS
-    assert sum(r["points"] for r in rows) == sum(POINTS[:9]) + (1 if any(r["fastest_lap"] for r in rows) else 0)
+    want = sum(POINTS[i] for i, r in enumerate(rows) if i < 10 and r["classified"]) + any(r["fastest_lap"] for r in rows)
+    assert sum(r["points"] for r in rows) == want and rows[0]["points"] >= 25
     assert rows[0]["laps"] == 3 and rows[0]["time"] is not None
     season = d.store.season("2026-12")
     assert sum(t["points"] for t in season["constructors"]) == sum(r["points"] for r in rows)
@@ -97,3 +99,27 @@ def test_day_continues_to_the_next_race():
     # race 1 -> results -> break (race 2 revealed) -> quali of race 2
     assert seen[:7] == ["overnight", "break", "quali", "grid", "race", "results", "break"], seen
     assert seen.count("results") >= 2 and d.store.load_race("2026-12-01-0930", "results")["rows"]
+
+
+def run_race(teams, laps, **kw):
+    return run_day(teams, laps=laps, quali_s=120.0, max_sim=4000, **kw)
+
+
+def test_safety_car_for_a_stopped_car():
+    d, seen, _ = run_race([("stopper", "stop"), ("template", "a"), ("v2_template", "b")], laps=7, rain_chance=0.0)
+    texts = [e["text"] for e in S.EV_LOG]
+    assert any(t.startswith("SAFETY CAR:") and "stopped" in t for t in texts), texts[-30:]
+    assert any(t.startswith("GREEN FLAG") for t in texts)
+    res = d.store.load_race("2026-12-01-0800", "results")
+    assert res and res["rows"][0]["laps"] == 7
+
+
+def test_rain_race_v2_switches_to_inters_and_v1_crew_fits_them():
+    d, seen, _ = run_race([("v2_template", "wet2"), ("template", "wet1")], laps=6,
+                          weather_cells=[(60.0, 4000.0, 0.9)])
+    texts = [e["text"] for e in S.EV_LOG]
+    assert any(t.startswith("wet2") and ("tyres inter" in t or "tyres wet" in t) for t in texts), [t for t in texts if "pit" in t]
+    legacy = [t for t in texts if t.startswith("wet1") and "pit stop" in t]
+    assert all(("→ inter" in t or "→ wet" in t) for t in legacy), legacy     # v1 crew fits rain tyres itself
+    res = d.store.load_race("2026-12-01-0800", "results")
+    assert res["rows"] and res["rows"][0]["laps"] == 6

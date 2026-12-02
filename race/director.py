@@ -23,7 +23,8 @@ TRACK_LIMIT = 8.9            # |lateral offset| beyond this during a quali lap d
 
 
 class Director:
-    def __init__(self, S, data_dir, laps_total=50, quali_s=900.0, grid_s=180.0, results_s=120.0, schedule=None):
+    def __init__(self, S, data_dir, laps_total=50, quali_s=900.0, grid_s=180.0, results_s=120.0, schedule=None,
+                 weather_cells=None, rain_chance=0.35):
         self.S = S
         self.store = Store(data_dir)
         self.laps_total = laps_total
@@ -45,6 +46,8 @@ class Director:
         self.fastest = (None, 1e9)  # (car name, lap time)
         self.last_results = None
         self.pending = {}           # owner -> script path: joins at the next qualifying
+        self.weather_cells = weather_cells   # tests: force a rain script [(start_s, dur_s, peak)]
+        self.rain_chance = rain_chance
 
     # ---------------- queries used by the server ----------------
     def idle(self):
@@ -227,6 +230,11 @@ class Director:
             sim.rules = "race"
             sim.phase = "quali"
             sim.quali_cur = None
+            from race.weather import Weather   # one weather script for the session: quali + race
+            sim.weather = Weather(SCHED.seed_for("wx-" + self.slot["race_id"]),
+                                  length_s=self.quali_s + self.grid_s + 75 * 60, chance=self.rain_chance,
+                                  cells=self.weather_cells)
+            sim.sc_on, sim.sc, sim.spins = False, {}, []
             sim.start_at = 0.0
             self.garage = {}
             for c in list(sim.cars.values()):
@@ -278,6 +286,7 @@ class Director:
                 c.soc = c.ers_cap                 # full battery at lights out
                 c.penalty = 0.0
             self.finish, self.flag_t, self.race_t0 = {}, None, None
+            sim.sc_on, sim.sc, sim.spins, sim.sc_last_end_lap, sim.drs_from_lap = False, {}, [], -99, 0
             self.fastest = (None, 1e9)
             self.seen_laps = {c.id: c.laps for c in sim.cars.values()}
             self.phase = "grid"
@@ -309,6 +318,8 @@ class Director:
             self.t_phase = sim.clock()
             sim.phase = "results"
             sim.rules = "practice"
+            sim.weather = None
+            sim.sc_on, sim.sc = False, {}
             for c in sim.cars.values():
                 c.put_in_box(first=True, wait=0.0)
         self.save()

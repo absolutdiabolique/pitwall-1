@@ -121,8 +121,13 @@ def drive(state):
     straight = all(abs(p["curvature"]) < 1 / 600 for p in ahead if p["d"] <= horizon)
     drs = 100 if straight and brake == 0 else 0
 
-    # ---------- strategy ----------
-    pit = me["tyre_wear"] > PIT_WEAR or me["damage"] > 0.45
+    # ---------- strategy: tyres for the conditions, pit when worn or on the wrong tyres ----------
+    wet = (state.get("weather") or {}).get("wetness", 0.0)
+    want = "wet" if wet > 0.78 else "inter" if wet > 0.22 else STINT_TYRE
+    tyre = me["tyre"]           # wrong tyres for the conditions (with a margin, so we don't flip-flop)
+    wrong = ((tyre not in ("inter", "wet") and wet > 0.27) or (tyre == "inter" and (wet < 0.17 or wet > 0.83))
+             or (tyre == "wet" and wet < 0.73))
+    pit = me["tyre_wear"] > PIT_WEAR or me["damage"] > 0.45 or wrong
 
     # ---------- battery: deploy flat out on the straights, harvest under braking ----------
     ers = 0.0
@@ -133,8 +138,8 @@ def drive(state):
         ers = 1.0
 
     out = {"throttle": throttle, "brake": brake, "steer": max(-1, min(1, steer)),
-           "drs": drs, "pit": pit, "tyre": STINT_TYRE, "ers": ers,
-           "service": {"tyres": 4, "compound": STINT_TYRE, "repair": True}, "release": "auto"}
+           "drs": drs, "pit": pit, "tyre": want, "ers": ers,
+           "service": {"tyres": 4, "compound": want, "repair": True}, "release": "auto"}
 
     # ---------- pit lane (API v2: you stop the car on your box mark) ----------
     pl = me.get("pit")
@@ -147,14 +152,14 @@ def drive(state):
         else:
             togo = pl["box_u"] - pl["u"]              # metres to the box mark
             line = pl["limit_from_u"] - pl["u"]       # metres to the speed-limit line
-            vt = min(math.sqrt(lim * lim + 2 * 20.0 * max(line, 0.0)), 60.0)
+            vt = min(math.sqrt(lim * lim + 2 * 14.0 * max(line - 0.12 * v, 0.0)), 60.0)   # brake early: 1 tick of latency
             vt = min(vt, math.sqrt(max(0.0, 2 * 7.0 * max(togo - 0.15, 0.0))))
             if togo < 0.3 and v < 0.6:
                 vt = 0.0
         if v < vt - 0.3:
             out["throttle"], out["brake"] = 1.0, 0.0
         elif v > vt + 0.2:
-            out["throttle"], out["brake"] = 0.0, min(1.0, (v - vt) / 3.0 + 0.3)
+            out["throttle"], out["brake"] = 0.0, min(1.0, (v - vt) / 1.5 + 0.4)
         else:
             out["throttle"], out["brake"] = 0.15, 0.0
         if vt == 0.0:
