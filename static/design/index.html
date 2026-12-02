@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PITWALL design system</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/components.css">
+<style>
+  /* gallery layout only; every component below is the real one from components.css */
+  .gal { max-width: var(--page-max); margin: 0 auto; padding: var(--s-8) var(--gutter-r) var(--s-16) var(--gutter); }
+  .gal-head { display: flex; align-items: center; gap: var(--s-4); flex-wrap: wrap; padding-bottom: var(--s-6); border-bottom: 1px solid var(--ink-3); margin-bottom: var(--s-8); }
+  .gal-head h1 { margin: 0; font-size: var(--fs-32); line-height: var(--lh-tight); }
+  .gal-head p { margin: 0; color: var(--text-2); max-width: 62ch; }
+  .gal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: var(--s-6); align-items: start; }
+  .blk { background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--r-4); padding: var(--s-5); display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .blk > h2 { margin: 0; font-size: var(--fs-12); font-weight: var(--fw-bold); letter-spacing: var(--label-track); text-transform: uppercase; color: var(--text-2); }
+  .blk .note { font-size: var(--fs-13); color: var(--text-2); margin: 0; }
+  .blk code { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+  .wide { grid-column: 1 / -1; }
+  .row { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+  .ts { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: baseline; gap: var(--s-3); border-top: 1px solid var(--ink-3); padding-top: 6px; }
+  .ts > span { color: var(--text-3); font-size: var(--fs-12); }
+  .sw { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: var(--s-2); }
+  .sw div { display: flex; flex-direction: column; gap: var(--s-1); font-size: var(--fs-12); color: var(--text-2); min-width: 0; }
+  .sw i { height: 40px; border-radius: var(--r-3); border: 1px solid rgba(255, 255, 255, .08); }
+  .sw b { color: var(--text); font-weight: var(--fw-semi); font-size: var(--fs-13); }
+  .spc { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+  .spc div { display: flex; flex-direction: column; align-items: center; gap: var(--s-1); font-size: var(--fs-12); color: var(--text-3); }
+  .spc i { background: var(--line-3); border-radius: 2px; display: block; }
+  .rad { display: flex; gap: var(--s-3); flex-wrap: wrap; }
+  .rad div { width: 56px; height: 40px; background: var(--ink-3); border: 1px solid var(--line-3); display: grid; place-items: center; font-size: var(--fs-12); color: var(--text-2); }
+  .mo { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s-1) var(--s-4); font-size: var(--fs-13); }
+  .mo span { color: var(--text-2); }
+  .tw-demo { max-width: 440px; background: var(--glass-strong); border-radius: var(--r-3); border: 1px solid var(--ink-3); padding: var(--s-1) 0; }
+  .tw-demo .trow { grid-template-columns: 24px 3px minmax(0, 1fr) 52px 16px 24px 6px 96px; }
+  .tw-demo .cap { font-size: var(--fs-12); color: var(--text-3); text-align: right; }
+  .tw-demo .trow--sel .cap { color: var(--on-light-2); }
+  .stage { position: relative; border-radius: var(--r-4); overflow: hidden; min-height: 180px; padding: var(--s-4); display: flex; flex-direction: column; gap: var(--s-2); align-items: flex-start;
+    background: radial-gradient(120% 80% at 30% 20%, #2a3a52 0, #121821 55%, #0b0e13 100%); }
+  .sheet-demo { position: relative; height: 330px; border-radius: var(--r-4); overflow: hidden; background: radial-gradient(120% 80% at 30% 10%, #2a3a52 0, #121821 60%); }
+  .sheet-demo .sheet { position: absolute; top: 90px; }
+  .cardcol { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--s-4); align-items: start; }
+  @media (max-width: 700px) { .cardcol { grid-template-columns: minmax(0, 1fr); } .tw-demo .trow { grid-template-columns: 24px 3px minmax(0, 1fr) 52px 16px 24px 6px; } .tw-demo .cap { display: none; } }
+</style>
+</head>
+<body>
+<main class="gal">
+  <header class="gal-head">
+    <a class="wordmark" href="/">PIT<b>WALL</b></a>
+    <h1>Design system</h1>
+    <p>Tokens live in <code>/css/tokens.css</code>, components in <code>/css/components.css</code> and <code>/js/ui/components.js</code>. Everything on this page is rendered by those files, so what you see here is what the broadcast and the site pages use.</p>
+  </header>
+  <div class="gal-grid" id="gal"></div>
+</main>
+<script type="module" src="/design/gallery.js"></script>
+</body>
+</html>
