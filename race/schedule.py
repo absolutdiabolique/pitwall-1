@@ -99,3 +99,37 @@ class DemoSchedule:
 
     def day(self, date=None):
         return self.slots
+
+
+class LaunchSchedule:
+    """The normal day plus one extra race at `launch_at` (the v2 launch); normal slots that would overlap it
+    (within 90 minutes) are dropped. The launch race runs on the Classic track."""
+    def __init__(self, launch_at):
+        self.launch_at = launch_at
+        local = dt.datetime.fromtimestamp(launch_at, TZ)
+        self.slot = {"race_id": local.strftime("%Y-%m-%d-%H%M"), "index": -1, "quali_at": launch_at,
+                     "reveal_at": launch_at - REVEAL_BEFORE, "type": "classic", "classic": True}
+
+    def day(self, date=None):
+        d = date or local_date(self.launch_at)
+        out = [s for s in day(d) if abs(s["quali_at"] - self.launch_at) >= EVERY_MIN * 60]
+        if local_date(self.launch_at) == d:
+            out.append(self.slot)
+        return sorted(out, key=lambda s: s["quali_at"])
+
+    @property
+    def slots(self):
+        return self.day(local_date(self.launch_at))
+
+    def next_slot(self, now):
+        d0 = local_date(now)
+        for k in range(3):
+            for s in self.day(d0 + dt.timedelta(days=k)):
+                if s["quali_at"] > now:
+                    return s
+        return None
+
+    def is_overnight(self, now):
+        if abs(now - self.launch_at) < 3 * 3600:
+            return False
+        return is_overnight(now)

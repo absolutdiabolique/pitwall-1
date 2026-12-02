@@ -103,13 +103,12 @@ def run_race(teams, laps, **kw):
     return run_day(teams, laps=laps, quali_s=120.0, max_sim=4000, **kw)
 
 
-def test_safety_car_for_a_stopped_car():
-    d, seen, _ = run_race([("stopper", "stop"), ("template", "a"), ("v2_template", "b")], laps=7, rain_chance=0.0)
+def test_no_safety_car_in_v2():
+    d, seen, _ = run_race([("stopper", "stop"), ("template", "a"), ("v2_template", "b")], laps=5, rain_chance=0.0)
     texts = [e["text"] for e in S.EV_LOG]
-    assert any(t.startswith("SAFETY CAR:") and "stopped" in t for t in texts), texts[-30:]
-    assert any(t.startswith("GREEN FLAG") for t in texts)
+    assert not any(t.startswith("SAFETY CAR") for t in texts)          # a stopped car is just towed
     res = d.store.load_race("2026-12-01-0800", "results")
-    assert res and res["rows"][0]["laps"] == 7 and max(r["laps"] for r in res["rows"]) == 7
+    assert res and max(r["laps"] for r in res["rows"]) == 5
 
 
 def test_rain_race_v2_switches_to_inters_and_v1_crew_fits_them():

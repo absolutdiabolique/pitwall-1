@@ -98,6 +98,7 @@ TYRES = {
     "hard":   (0.955, 0.62),
 }
 WEAR_BASE = 4.0e-5   # per metre at moderate load (medium)
+SAFETY_CAR = os.environ.get("PITWALL_SAFETY_CAR") == "1"   # removed from the game; the code stays behind this switch
 # ---- v2 rules (not in P, so v1 bots' params are unchanged; v2 bots get them in state["rules"]) ----
 V2 = {
     "ers_deploy_kw": 150.0,      # extra power at ers=1 (x throttle)
@@ -1630,7 +1631,7 @@ class Sim:
         return base * 1.2 if gap is not None and gap > 2.5 else base
 
     def incident(self, why):
-        if self.rules != "race" or self.phase != "race" or self.sc_on:
+        if not SAFETY_CAR or self.rules != "race" or self.phase != "race" or self.sc_on:   # safety car is off in v2
             return
         leader = max((c.laps for c in self.cars.values()), default=0)
         if leader - self.sc_last_end_lap < 3:
@@ -3016,7 +3017,8 @@ def main():
                                 quali_s=float(os.environ.get("PITWALL_QUALI_S", "180" if demo else "900")),
                                 grid_s=30.0 if demo else 180.0, results_s=60.0 if demo else 120.0,
                                 schedule=SCHED.DemoSchedule(time.time() + 60, float(os.environ.get("PITWALL_DEMO_EVERY", "900")))
-                                if demo else None,
+                                if demo else (SCHED.LaunchSchedule(parse_when(os.environ["PITWALL_LAUNCH_AT"]))
+                                              if os.environ.get("PITWALL_LAUNCH_AT") else None),
                                 weather_cells=[(20.0, 6000.0, float(os.environ["PITWALL_DEMO_RAIN"]))]
                                 if demo and os.environ.get("PITWALL_DEMO_RAIN") else None)
         if not demo:

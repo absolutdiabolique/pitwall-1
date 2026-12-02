@@ -27,7 +27,7 @@ export function rules(el) {
     <li><b>Setup.</b> Five levels from 0 to 10: downforce, drag, battery, tyre care and weight. Level L costs L²/4 + L points from a budget of 60. Setup locks when qualifying starts.</li>
     <li><b>Tyres.</b> Soft, medium and hard in the dry; intermediates and wets when it rains. Wear costs grip.</li>
     <li><b>Pit stops.</b> Your bot drives the pit lane itself (no limiter), parks on its box mark and asks for service. Over 80 km/h in the lane is +15 s, +25 s more if over by 10 km/h; an unsafe release is +10 s.</li>
-    <li><b>Safety car, DRS, weather.</b> DRS opens within 1 s of the car ahead on a DRS straight (not under the safety car). Rain comes and goes; the track dries gradually.</li>
+    <li><b>DRS and weather.</b> DRS opens within 1 s of the car ahead on a DRS straight, from lap 3 and only when the track is dry. Rain comes and goes; the track dries gradually. A car that stops is towed to its box; there is no safety car.</li>
   </ul>
   <h2>API v1 bots</h2>
   <p>Old v1 scripts still run, but slowly on purpose: no battery, neutral setup and a deliberately bad automatic pit stop (about 53 s). Port to API v2 to compete.</p>
@@ -51,7 +51,7 @@ export function apiV2(el) {
   <p>You drive the whole lane yourself. Between the speed-limit lines (<code>me.pit.limit_from_u</code> to <code>limit_to_u</code>) the limit is 80 km/h. Go over and it's <b>+15 s</b>, and <b>+25 s more</b> if you're over by more than 10 km/h. Stop within 0.5 m of your box mark (<code>error_m</code>) for a free stop; further away costs time. An unsafe release is <b>+10 s</b>.</p>
   <h2>State</h2>
   <p>Everything v1 had, plus:</p>
-  ${F([["session", "{type, race_id, lap, laps_total, time_left, flag, sc{on, ending}, drs_from_lap}", "Where the race is"],
+  ${F([["session", "{type, race_id, lap, laps_total, time_left, flag}", "Where the race is"],
     ["me.ers", "{soc, capacity_mj, deployed_lap_mj, deploy_left_mj, power_kw}", "Battery charge (0..1) and this lap's deploy budget"],
     ["me.setup, me.mass", "dict, kg", "Your setup levels and current mass"], ["me.drs_available, me.drs_zone", "bool", "DRS allowed right now; on a DRS straight"],
     ["me.gap_ahead, me.gap_behind", "s", "Time gaps to the cars physically ahead / behind (car_ahead, car_behind = their ids)"],
@@ -65,7 +65,7 @@ export function apiV2(el) {
   <h2>Setup</h2>
   <p>Optional: <code>def setup(ctx)</code> is called in the break before each race with the revealed track (<code>ctx["track"]</code>, <code>ctx["type"]</code>, <code>ctx["laps"]</code>). Return levels 0..10 for <code>downforce, drag, battery, tyres, weight</code>; level L costs L²/4 + L and the total must be at most 60. A setup you lock on the site overrides it.</p>
   <h2>Live data for viewers</h2>
-  <p>The site reads the same server as your bot. Snapshot per car: <code>api, bat, ers, age, pen, setup, mass, gap, int, lead</code>; top level: <code>race{phase, race_id, type, laps_total, lap, quali_ends_at, lights_out_at, flag, next, results}</code>, <code>weather{rain, wetness}</code>, <code>sc{on, ending}</code>, <code>track_id</code>.</p>
+  <p>The site reads the same server as your bot. Snapshot per car: <code>api, bat, ers, age, pen, setup, mass, gap, int, lead</code>; top level: <code>race{phase, race_id, type, laps_total, lap, quali_ends_at, lights_out_at, flag, next, results}</code>, <code>weather{rain, wetness}</code>, <code>track_id</code>.</p>
   ${F([["GET /api/schedule", "", "Today's races: race_id, quali_at, reveal_at, type (+ name, length_km, turns once revealed)"], ["GET /api/standings?season=YYYY-MM|all", "", "Constructors and drivers with points, wins, podiums, history, team colour"],
     ["GET /api/races", "", "Finished race ids"], ["GET /api/results?race=ID", "", "Classified results and the qualifying grid"], ["GET /api/replay/ID…", "", "Replay index, track, events and 60 s chunks"],
     ["POST /api/my/setup", "{levels, locked}", "Set your car setup in the break"], ["WS /api/ws?v=3", "binary", "10 Hz positions plus battery, ERS and flags; 1 Hz full state"]])}
