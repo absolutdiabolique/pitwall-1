@@ -258,7 +258,7 @@ export async function mount(el) {
       const win = res && res.rows && res.rows[0];
       html = `<div class="bc__panel glass bc__next">
         ${win ? `<span class="label">Last race · ${esc(cap(res.type || ""))}</span><b class="bc__win">${C.tick(byName(win.car)?.color, true)}${esc(carLabel(win.car))} won</b>` : ""}
-        ${nx ? `<span class="label">Next race · ${esc(cap(nx.type))}</span><div class="countdown">${countdown(nx.quali_at - now)}<small>until qualifying</small></div><span class="muted">Qualifying at ${at(nx.quali_at, true)} · uploads and setup are open</span>` : `<span class="label">That's it for today</span><span class="muted">Racing resumes tomorrow morning.</span>`}
+        ${nx ? `<span class="label">Next race · ${nx.name ? esc(nx.name) + " · " + (nx.length_km ? nx.length_km + " km · " : "") : ""}${esc(cap(nx.type))}</span><div class="countdown">${countdown(nx.quali_at - now)}<small>until qualifying</small></div><span class="muted">Qualifying at ${at(nx.quali_at, true)} · uploads and setup are open</span>` : `<span class="label">That's it for today</span><span class="muted">Racing resumes tomorrow morning.</span>`}
         <div class="row"><a class="btn btn--primary btn--sm" href="/schedule">Today's schedule</a>${S.auth.user ? `<button class="btn btn--sm" data-act="script">My script</button>` : `<button class="btn btn--sm" data-act="login">Enter a bot</button>`}</div></div>`;
     }
     if (center._h !== html) { center.innerHTML = html; center._h = html; }

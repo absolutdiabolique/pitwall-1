@@ -178,3 +178,21 @@ def test_restart_after_the_flag_still_classifies():
     res = d2.store.load_race("2026-12-01-0800", "results")
     assert res["rows"] and len(res["rows"]) == len(st["order"]) and res["rows"][0]["points"] >= 25
     assert res["rows"][0]["car"] in st["finish"]
+
+
+def test_next_track_is_announced_on_time_even_mid_race():
+    """reveal_at falls during the race before: the track is published then, and loaded on track at the break."""
+    d, seen, tmp = run_day([("template", "a")], laps=3, quali_s=120.0, until=("race",))
+    world = S.WORLD
+    nxt = d.schedule.next_slot(S.SIM.clock())
+    assert nxt and nxt["race_id"] != d.slot["race_id"]
+    S.SIM.clock.t = nxt["reveal_at"] + 1
+    d.update()
+    assert d.announced == nxt["race_id"] and d.phase == "race" and S.WORLD is world      # still racing on the old track
+    meta = d.store.load_race(nxt["race_id"], "meta")
+    assert meta["name"] and meta["length_km"] > 3 and len(meta["outline"]) > 50
+    assert d.store.load_race(nxt["race_id"], "track")["centerline"]
+    assert d.snapshot()["next"]["name"] == meta["name"]
+    ann = lambda: len([e for e in S.EV_LOG if "revealed" in str(e) and nxt["race_id"] in str(e)])
+    d.update()
+    assert ann() == 1                                                                         # announced once

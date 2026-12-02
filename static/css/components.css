@@ -367,3 +367,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .bets__t { justify-content: flex-start; gap: 8px; height: auto; padding: 8px 10px; }
 .bets__t i { width: 4px; height: 16px; border-radius: 2px; flex: none; }
 .bets__t span { margin-left: auto; font-size: 12px; }
+
+/* next-race card: the revealed track */
+.nextrace__trk { display: grid; grid-template-columns: 96px 1fr; gap: var(--s-3); align-items: center; }
+.nextrace__trk .trackmap { margin: 0; }
+.nextrace__trk .trackmap { height: 64px; }
+.nextrace__trk .trackmap svg { width: 96px; height: 60px; }

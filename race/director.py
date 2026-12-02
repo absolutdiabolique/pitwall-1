@@ -33,6 +33,9 @@ class Director:
         self.phase = "overnight"
         self.slot = None            # the race this break/session belongs to
         self.revealed = None        # race_id whose track is loaded
+        self.announced = None       # race_id whose track is published (at reveal_at, even mid-race)
+        self.next_meta = None       # that track's meta (name, km, corners, outline)
+        self._next = None           # (race_id, Track) generated at announce, loaded at the break
         self.t_phase = 0.0          # clock time the phase started
         self.quali_end = None
         self.quali = {}             # car name -> best valid lap
@@ -98,8 +101,10 @@ class Director:
                     for c in out:
                         c.put_in_box(first=True, wait=0.0)
                         c.grid_hold = False
+        nxt = self.schedule.next_slot(now)
+        if nxt and now >= nxt["reveal_at"] and self.announced != nxt["race_id"]:
+            self.announce(nxt)              # published on time, even while the race before it is running
         if self.phase in ("overnight", "break"):
-            nxt = self.schedule.next_slot(now)
             if nxt and now >= nxt["reveal_at"] and self.revealed != nxt["race_id"]:
                 self.reveal(nxt)
             elif self.phase == "break" and self.schedule.is_overnight(now) and not (self.slot and self.slot["quali_at"] > now
@@ -185,14 +190,41 @@ class Director:
         S.event("info", "Race control: that's it for today. Uploads stay open overnight.")
         self.save()
 
+    def announce(self, slot):
+        """reveal_at: generate the track and publish it (name, outline, length, corners) for the site and the
+        schedule. While a race is still running it goes live on track at the break that follows (reveal)."""
+        rid = slot["race_id"]
+        self.announced = rid
+        trk = self.make_track(slot)
+        self._next = (rid, trk)
+        geom = trk.geometry()
+        self.store.save_race(rid, "track", geom)                         # for the site, replays and the race page
+        k = trk.k
+        turns = sum(1 for i in range(trk.n) if abs(k[i]) > 1 / 260 and abs(k[i]) >= abs(k[i - 1]) and abs(k[i]) > abs(k[(i + 1) % trk.n]))
+        cl = geom.get("centerline") or []
+        step = max(1, len(cl) // 180)
+        self.next_meta = {"race_id": rid, "type": slot["type"], "track_id": getattr(trk, "id", "classic"),
+                          "name": trk.meta.get("name", "Classic"), "laps": self.laps_total,
+                          "length_km": round(trk.length / 1000, 2), "turns": turns,
+                          "outline": [[round(p[0]), round(p[1])] for p in cl[::step]], "revealed_at": self.S.SIM.clock()}
+        self.store.save_race(rid, "meta", self.next_meta)
+        self.S.event("track", "NEXT RACE %s: %s revealed, %.2f km, %d corners (%s)" % (
+            rid, self.next_meta["name"], self.next_meta["length_km"], turns, slot["type"]))
+        self.save()
+
     def reveal(self, slot):
         """The break before `slot`: its track is loaded, cars go to their boxes on it, bots respawn with it."""
         S, sim = self.S, self.S.SIM
+        rid = slot["race_id"]
+        if self.announced != rid:
+            self.announce(slot)
+        if not self._next or self._next[0] != rid:             # announced before a restart: rebuild it (pregen file)
+            self._next = (rid, self.make_track(slot))
         self.slot = slot
         self.revealed = slot["race_id"]
         self.phase = "break"
         self.t_phase = sim.clock()
-        trk = self.make_track(slot)
+        trk = self._next[1]
         with sim.lock:
             S.set_world(trk)
             sim.timing = S.Timing(S.L)
@@ -205,14 +237,8 @@ class Director:
                 c.damage = 0.0          # repaired between races
             self.garage = {}
         self.respawn_bots()
-        self.store.save_race(slot["race_id"], "track", S.GEOM)       # for replays and the race page
-        k = trk.k
-        turns = sum(1 for i in range(trk.n) if abs(k[i]) > 1 / 260 and abs(k[i]) >= abs(k[i - 1]) and abs(k[i]) > abs(k[(i + 1) % trk.n]))
-        self.meta = {"race_id": slot["race_id"], "type": slot["type"], "track_id": getattr(trk, "id", "classic"),
-                     "name": trk.meta.get("name", "Classic"), "laps": self.laps_total,
-                     "length_km": round(trk.length / 1000, 2), "turns": turns}
-        self.store.save_race(slot["race_id"], "meta", self.meta)
-        S.event("track", "NEXT RACE %s: %s track revealed%s" % (slot["race_id"], slot["type"], "" if slot.get("classic") else ""))
+        self.meta = {k2: v for k2, v in (self.next_meta or {}).items() if k2 != "outline"}
+        S.event("info", "Race control: cars are out on %s for the break; uploads and setup are open" % self.meta.get("name", "the next track"))
         self.save()
 
     def pregen(self, date):
@@ -380,7 +406,7 @@ class Director:
     # ---------------- persistence + clients ----------------
     def state(self):
         sim = self.S.SIM
-        st = {"phase": self.phase, "slot": self.slot, "revealed": self.revealed, "t_phase": self.t_phase,
+        st = {"phase": self.phase, "slot": self.slot, "revealed": self.revealed, "announced": self.announced, "t_phase": self.t_phase,
               "quali": self.quali, "laps_total": self.laps_total}
         if self.phase == "race":
             st.update(race_elapsed=sim.t - (self.race_t0 or 0.0), finish=self.finish, finish_laps=self.finish_laps,
@@ -402,6 +428,11 @@ class Director:
             return
         down = now - st.get("saved_at", 0)
         slot = st.get("slot")
+        ann = st.get("announced")
+        if ann:   # already published: don't announce it twice (the Track itself is rebuilt from its pregen file)
+            meta = self.store.load_race(ann, "meta")
+            if meta and meta.get("outline"):
+                self.announced, self.next_meta = ann, meta
         self.laps_total = st.get("laps_total", self.laps_total)
         if st.get("phase") == "race" and slot and st.get("flag_elapsed") is not None and st.get("order"):
             # restarted after the chequered flag: the cars aren't back yet, so classify from the last checkpoint.
@@ -498,5 +529,7 @@ class Director:
                 "quali_ends_at": self.t_phase + self.quali_s if self.phase == "quali" else None,
                 "lights_out_at": sim.start_at if self.phase == "grid" else None,
                 "flag": self.flag_t is not None if self.phase == "race" else False,
-                "next": {"race_id": nxt["race_id"], "quali_at": nxt["quali_at"], "type": nxt["type"]} if nxt else None,
+                "next": dict({"race_id": nxt["race_id"], "quali_at": nxt["quali_at"], "type": nxt["type"]},
+                             **({k: self.next_meta[k] for k in ("name", "length_km", "turns")}
+                                if self.next_meta and self.next_meta.get("race_id") == nxt["race_id"] else {})) if nxt else None,
                 "results": self.last_results if self.phase in ("results", "break") else None}

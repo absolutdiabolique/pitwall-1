@@ -2578,7 +2578,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = {k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type")}
                 meta = d.store.load_race(sl["race_id"], "meta") if d is not None else None
                 if meta:   # revealed: name, length and corners are public now
-                    row.update({k: meta[k] for k in ("name", "length_km", "turns") if k in meta})
+                    row.update({k: meta[k] for k in ("name", "length_km", "turns", "outline") if k in meta})
                 out.append(row)
             return self._send(200, {"now": now, "races": out, "phase": d.phase if d else None,
                                     "revealed": d.revealed if d else None})
