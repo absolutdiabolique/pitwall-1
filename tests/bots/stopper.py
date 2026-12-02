@@ -9,6 +9,7 @@ init = _g["init"]
 
 def drive(state):
     me = state["me"]
+    out = _g["drive"](state)
     if me["laps"] >= 1 and me["lap_progress"] > 0.4 and me["status"] == "track":
-        return {"throttle": 0, "brake": 1, "steer": 0}
-    return _g["drive"](state)
+        out.update(throttle=0, brake=1)       # keep steering, so it stops ON the track
+    return out

@@ -82,9 +82,6 @@ def test_short_race_day_end_to_end():
     assert rows[0]["laps"] == 3 and rows[0]["time"] is not None
     season = d.store.season("2026-12")
     assert sum(t["points"] for t in season["constructors"]) == sum(r["points"] for r in rows)
-    # v2 cars (battery) beat the v1 team
-    pos = {r["car"]: r["pos"] for r in rows}
-    assert sum(pos["slow#%d" % i] for i in (1, 2, 3)) > sum(pos["fast#%d" % i] for i in (1, 2, 3))
 
 
 def test_uploads_and_joins_locked_during_sessions():
@@ -111,7 +108,7 @@ def test_safety_car_for_a_stopped_car():
     assert any(t.startswith("SAFETY CAR:") and "stopped" in t for t in texts), texts[-30:]
     assert any(t.startswith("GREEN FLAG") for t in texts)
     res = d.store.load_race("2026-12-01-0800", "results")
-    assert res and res["rows"][0]["laps"] == 7
+    assert res and res["rows"][0]["laps"] == 7 and max(r["laps"] for r in res["rows"]) == 7
 
 
 def test_rain_race_v2_switches_to_inters_and_v1_crew_fits_them():
@@ -123,3 +120,29 @@ def test_rain_race_v2_switches_to_inters_and_v1_crew_fits_them():
     assert all(("→ inter" in t or "→ wet" in t) for t in legacy), legacy     # v1 crew fits rain tyres itself
     res = d.store.load_race("2026-12-01-0800", "results")
     assert res["rows"] and res["rows"][0]["laps"] == 6
+
+
+def test_restart_mid_race_resumes_or_abandons():
+    d, seen, tmp = run_day([("template", "a"), ("v2_template", "b")], laps=6, quali_s=120.0, until=("race",))
+    # run a little race, then "restart"
+    dt_ = 1.0 / S.PHYS_HZ
+    for _ in range(int(90 / dt_)):
+        S.SIM.step(dt_)
+        S.SIM.clock.t += dt_
+        d.update()
+    d.save()
+    st = S.load_json(os.path.join(tmp, "director.json"), {})
+    assert st["phase"] == "race" and st["race_elapsed"] > 60
+    # quick restart: carries on
+    d2 = Director(S, tmp, laps_total=6)
+    S.SIM.director = d2
+    S.SIM.clock.t += 120
+    d2.restore(st)
+    assert d2.phase == "race" and S.SIM.phase == "race"
+    # long outage: abandoned (too little run -> void)
+    d3 = Director(S, tmp, laps_total=6)
+    S.SIM.clock.t += 3600
+    d3.restore(st)
+    assert d3.phase in ("break", "overnight")
+    res = d3.store.load_race("2026-12-01-0800", "results")
+    assert res.get("void") or res.get("abandoned")

@@ -2841,6 +2841,16 @@ def main():
         SIM.speed = clamp(num(live.get("speed", 1.0), 1.0), MIN_SPEED, MAX_SPEED)
         SIM.paused = bool(live.get("paused", False))
     signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    v2 = os.environ.get("PITWALL_V2", "1") == "1"
+    if v2:   # the race director runs the day (scheduled races); the old endless-race triggers below are off
+        from race.director import Director
+        from race import schedule as SCHED
+        SIM.director = Director(sys.modules[__name__], DATA_DIR,
+                                laps_total=int(os.environ.get("PITWALL_LAPS", "50")))
+        SIM.director.restore(load_json(os.path.join(DATA_DIR, "director.json"), {}))
+        today = SCHED.local_date(time.time())
+        for d in (today, today + __import__("datetime").timedelta(days=1)):
+            SIM.director.pregen(d)
     if not ACCOUNTS:
         print("No accounts yet. Run:  python3 manage.py init", flush=True)
     SESSIONS.update({k: v for k, v in load_json(SESSIONS_FILE, {}).items() if v in ACCOUNTS})
@@ -2852,12 +2862,12 @@ def main():
             with open(os.path.join(BOT_DIR, fn), "rb") as f:
                 archive_script(fn[:-3], f.read())
     threading.Thread(target=stats_saver, daemon=True).start()
-    want = os.environ.get("PITWALL_GRID_START", "").strip()
+    want = os.environ.get("PITWALL_GRID_START", "").strip() if not v2 else ""
     if want and want != GRID_ID[0]:
         GRID_ID[0] = want
         SIM.start_at = parse_when(want)    # hold everyone right away; laps reset once cars are loaded
         threading.Thread(target=pending_grid_start, args=(SIM.start_at,), daemon=True).start()
-    fix = os.environ.get("PITWALL_DIST_FIX", "").strip()   # one-time "name:metres,name:metres" standings correction
+    fix = os.environ.get("PITWALL_DIST_FIX", "").strip() if not v2 else ""   # one-time standings correction (v1)
     if fix and fix != DISTFIX_ID[0]:
         DISTFIX_ID[0] = fix
         def apply_fix():
@@ -2870,7 +2880,7 @@ def main():
                         car.dist += float(m)
             event("info", "Race control: standings corrected for grid positions")
         threading.Thread(target=apply_fix, daemon=True).start()
-    want = os.environ.get("PITWALL_QUALI", "").strip()
+    want = os.environ.get("PITWALL_QUALI", "").strip() if not v2 else ""
     if want and want != QUALI_ID[0]:
         q_at = os.environ.get("PITWALL_QUALI_AT", "").strip()
         q_at = parse_when(q_at) if q_at else time.time() + 16
@@ -2898,6 +2908,8 @@ def main():
     finally:
         save_stats()
         save_live()
+        if SIM.director is not None:
+            SIM.director.save()
         for c in list(SIM.cars.values()):
             c.worker.stop()
 
