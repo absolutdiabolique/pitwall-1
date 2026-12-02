@@ -153,3 +153,28 @@ def test_garage_cars_are_not_recreated_during_quali():
     from tests.sim.race_tools import bot
     added = S.SIM.add_team("g", bot("template"))      # what scan_bots does every half second
     assert added == [] and sorted(c.num for c in S.SIM.cars.values()) == [1]
+
+
+def test_restart_after_the_flag_still_classifies():
+    """Server restarts after the chequered flag, before every car is home: results come from the checkpoint."""
+    d, seen, tmp = run_day([("template", "a"), ("v2_template", "b")], laps=3, quali_s=120.0, until=("race",))
+    dt_ = 1.0 / S.PHYS_HZ
+    for _ in range(int(600 / dt_)):
+        S.SIM.step(dt_)
+        S.SIM.clock.t += dt_
+        d.update()
+        if d.flag_t is not None:
+            break
+    assert d.flag_t is not None and d.phase == "race"
+    d.save()
+    st = S.load_json(os.path.join(tmp, "director.json"), {})
+    with S.SIM.lock:
+        S.SIM.cars.clear()                        # a fresh process: no cars yet
+    d2 = Director(S, tmp, laps_total=3)
+    S.SIM.director = d2
+    S.SIM.clock.t += 60
+    d2.restore(st)
+    assert d2.phase in ("break", "overnight")
+    res = d2.store.load_race("2026-12-01-0800", "results")
+    assert res["rows"] and len(res["rows"]) == len(st["order"]) and res["rows"][0]["points"] >= 25
+    assert res["rows"][0]["car"] in st["finish"]

@@ -126,7 +126,7 @@ class Director:
             self.checkpoint()
             if self.flag_t is not None:
                 live = [c for c in sim.cars.values() if c.name not in self.finish and c.status == "track"]
-                if not live or sim.t - self.flag_t > RACE_RUNOFF_S:
+                if (sim.cars and not live) or sim.t - self.flag_t > RACE_RUNOFF_S:
                     self.results()
         elif self.phase == "results":
             if now >= self.t_phase + self.results_s:
@@ -387,7 +387,7 @@ class Director:
                       fastest=list(self.fastest),
                       flag_elapsed=(self.flag_t - self.race_t0) if self.flag_t is not None else None,
                       order=[{"car": c.name, "owner": c.owner, "laps": c.laps, "progress": sim.timing.progress(c) / self.S.L,
-                              "penalty": c.penalty, "best": c.best_lap, "stops": c.pit_stops, "api": c.api}
+                              "penalty": c.penalty, "best": c.best_lap, "stops": c.pit_stops, "api": c.api, "status": c.status}
                              for c in sim.cars.values()])
             if sim.weather is not None:
                 st["weather"] = {"cells": sim.weather.cells, "t": sim.weather.t, "w": sim.weather.w, "seed": sim.weather.seed}
@@ -403,6 +403,37 @@ class Director:
         down = now - st.get("saved_at", 0)
         slot = st.get("slot")
         self.laps_total = st.get("laps_total", self.laps_total)
+        if st.get("phase") == "race" and slot and st.get("flag_elapsed") is not None and st.get("order"):
+            # restarted after the chequered flag: the cars aren't back yet, so classify from the last checkpoint.
+            # Cars still on their last lap are credited with it, arriving in road order.
+            fin, fl, el = st.get("finish") or {}, st.get("finish_laps") or {}, st.get("race_elapsed", 0.0)
+            ents = []
+            for o in st["order"]:
+                e = dict(o)
+                e.pop("status", None)
+                if o["car"] in fin:
+                    e.update(time=fin[o["car"]], laps=fl.get(o["car"], o["laps"]))
+                elif o.get("status", "track") == "track":
+                    left = max(0.0, 1.0 - (o["progress"] - int(o["progress"])))
+                    e.update(time=el + left * 1.05 * (o.get("best") or 60.0), laps=o["laps"] + 1)
+                else:
+                    e.update(time=None)
+                ents.append(e)
+            rid = slot["race_id"]
+            rows = ST.classify(ents, fastest=(st.get("fastest") or [None])[0])
+            meta = self.store.load_race(rid, "meta") or {}
+            fst = st.get("fastest") or [None, None]
+            res = {"race_id": rid, "type": slot["type"], "laps": self.laps_total, "rows": rows, "name": meta.get("name"),
+                   "length_km": meta.get("length_km"), "turns": meta.get("turns"),
+                   "fastest": {"car": fst[0], "time": fst[1] if fst[0] else None}, "after_restart": True}
+            self.store.save_race(rid, "results", res)
+            self.store.rebuild(SCHED.season_id(rid))
+            self.last_results = res
+            self.S.event("results", "RESULTS %s: %s wins; points awarded" % (rid, rows[0]["car"] if rows else "nobody"))
+            self.phase = "overnight" if self.schedule.is_overnight(now) else "break"
+            self.slot, self.revealed = None, None
+            sim.phase = self.phase
+            return
         if st.get("phase") == "race" and slot and down < 600:
             self.slot = slot
             self.revealed = slot["race_id"]

@@ -2825,6 +2825,24 @@ class Handler(BaseHTTPRequestHandler):
                 SIM.quali_cur = None
                 SIM.form_grid(list(SIM.cars.values()))
             return self._send(200, {"ok": True, "start_at": SIM.start_at})
+        if path == "/api/admin/results":   # {race_id, results}: replace one race's results (repairs), then rebuild standings
+            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
+            got = self.headers.get("Authorization", "")[7:].strip()
+            if not want or not hmac.compare_digest(got.encode(), want.encode()):
+                return self._send(403, {"error": "forbidden"})
+            dd = SIM.director
+            rid, res = str(data.get("race_id", "")), data.get("results")
+            if dd is None or not re.match(r"^\d{4}-\d{2}-\d{2}-\d{4}$", rid) or not isinstance(res, dict) or res.get("race_id") != rid \
+                    or not os.path.isdir(dd.store.race_dir(rid)) or not isinstance(res.get("rows"), list):
+                return self._send(400, {"error": "need race_id of an existing race and results {race_id, rows: [...]}"})
+            old = dd.store.load_race(rid, "results")
+            if old is not None:
+                dd.store.save_race(rid, "results.replaced-%d" % int(time.time()), old)
+            dd.store.save_race(rid, "results", res)
+            from race import schedule as SCHED
+            tab = dd.store.rebuild(SCHED.season_id(rid))
+            event("info", "Race control: results for %s corrected" % rid)
+            return self._send(200, {"ok": True, "season_races": tab["races"]})
         if path in ("/api/admin/standing_start", "/api/admin/color", "/api/admin/livery"):
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             got = self.headers.get("Authorization", "")[7:].strip()
