@@ -195,12 +195,16 @@ class Director:
                 sim.cars[c.name] = c
                 c.put_in_box(first=True, wait=0.0)
                 c.penalty = 0.0
+                c.damage = 0.0          # repaired between races
             self.garage = {}
         self.respawn_bots()
         self.store.save_race(slot["race_id"], "track", S.GEOM)       # for replays and the race page
-        self.store.save_race(slot["race_id"], "meta", {"race_id": slot["race_id"], "type": slot["type"],
-                                                       "track_id": getattr(trk, "id", "classic"),
-                                                       "name": trk.meta.get("name", "Classic"), "laps": self.laps_total})
+        k = trk.k
+        turns = sum(1 for i in range(trk.n) if abs(k[i]) > 1 / 260 and abs(k[i]) >= abs(k[i - 1]) and abs(k[i]) > abs(k[(i + 1) % trk.n]))
+        self.meta = {"race_id": slot["race_id"], "type": slot["type"], "track_id": getattr(trk, "id", "classic"),
+                     "name": trk.meta.get("name", "Classic"), "laps": self.laps_total,
+                     "length_km": round(trk.length / 1000, 2), "turns": turns}
+        self.store.save_race(slot["race_id"], "meta", self.meta)
         S.event("track", "NEXT RACE %s: %s track revealed%s" % (slot["race_id"], slot["type"], "" if slot.get("classic") else ""))
         self.save()
 
@@ -274,6 +278,7 @@ class Director:
                     self.garage[c.name] = sim.cars.pop(c.name)
                     continue
                 c.put_in_box(first=True, wait=0.0)
+                c.damage = 0.0
                 c.soc = c.ers_cap
             v1 = sorted((c for c in sim.cars.values() if c.api != 2), key=lambda c: c.slot)
             self.release_at = {c.id: self.t_phase + 5.0 + 3.0 * i for i, c in enumerate(v1)}
@@ -337,7 +342,9 @@ class Director:
                             "progress": sim.timing.progress(c) / S.L, "best": c.best_lap, "stops": c.pit_stops,
                             "api": c.api})
         rows = ST.classify(entries, fastest=self.fastest[0])
+        meta = getattr(self, "meta", None) or self.store.load_race(rid, "meta") or {}
         res = {"race_id": rid, "type": self.slot["type"], "laps": self.laps_total, "rows": rows,
+               "name": meta.get("name"), "length_km": meta.get("length_km"), "turns": meta.get("turns"),
                "fastest": {"car": self.fastest[0], "time": self.fastest[1] if self.fastest[0] else None}}
         self.store.save_race(rid, "results", res)
         self.store.rebuild(SCHED.season_id(rid))

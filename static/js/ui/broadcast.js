@@ -167,7 +167,7 @@ export async function mount(el) {
     const ahead = c.pos > 1 && c.int != null ? `${fmtGap(c.int)} to P${c.pos - 1}` : c.pos === 1 ? "Leading" : "";
     const ers = c.ers != null && c.bat != null ? `${c.ers > 5 ? "DEPLOY" : c.ers < -5 ? "HARVEST" : "HOLD"}` : "";
     const setup = c.setup && typeof c.setup === "object" ? c.setup : null;
-    const SU = [["downforce", "DF"], ["drag", "DRAG"], ["battery", "BATT"], ["tyre", "TYRE"], ["mass", "MASS"]];
+    const SU = [["downforce", "DF"], ["drag", "DRAG"], ["battery", "BATT"], ["tyres", "TYRE"], ["weight", "WGT"]];
     const mine = S.auth.user && c.owner === S.auth.user;
     cardEl.style.cssText = C.teamStyle(c.color);
     cardEl.innerHTML = `<div class="cc__h"><div class="cc__p">${c.pos ?? "–"}</div>${C.tick(c.color, true)}<div class="cc__nm">${esc(o)} ${multiCar() ? esc(n) : ""}<small>${esc(c.owner)} · API v${c.api || 1}${c.human ? " · hand-driven" : ""}</small></div><span class="muted cc__gap">${ahead}</span></div>

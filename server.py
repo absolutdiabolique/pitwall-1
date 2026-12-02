@@ -204,7 +204,11 @@ EV_ID = [0]
 def event(kind, text, **extra):
     with EV_LOCK:
         EV_ID[0] += 1
-        EVENTS.append({"id": EV_ID[0], "kind": kind, "text": text, "t": round(SIM.t, 2) if "SIM" in globals() else 0, **extra})
+        lap = None
+        if "SIM" in globals() and SIM.director is not None and SIM.director.phase == "race":
+            lap = min(max((c.laps for c in SIM.cars.values()), default=0) + 1, SIM.director.laps_total)
+        EVENTS.append({"id": EV_ID[0], "kind": kind, "text": text, "t": round(SIM.t, 2) if "SIM" in globals() else 0,
+                       **({"lap": lap} if lap else {}), **extra})
         del EVENTS[:-200]
         EV_LOG.append(dict(EVENTS[-1], w=round(time.time(), 2)))
 
@@ -1519,6 +1523,7 @@ class Sim:
         """API v2 sensors, computed once per tick for everyone (botapi/v2.py merges them into each state)."""
         nb = self.timing.neighbours(cars)
         ranked = sorted(cars, key=lambda c: -self.timing.progress(c))
+        lead_laps = max((c.laps for c in cars), default=0)
         ext = {}
         for i, c in enumerate(ranked):
             a, ga, b, gb = nb.get(c.id, (None, None, None, None))
@@ -1532,7 +1537,10 @@ class Sim:
                          "deployed_lap_mj": c.deploy_lap / 1e6,
                          "deploy_left_mj": max(0.0, V2["ers_deploy_per_lap_mj"] - c.deploy_lap / 1e6) if c.ers_cap else 0.0,
                          "power_kw": c.ers_now / 1e3},
-                 "setup": c.setup, "mass": c.mass, "penalty_s": c.penalty}
+                 "setup": c.setup, "mass": c.mass, "penalty_s": c.penalty,
+                 "drs_zone": bool(DRS_MASK[c.idx]) if c.status == "track" else False,
+                 "drs_available": (self.drs_ok(c, nb, lead_laps) if self.rules == "race" else bool(DRS_MASK[c.idx]))
+                                  if c.status == "track" else False}
             if c.status != "track":
                 e["pit"] = {"state": c.status, "u": c.pit_u, "box_u": bu, "error_m": c.pit_u - bu, "speed": c.pit_v,
                             "speed_limit": PIT_SPEED, "limit_from_u": V2["pit_limit_from_u"],
@@ -1540,8 +1548,14 @@ class Sim:
                             "service_left_s": (c.service_left if c.api == 2 else c.box_timer) if c.status == "boxed" else None,
                             "serviced": c.serviced}
             ext[str(c.id)] = e
-        session = {"type": self.phase, "race_id": None, "lap": ranked[0].laps if ranked else 0, "laps_total": None,
-                   "time_left": None, "flag": "green", "lights": 0, "t": self.t}
+        d = self.director
+        time_left = None
+        if d is not None and d.phase == "quali":
+            time_left = max(0.0, d.t_phase + d.quali_s - self.clock())
+        session = {"type": self.phase, "race_id": d.slot["race_id"] if d is not None and d.slot else None,
+                   "lap": ranked[0].laps if ranked else 0, "laps_total": d.laps_total if d is not None else None,
+                   "time_left": time_left, "flag": "chequered" if d is not None and d.flag_t is not None else "green",
+                   "lights": 0, "t": self.t}
         pit_lane = [{"id": c.id, "status": c.status, "u": c.pit_u, "speed": c.speed}
                     for c in cars if c.status in ("pit_in", "boxed", "pit_out")]
         out = {"session": session, "cars": ext, "pit_lane": pit_lane, "rules": V2}
@@ -2174,6 +2188,19 @@ def build_frame():
     return frame, idn
 
 
+def team_colours(tab):
+    """Standings tables + each team's colour and bot API version (for the site's team chips)."""
+    tab = dict(tab)
+    live = {c.owner: c.api for c in list(SIM.cars.values())}
+    for key in ("drivers", "constructors"):
+        rows = []
+        for r in tab.get(key, []):
+            owner = r["name"].split("#")[0]
+            rows.append(dict(r, owner=owner, color=(ACCOUNTS.get(owner) or {}).get("color"), api=live.get(owner)))
+        tab[key] = rows
+    return tab
+
+
 class RaceRecorder:
     """Per-race replay: DATA_DIR/races/<id>/replay/<n>.jsonl.gz, one chunk per 60 s of sim time, each starting
     with {"fields", "cars"} so it can be played on its own; index.json lists the chunks; events.jsonl the race
@@ -2361,18 +2388,23 @@ class Handler(BaseHTTPRequestHandler):
             from race import schedule as SCHED
             now = SIM.clock()
             sch = d.schedule if d is not None and hasattr(d.schedule, "slots") else None
-            out = [{k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type")}
-                   for sl in (sch.slots if sch else SCHED.day(SCHED.local_date(now)))]
+            out = []
+            for sl in (sch.slots if sch else SCHED.day(SCHED.local_date(now))):
+                row = {k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type")}
+                meta = d.store.load_race(sl["race_id"], "meta") if d is not None else None
+                if meta:   # revealed: name, length and corners are public now
+                    row.update({k: meta[k] for k in ("name", "length_km", "turns") if k in meta})
+                out.append(row)
             return self._send(200, {"now": now, "races": out, "phase": d.phase if d else None,
                                     "revealed": d.revealed if d else None})
         if path == "/api/standings" and d is not None:
             from race import schedule as SCHED
             season = (q.get("season") or [SCHED.season_id(SCHED.race_id(SCHED.local_date(SIM.clock()), 0))])[0]
             if season == "all":
-                return self._send(200, d.store.alltime())
+                return self._send(200, team_colours(d.store.alltime()))
             if not re.match(r"^\d{4}-\d{2}$", season):
                 return self._send(400, {"error": "season is YYYY-MM or 'all'"})
-            return self._send(200, d.store.season(season))
+            return self._send(200, team_colours(d.store.season(season)))
         m = re.match(r"^/api/replay/(\d{4}-\d{2}-\d{2}-\d{4})(?:/(\w+))?$", path)
         if m and d is not None:   # public race replays: index, track, events, then 60 s gzip chunks
             rdir = os.path.join(d.store.race_dir(m.group(1)), "replay")
@@ -2471,9 +2503,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/config.js" and (os.environ.get("PITWALL_SAME_ORIGIN") == "1" or not os.path.exists(os.path.join(STATIC, "config.js"))):
             return self._send(200, 'window.PITWALL_API = "";\n', "application/javascript")
         fp = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
+        if os.path.isdir(fp) and os.path.isfile(os.path.join(fp, "index.html")):
+            fp = os.path.join(fp, "index.html")              # /design/ -> design/index.html
+        elif not os.path.isfile(fp) and "." not in path.rsplit("/", 1)[-1] and not path.startswith("/api/"):
+            fp = os.path.join(STATIC, "index.html")          # site routes (/schedule, /race/ID, ...): the app (as on Vercel)
         if fp.startswith(STATIC) and os.path.isfile(fp):
-            ctype = {"html": "text/html", "js": "application/javascript", "css": "text/css",
-                     "svg": "image/svg+xml", "png": "image/png"}.get(fp.rsplit(".", 1)[-1], "application/octet-stream")
+            ctype = {"html": "text/html", "js": "application/javascript", "css": "text/css", "json": "application/json",
+                     "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "glb": "model/gltf-binary",
+                     "webp": "image/webp"}.get(fp.rsplit(".", 1)[-1], "application/octet-stream")
             with open(fp, "rb") as f:
                 return self._send(200, f.read(), ctype + ("; charset=utf-8" if ctype.startswith(("text", "application/j")) else ""))
         self._send(404, {"error": "not found"})

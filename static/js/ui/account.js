@@ -109,7 +109,7 @@ export async function openScript() {
 /** Car setup for API v2 cars: five 0-10 levels; level L costs L*L/4 + L points of a 60-point budget. */
 export async function openSetup() {
   if (!S.auth.user) return openLogin(false);
-  const KEYS = [["downforce", "Downforce"], ["drag", "Drag"], ["battery", "Battery"], ["tyre", "Tyre care"], ["mass", "Weight"]];
+  const KEYS = [["downforce", "Downforce"], ["drag", "Drag"], ["battery", "Battery"], ["tyres", "Tyre care"], ["weight", "Weight"]];
   const cur = myCars()[0]?.setup || {};
   const lv = Object.fromEntries(KEYS.map(([k]) => [k, typeof cur[k] === "number" ? cur[k] : 5]));
   const cost = () => KEYS.reduce((a, [k]) => a + lv[k] * lv[k] / 4 + lv[k], 0);

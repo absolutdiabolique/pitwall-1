@@ -9,6 +9,7 @@ export function teamColor(owner) {
   const c = S.latest && S.latest.cars.find((x) => x.owner === owner);
   if (c) known[owner] = c.color;
   if (known[owner]) return known[owner];
+  if (S.teamColors && S.teamColors[owner]) return S.teamColors[owner];
   let h = 0; for (const ch of String(owner)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return FALLBACK[h % FALLBACK.length];
 }

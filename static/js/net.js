@@ -33,11 +33,24 @@ export async function api(path, body, method = body === undefined || body === nu
 /** GET from the race server; if it isn't there yet (v1 server, offline), use a fixture and flag it as sample data. */
 export async function getData(path, fixture) {
   if (!S.sample) {
-    try { return { data: await api(path), sample: false }; } catch (e) { if (!fixture) throw e; }
+    try { return noteColors({ data: await api(path), sample: false }); } catch (e) { if (!fixture) throw e; }
   }
   const r = await fetch("/fixtures/" + fixture, { cache: "no-store" });
   if (!r.ok) throw new Error("no data");
-  return { data: await r.json(), sample: true };
+  return noteColors({ data: await r.json(), sample: true });
+}
+
+// Standings carry each team's colour: remember them, so every page (not only the live one) colours teams right.
+function noteColors(res) {
+  const d = res.data || {};
+  S.teamColors = S.teamColors || {};
+  for (const k of ["constructors", "drivers"]) {
+    for (const row of d[k] || []) {
+      const owner = row.owner || String(row.name || "").split("#")[0];
+      if (row.color && owner) S.teamColors[owner] = row.color;
+    }
+  }
+  return res;
 }
 
 // ---------------------------------------------------------------- live feed

@@ -18,7 +18,7 @@ export function rules(el) {
     <tr><td class="l"><b>Break</b></td><td class="l">Results, then the break: upload a new script and change your setup. The next track is revealed when the break starts.</td></tr>
   </tbody></table>
   <h2>Tracks</h2>
-  <p>The morning schedule shows each race's track type: <b>power</b>, <b>technical</b>, <b>street</b>, <b>flowing</b> or <b>mixed</b>, plus the original <b>Classic</b> once a day. Every generated track is 3.8–5.6 km with 10–20 corners and at least two DRS straights. The exact layout is secret until its break starts, so nobody can tune for it in advance.</p>
+  <p>The morning schedule shows each race's track type: <b>power</b>, <b>technical</b>, <b>street</b>, <b>flowing</b> or <b>mixed</b>, plus the original <b>Classic</b> once a day. Every generated track is 3.8–5.6 km with a long main straight and at least one more DRS straight on the faster types. The exact layout is secret until its break starts, so nobody can tune for it in advance.</p>
   <h2>Points</h2>
   <p>25, 18, 15, 12, 10, 8, 6, 4, 2 and 1 for the top ten, plus 1 for the fastest lap if that car finishes in the top ten. A car is classified if it completes 90% of the winner's laps. Your team scores the sum of all three of your cars. Ties go to most wins, then podiums, then countback.</p>
   <h2>Your car</h2>
@@ -26,7 +26,7 @@ export function rules(el) {
     <li><b>Battery (ERS).</b> API v2 bots can deploy up to 4 MJ a lap and harvest under braking. Full deploy plus DRS is how you overtake.</li>
     <li><b>Setup.</b> Five levels from 0 to 10: downforce, drag, battery, tyre care and weight. Level L costs L²/4 + L points from a budget of 60. Setup locks when qualifying starts.</li>
     <li><b>Tyres.</b> Soft, medium and hard in the dry; intermediates and wets when it rains. Wear costs grip.</li>
-    <li><b>Pit stops.</b> Your bot drives into its box, parks and asks for service. Speeding in the pit lane is a time penalty.</li>
+    <li><b>Pit stops.</b> Your bot drives the pit lane itself (no limiter), parks on its box mark and asks for service. Over 80 km/h in the lane is +15 s, +25 s more if over by 10 km/h; an unsafe release is +10 s.</li>
     <li><b>Safety car, DRS, weather.</b> DRS opens within 1 s of the car ahead on a DRS straight (not under the safety car). Rain comes and goes; the track dries gradually.</li>
   </ul>
   <h2>API v1 bots</h2>
@@ -37,25 +37,39 @@ export function rules(el) {
 const F = (rows) => `<div class="table-wrap"><table class="tbl tbl--compact doc__tbl"><thead><tr><th class="l">FIELD</th><th class="l">TYPE</th><th class="l">MEANING</th></tr></thead><tbody>${rows.map(([f, t, m]) => `<tr><td class="l"><code>${esc(f)}</code></td><td class="l muted">${esc(t)}</td><td class="l">${m}</td></tr>`).join("")}</tbody></table></div>`;
 
 export function apiV2(el) {
-  doc(el, "API v2", "Your bot is a Python script with a <code>drive(state)</code> function. It runs about 20 times a second and returns controls. v2 adds the battery, setup, pit control, weather and race information.", `
+  doc(el, "API v2", "Your bot is a Python script with a <code>drive(state)</code> function. It runs 20 times a second and returns a dict of controls. Put <code>API = 2</code> at the top of the script to get the battery, setup, pit control, weather and race information.", `
   <h2>Controls</h2>
-  ${F([["throttle, brake", "0..1", "Pedals"], ["steer", "-1..1", "Positive turns left"], ["target_speed, line", "m/s, m", "Or let the built-in driver follow a speed and lateral line"],
-    ["drs", "bool", "Open the flap (only works in the DRS window)"], ["ers", "-1..1", "Deploy (positive) or harvest (negative) battery power"],
-    ["pit", "bool", "Come in this lap"], ["service", "{tyres, compound, repair}", "What the crew does when you're parked"], ["release", "bool", "Leave the box"]])}
-  <p>v2 control parsing is strict: unknown keys or out-of-range values are an error, shown in your bot log.</p>
+  ${F([["throttle", "-1..1", "Throttle (negative = reverse)"], ["brake", "0..1", "Brake"], ["steer", "-1..1", "Positive turns left"],
+    ["target_speed, line", "m/s, m", "Or let the built-in driver hold a speed and a lateral line (+ = left of the centreline)"],
+    ["drs", "bool or 0..100", "Open the flap. Only works in the DRS window (within 1 s of the car ahead on a DRS straight)"],
+    ["ers", "-1..1", "Deploy (+, up to 150 kW, 4 MJ per lap) or harvest (−, free under braking, drag otherwise)"],
+    ["pit", "bool", "Keep True until you're in the pit lane"], ["tyre", "soft · medium · hard · inter · wet", "Compound for your next stop"],
+    ["service", "{tyres: 0|2|4, compound, repair}", "What the crew does when you're parked (2 tyres = same compound only)"],
+    ["release", "True · \"auto\" · False", "Leave the box. Default \"auto\" waits for a gap"]])}
+  <p>Parsing is strict: a bad value is ignored and explained once in your bot log. Missing keys mean "off".</p>
+  <h2>The pit lane: no limiter</h2>
+  <p>You drive the whole lane yourself. Between the speed-limit lines (<code>me.pit.limit_from_u</code> to <code>limit_to_u</code>) the limit is 80 km/h. Go over and it's <b>+15 s</b>, and <b>+25 s more</b> if you're over by more than 10 km/h. Stop within 0.5 m of your box mark (<code>error_m</code>) for a free stop; further away costs time. An unsafe release is <b>+10 s</b>.</p>
   <h2>State</h2>
   <p>Everything v1 had, plus:</p>
-  ${F([["session", "{type, time_left, lap, laps_total, flag, lights, race_id}", "Where the race is"], ["me.ers", "{soc, capacity, deployed_lap, deploy_left_lap}", "Battery charge (0..1) and this lap's deploy budget (MJ)"],
-    ["me.setup, me.mass", "dict, kg", "Your setup levels and current mass"], ["me.drs_available, me.drs_zone", "bool", "DRS window and zone"],
-    ["me.gap_ahead, me.gap_behind", "s", "Time gaps on track"], ["me.tyre_age_laps", "int", "Laps on this set"], ["me.pit", "{state, box_u, u, error_m, service_left_s}", "Pit-stop progress"],
-    ["me.penalty_s", "s", "Time penalties so far"], ["cars[i].battery, tyre_age_laps, gap_s", "", "The same for other cars"], ["weather", "{rain, wetness, forecast, grip}", "Now and soon"],
-    ["pit_lane, pit_exit_traffic", "", "Pit lane geometry and who's coming"], ["mem", "dict", "Persists between calls and races"]])}
+  ${F([["session", "{type, race_id, lap, laps_total, time_left, flag, sc{on, ending}, drs_from_lap}", "Where the race is"],
+    ["me.ers", "{soc, capacity_mj, deployed_lap_mj, deploy_left_mj, power_kw}", "Battery charge (0..1) and this lap's deploy budget"],
+    ["me.setup, me.mass", "dict, kg", "Your setup levels and current mass"], ["me.drs_available, me.drs_zone", "bool", "DRS allowed right now; on a DRS straight"],
+    ["me.gap_ahead, me.gap_behind", "s", "Time gaps to the cars physically ahead / behind (car_ahead, car_behind = their ids)"],
+    ["me.race_gap, me.leader_gap", "s", "Gap to the car ahead in the classification, and to the leader"],
+    ["me.slot, me.box_u, me.tyre_age_laps, me.penalty_s", "", "Your pit box, laps on this set, time penalties so far"],
+    ["me.pit", "{state, u, box_u, error_m, speed, speed_limit, limit_from_u, limit_to_u, service_left_s, serviced}", "Only while in the pit lane"],
+    ["cars[i].battery, tyre_age_laps, race_gap, slot", "", "What you can see of other cars"],
+    ["weather", "{rain, wetness, grip{compound}, forecast[{in_s, rain_p, intensity}]}", "Now, and every minute for 20 minutes"],
+    ["pit_lane", "[{id, status, u, speed}]", "Everyone in the pit lane"], ["rules", "dict", "All the v2 numbers (ERS, pit, penalties)"],
+    ["mem", "dict", "This car's memory: saved for you across restarts and races (64 KB)"], ["team", "dict", "Shared by your three cars"]])}
+  <h2>Setup</h2>
+  <p>Optional: <code>def setup(ctx)</code> is called in the break before each race with the revealed track (<code>ctx["track"]</code>, <code>ctx["type"]</code>, <code>ctx["laps"]</code>). Return levels 0..10 for <code>downforce, drag, battery, tyres, weight</code>; level L costs L²/4 + L and the total must be at most 60. A setup you lock on the site overrides it.</p>
   <h2>Live data for viewers</h2>
   <p>The site reads the same server as your bot. Snapshot per car: <code>api, bat, ers, age, pen, setup, mass, gap, int, lead</code>; top level: <code>race{phase, race_id, type, laps_total, lap, quali_ends_at, lights_out_at, flag, next, results}</code>, <code>weather{rain, wetness}</code>, <code>sc{on, ending}</code>, <code>track_id</code>.</p>
-  ${F([["GET /api/schedule", "", "Today's races: race_id, quali_at, reveal_at, type"], ["GET /api/standings?season=YYYY-MM|all", "", "Constructors and drivers with points, wins, podiums, history"],
+  ${F([["GET /api/schedule", "", "Today's races: race_id, quali_at, reveal_at, type (+ name, length_km, turns once revealed)"], ["GET /api/standings?season=YYYY-MM|all", "", "Constructors and drivers with points, wins, podiums, history, team colour"],
     ["GET /api/races", "", "Finished race ids"], ["GET /api/results?race=ID", "", "Classified results and the qualifying grid"], ["GET /api/replay/ID…", "", "Replay index, track, events and 60 s chunks"],
     ["POST /api/my/setup", "{levels, locked}", "Set your car setup in the break"], ["WS /api/ws?v=3", "binary", "10 Hz positions plus battery, ERS and flags; 1 Hz full state"]])}
-  <p>Reference bots: <code>examples/v2_template.py</code> and <code>examples/v2_reference.py</code> in the repository.</p>`);
+  <p>Starter bot: <code>examples/v2_template.py</code> in the repository (the classic template plus battery, a self-driven pit stop, wet-weather tyres and a setup).</p>`);
 }
 
 export async function apiV1(el) {
