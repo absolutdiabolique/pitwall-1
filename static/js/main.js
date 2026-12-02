@@ -2,7 +2,7 @@
 import { S, on, phase, serverNow, myCars } from "./store.js";
 import { start, api } from "./net.js";
 import { route, startRouter, navigate } from "./router.js";
-import { refreshMe, openLogin, openScript, openSetup, logout } from "./ui/account.js";
+import { refreshMe, openLogin, openScript, openSetup, openLivery, openBets, logout } from "./ui/account.js";
 import { startDrive, stopDrive } from "./drive.js";
 import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
@@ -22,12 +22,13 @@ route("/404", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.notFoun
 const bar = document.getElementById("topbar");
 const NAV = [["/", "Live"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
 bar.innerHTML = `<a class="wordmark" href="/" aria-label="PITWALL home">PIT<b>WALL</b></a>
-  <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}">${n}</a>`).join("")}</div></nav>
+  <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}">${n}</a>`).join("")}<a href="/bets" data-bets>Bets</a></div></nav>
   <div class="topbar__sp"></div>
   <div class="topbar__race glass" id="racebar" hidden></div>
   <div class="topbar__acct" id="acct"></div>
   <button class="btn btn--icon topbar__menu" id="menubtn" aria-label="Menu" aria-expanded="false">${icon.menu}</button>`;
-const navLinks = [...bar.querySelectorAll(".topbar__nav a")];
+bar.querySelector("[data-bets]").addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openBets(); });
+const navLinks = [...bar.querySelectorAll(".topbar__nav a:not([data-bets])")];
 function markNav() {
   const p = location.pathname;
   navLinks.forEach((a) => {
@@ -82,9 +83,8 @@ function paintAcct() {
   const color = myCars()[0]?.color || "var(--text-2)";
   acct.innerHTML = `<div class="menu"><button class="acct glass" data-a="menu" aria-haspopup="true" aria-expanded="false"><i style="background:${esc(color)}"></i>${esc(S.auth.user)}${icon.chevronD}</button>
     <div class="menu__list glass" hidden role="menu">
-      <button role="menuitem" data-a="script">My script</button><button role="menuitem" data-a="setup">Car setup</button>
+      <button role="menuitem" data-a="script">My script</button><button role="menuitem" data-a="setup">Car setup</button><button role="menuitem" data-a="livery">Livery</button><button role="menuitem" data-a="bets">Bets</button>
       <a role="menuitem" href="/team/${encodeURIComponent(S.auth.user)}">My team</a>
-      <button role="menuitem" data-a="drive">${S.driving ? "Stop driving" : "Drive a car by hand"}</button>
       ${S.auth.admin ? `<hr><button role="menuitem" data-a="pause">Pause / resume</button><button role="menuitem" data-a="speed">Sim speed…</button>` : ""}
       <hr><button role="menuitem" data-a="logout">Log out</button></div></div>`;
 }
@@ -98,6 +98,8 @@ acct.addEventListener("click", async (e) => {
     case "menu": list.hidden = !list.hidden; b.setAttribute("aria-expanded", String(!list.hidden)); return;
     case "script": close(); return openScript();
     case "setup": close(); return openSetup();
+    case "livery": close(); return openLivery();
+    case "bets": close(); return openBets();
     case "drive": close(); return S.driving ? stopDrive() : startDrive();
     case "logout": close(); return logout();
     case "pause": close(); return api("/api/control", { action: S.latest && S.latest.paused ? "resume" : "pause" }).catch(toastErr);
@@ -118,3 +120,4 @@ startRouter(document.getElementById("view"));
 start().then(refreshMe);
 if (new URLSearchParams(location.search).has("signup")) { history.replaceState(null, "", location.pathname); openLogin(true); }
 if (location.pathname === "/rules/" ) navigate("/rules", { replace: true });
+if (location.pathname === "/bets") { navigate("/", { replace: true }); openBets(); }

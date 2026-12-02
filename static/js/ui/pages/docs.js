@@ -28,6 +28,7 @@ export function rules(el) {
     <li><b>Tyres.</b> Soft, medium and hard in the dry; intermediates and wets when it rains. Wear costs grip.</li>
     <li><b>Pit stops.</b> Your bot drives the pit lane itself (no limiter), parks on its box mark and asks for service. Over 80 km/h in the lane is +15 s, +25 s more if over by 10 km/h; an unsafe release is +10 s.</li>
     <li><b>DRS and weather.</b> DRS opens within 1 s of the car ahead on a DRS straight, from lap 3 and only when the track is dry. Rain comes and goes; the track dries gradually. A car that stops is towed to its box; there is no safety car.</li>
+    <li><b>Livery.</b> Paint your cars: open <b>Livery</b> in your account menu, download the template, paint it and upload a 1024 × 1024 PNG (256 KB max). Transparent areas show your team colour. Change it any time; offensive liveries get removed.</li>
   </ul>
   <h2>API v1 bots</h2>
   <p>Old v1 scripts still run, but slowly on purpose: no battery, neutral setup and a deliberately bad automatic pit stop (about 53 s). Port to API v2 to compete.</p>
@@ -68,7 +69,7 @@ export function apiV2(el) {
   <p>The site reads the same server as your bot. Snapshot per car: <code>api, bat, ers, age, pen, setup, mass, gap, int, lead</code>; top level: <code>race{phase, race_id, type, laps_total, lap, quali_ends_at, lights_out_at, flag, next, results}</code>, <code>weather{rain, wetness}</code>, <code>track_id</code>.</p>
   ${F([["GET /api/schedule", "", "Today's races: race_id, quali_at, reveal_at, type (+ name, length_km, turns once revealed)"], ["GET /api/standings?season=YYYY-MM|all", "", "Constructors and drivers with points, wins, podiums, history, team colour"],
     ["GET /api/races", "", "Finished race ids"], ["GET /api/results?race=ID", "", "Classified results and the qualifying grid"], ["GET /api/replay/ID…", "", "Replay index, track, events and 60 s chunks"],
-    ["POST /api/my/setup", "{levels, locked}", "Set your car setup in the break"], ["WS /api/ws?v=3", "binary", "10 Hz positions plus battery, ERS and flags; 1 Hz full state"]])}
+    ["POST /api/my/setup", "{levels, locked}", "Set your car setup in the break"], ["POST /api/my/livery", "PNG body", "Your livery (1024² or 512² PNG, 256 KB max); /api/my/livery/remove takes it off"], ["WS /api/ws?v=3", "binary", "10 Hz positions plus battery, ERS and flags; 1 Hz full state"]])}
   <p>Starter bot: <code>examples/v2_template.py</code> in the repository (the classic template plus battery, a self-driven pit stop, wet-weather tyres and a setup).</p>`);
 }
 

@@ -17,6 +17,7 @@ import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { S, NET_DELAY, interpCars, select, emit, on } from "../store.js";
+import { liveryMaterial, liveryTexture } from "./livery.js";
 
 const CAMS = [
   ["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["heli", "Heli"],
@@ -901,10 +902,11 @@ function loadCar() {
   }, undefined, (e) => console.warn("car model failed to load", e));
 }
 const matCache = new Map();
-function partMat(mat, color) {
+function partMat(mat, color, liv) {
   const name = (mat.name || "").toUpperCase();
   if (name.includes("CARROSSERIE")) {
-    return new THREE.MeshPhysicalMaterial({ color: new THREE.Color(color), metalness: 0.08, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 0.8 });
+    const p = { color: new THREE.Color(color), metalness: 0.08, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 0.8 };
+    return liv ? liveryMaterial(p, liv) : new THREE.MeshPhysicalMaterial(p);
   }
   if (!matCache.has(mat.uuid)) {
     let m = mat.clone();
@@ -937,11 +939,12 @@ function buildCarMeshes(m, color) {
   m.hi = new THREE.Group(); m.g.add(m.hi);
   const lo = lowPolyCar();
   m.lo = new THREE.Group(); m.g.add(m.lo); m.lo.visible = false;
-  for (const [g, mat] of [[lo.livery, new THREE.MeshPhysicalMaterial({ color: new THREE.Color(color), metalness: 0.35, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.1 })], [lo.carbon, lo.mat]]) {
+  const loP = { color: new THREE.Color(color), metalness: 0.35, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.1 };
+  for (const [g, mat] of [[lo.livery, m.livTex ? liveryMaterial(loP, m.livTex) : new THREE.MeshPhysicalMaterial(loP)], [lo.carbon, lo.mat]]) {
     const mesh = new THREE.Mesh(g, mat); mesh.castShadow = true; m.lo.add(mesh);
   }
   const body = new THREE.Group(); m.hi.add(body); m.body = body;
-  const add = (to, k, extra) => { for (const { g, mat } of carProto[k] || []) { const mesh = new THREE.Mesh(g, partMat(mat, color)); mesh.castShadow = true; to.add(mesh); } };
+  const add = (to, k, extra) => { for (const { g, mat } of carProto[k] || []) { const mesh = new THREE.Mesh(g, partMat(mat, color, m.livTex)); mesh.castShadow = true; to.add(mesh); } };
   add(body, "body");
   for (const k of ["FL", "FR", "RL", "RR"]) {
     const f = k[0] === "F" ? PIV.F : PIV.R, side = k[1] === "L" ? -1 : 1;
@@ -992,6 +995,12 @@ function syncCars(cars, dt) {
     let m = v3.cars.get(c.id);
     if (!m) { m = newCar(c); v3.cars.set(c.id, m); }
     if (c.color && c.color !== m.color) { m.color = c.color; m.dirty = true; m.tag = ""; }   // recoloured live
+    const liv = c.liv || null;
+    if (liv !== m.liv) {   // a new livery (or none): paint it once its texture is in
+      m.liv = liv;
+      if (!liv) { m.livTex = null; m.dirty = true; }
+      else liveryTexture(`${S.api || ""}/api/livery/${encodeURIComponent(c.owner)}.png?v=${liv}`).then((t) => { if (m.liv === liv) { m.livTex = t; m.dirty = true; } });
+    }
     if (m.dirty) { if (carProto) buildCarMeshes(m, m.color); else if (!m.body) simpleCar(m, m.color); }
     m.g.position.set(c.x, 0, -c.y);
     m.g.rotation.y = c.h;

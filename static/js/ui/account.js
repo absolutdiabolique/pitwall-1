@@ -133,3 +133,118 @@ export async function openSetup() {
     catch (x) { const e = m.el.querySelector(".err"); e.hidden = false; e.textContent = x.status === 404 ? "This server doesn't take setups yet (it arrives with the v2 race server)." : x.message; }
   });
 }
+
+/** Livery: a PNG painted on your cars (any time, races included). Template download, 3D preview, upload, remove. */
+export async function openLivery() {
+  if (!S.auth.user) return openLogin(false);
+  const LIMIT = 256 * 1024;
+  const color = myCars()[0]?.color || S.teamColors?.[S.auth.user] || "#c8ccd2";
+  const m = modal(`<div style="${teamStyle(color)};display:contents">
+    <div class="modal__h"><h2>Livery</h2><span class="muted" data-st></span></div>
+    <div class="liv__view" aria-label="Your car, drag to turn it"><span class="muted liv__load">Loading the car…</span></div>
+    <p class="muted" style="margin:0;font-size:13px">Download the template, paint inside the outlines in any image editor, and upload it. Transparent areas show your team colour. A 1024 × 1024 PNG up to 256 KB; other images are scaled to fit. Your cars repaint straight away, mid-race too.</p>
+    <p class="err" hidden></p>
+    <div class="modal__actions"><button class="btn btn--ghost" data-tpl>Download template</button><button class="btn btn--ghost" data-rm hidden>Remove livery</button>
+      <label class="btn btn--ghost">Choose image<input type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
+      <button class="btn" data-close>Close</button><button class="btn btn--team" data-up disabled>Upload</button></div></div>`, { wide: true, label: "Livery" });
+  const $ = (q) => m.el.querySelector(q);
+  const err = $(".err"), st = $("[data-st]"), up = $("[data-up]"), rm = $("[data-rm]");
+  const fail = (x) => { err.hidden = false; err.textContent = x.message || String(x); };
+  const lib = () => import("../three/livery.js");
+  let view = null, shown = null, blob = null;
+  const show = (t) => { shown = t; view?.setTexture(t); };   // what the preview should show (applied once it's loaded)
+  const status = (cur) => { rm.hidden = !cur; st.textContent = cur ? "Livery on" : "Plain team colour"; };
+
+  $("[data-close]").addEventListener("click", m.close);
+  $("[data-tpl]").addEventListener("click", async () => {
+    try {
+      const c = await (await lib()).buildTemplate();
+      const a = Object.assign(document.createElement("a"), { href: c.toDataURL("image/png"), download: "pitwall-livery-template.png" });
+      document.body.append(a); a.click(); a.remove();
+    } catch (x) { fail(x); }
+  });
+  const encode = (img, n) => new Promise((res) => {
+    const c = document.createElement("canvas"); c.width = c.height = n;
+    c.getContext("2d").drawImage(img, 0, 0, n, n);
+    c.toBlob((b) => res({ b, c }), "image/png");
+  });
+  $('input[type="file"]').addEventListener("change", async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    err.hidden = true; up.disabled = true; blob = null;
+    try {
+      const img = await createImageBitmap(f);
+      const exact = f.type === "image/png" && f.size <= LIMIT && img.width === img.height && (img.width === 1024 || img.width === 512);
+      let { b, c } = await encode(img, 1024);
+      if (!exact && b.size > LIMIT) ({ b, c } = await encode(img, 512));
+      if (!exact && b.size > LIMIT) throw new Error(`That image is too detailed to fit in 256 KB as a PNG (${Math.round(b.size / 1024)} KB at 512 × 512). Flat colours compress far better than photos.`);
+      blob = exact ? f : b;
+      const [L, THREE] = await Promise.all([lib(), import("three")]);
+      show(L.prepTexture(new THREE.CanvasTexture(c)));
+      st.textContent = `${f.name} · ${Math.round(blob.size / 1024)} KB · not uploaded yet`;
+      up.disabled = false;
+    } catch (x) { fail(x); }
+  });
+  up.addEventListener("click", async () => {
+    if (!blob) return;
+    up.disabled = true; err.hidden = true;
+    try {
+      const r = await fetch(S.api + "/api/my/livery", { method: "POST", headers: { "Content-Type": "image/png", Authorization: "Bearer " + S.auth.token }, body: blob });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(r.status === 404 ? "This server doesn't take liveries yet." : j.error || r.statusText);
+      blob = null; status(j.livery);
+      toast("Livery uploaded: your cars repaint within a second");
+    } catch (x) { up.disabled = false; fail(x); }
+  });
+  rm.addEventListener("click", async () => {
+    try {
+      await api("/api/my/livery/remove", {});
+      blob = null; up.disabled = true; status(null); show(null);
+      toast("Livery removed");
+    } catch (x) { fail(x); }
+  });
+
+  // load the current livery and the 3D preview in the background
+  api("/api/me").then(async (me) => {
+    if (blob || shown) return;           // they already picked something
+    status(me.livery);
+    if (me.livery) { const t = await (await lib()).liveryTexture(`${S.api}/api/livery/${encodeURIComponent(S.auth.user)}.png?v=${me.livery}`); if (!blob && !shown) show(t); }
+  }).catch(() => {});
+  try {
+    const L = await lib();
+    const v = await L.mountPreview($(".liv__view"), color);
+    if (!document.body.contains(m.el)) return v.dispose();
+    view = v; $(".liv__load")?.remove();
+    if (shown) view.setTexture(shown);
+    const iv = setInterval(() => { if (!document.body.contains(m.el)) { clearInterval(iv); view.dispose(); } }, 1000);
+  } catch { const l = $(".liv__load"); if (l) l.textContent = "The 3D preview couldn't load here; uploads still work."; }
+}
+
+/** Betting: fake coins (1000 to start). Back a team to win the next race; winners split the whole pot. */
+export async function openBets() {
+  const m = modal(`<div class="bets"><div class="modal__h"><h2>Bets</h2><span class="muted" data-bal></span></div><div data-body><p class="muted">Loading…</p></div><p class="err" hidden></p>
+    <div class="modal__actions"><button class="btn" data-close>Close</button></div></div>`, { label: "Bets" });
+  const $ = (q) => m.el.querySelector(q), err = $(".err");
+  $("[data-close]").addEventListener("click", m.close);
+  const color = (t) => S.teamColors?.[t] || (S.latest?.cars || []).find((c) => c.owner === t)?.color || "#888";
+  const paint = (v) => {
+    $("[data-bal]").textContent = v.balance != null ? `${v.balance.toLocaleString()} coins` : "";
+    const odds = (t) => { const p = v.pool[t] || 0; return p ? `×${((v.pot) / p).toFixed(2)}` : "—"; };
+    $("[data-body]").innerHTML = `
+      <p class="muted" style="margin:0;font-size:13px">Pick the team that wins race <b>${esc(String(v.race_id || "").slice(-4).replace(/(\d\d)(\d\d)/, "$1:$2"))}</b>${v.type ? ` (${esc(v.type)})` : ""}. Winners split the whole pot by stake; if nobody backed the winner, everyone gets refunded. Everyone starts with ${v.start.toLocaleString()} fake coins.</p>
+      <p style="margin:0">Pot <b>${v.pot.toLocaleString()}</b> coins</p>
+      ${S.auth.user ? `<label class="field">Stake<input class="input" type="number" min="10" step="10" value="${Math.min(100, v.balance || 0)}" data-amt></label>` : `<p class="muted">Log in to bet.</p>`}
+      <div class="bets__teams">${v.teams.map((t) => `<button class="btn btn--ghost bets__t" data-team="${esc(t)}" ${S.auth.user ? "" : "disabled"}><i style="background:${esc(color(t))}"></i>${esc(t)}<span class="muted">${(v.pool[t] || 0).toLocaleString()} · ${odds(t)}</span></button>`).join("") || `<p class="muted">No teams racing yet.</p>`}</div>
+      ${v.my_bets.length ? `<h3 style="margin:8px 0 0;font-size:14px">Your bets</h3><table class="tbl" style="font-size:13px"><tbody>${v.my_bets.map((b) => `<tr><td class="l">${esc(b.race_id.slice(-4))}</td><td class="l">${esc(b.team)}</td><td>${b.amount}</td><td>${b.settled ? (b.paid ? `<b style="color:var(--good)">+${b.paid}</b>` : `<span class="muted">lost</span>`) : `<span class="muted">open</span>`}</td></tr>`).join("")}</tbody></table>` : ""}
+      <h3 style="margin:8px 0 0;font-size:14px">Richest</h3><table class="tbl" style="font-size:13px"><tbody>${v.leaderboard.map((r, i) => `<tr><td class="l">${i + 1}</td><td class="l">${esc(r.user)}</td><td>${r.coins.toLocaleString()}</td></tr>`).join("")}</tbody></table>`;
+  };
+  const load = async () => { try { paint(await api("/api/bets")); } catch (x) { err.hidden = false; err.textContent = x.status === 404 ? "Betting isn't on this server yet." : x.message; } };
+  m.el.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-team]"); if (!b) return;
+    if (!S.auth.user) return openLogin(false);
+    err.hidden = true;
+    try { paint(await api("/api/bets", { team: b.dataset.team, amount: Number($("[data-amt]").value) })); toast(`Bet placed on ${b.dataset.team}`); }
+    catch (x) { err.hidden = false; err.textContent = x.message; }
+  });
+  await load();
+  const iv = setInterval(() => { if (!document.body.contains(m.el)) clearInterval(iv); else if (!m.el.contains(document.activeElement) || document.activeElement.tagName !== "INPUT") load(); }, 5000);
+}

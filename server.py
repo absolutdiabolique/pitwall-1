@@ -1906,7 +1906,7 @@ class Sim:
                     "glat": round(c.a_lat / 9.81, 2), "glong": round(c.a_long / 9.81, 2),
                     "err": bool(err), "ms": round(ms, 2), "alive": alive, "human": False,
                     "api": c.api, "bat": round(c.soc / c.ers_cap, 3) if c.ers_cap else None, "ers": round(c.ers_now / 1e3, 1),
-                    "age": c.laps - c.tyre_laps0, "pen": c.penalty, "setup": c.setup, "mass": round(c.mass, 1),
+                    "age": c.laps - c.tyre_laps0, "pen": c.penalty, "liv": (ACCOUNTS.get(c.owner) or {}).get("livery"), "setup": c.setup, "mass": round(c.mass, 1),
                     "gap": (lambda g: round(g, 3) if g is not None else None)(nb.get(c.id, (None, None))[1]),
                     "int": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[len(out) - 1]) if out else None),
                     "lead": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[0]) if out else 0.0),
@@ -2087,6 +2087,188 @@ def bot_path(user):
     return os.path.join(BOT_DIR, user + ".py")
 
 
+# ---------------- liveries: a PNG painted onto the car body (see static/js/three/livery.js for the layout)
+LIVERY_DIR = os.path.join(DATA_DIR, "liveries")
+LIVERY_MAX = 256 * 1024
+LIVERY_SIZES = ((1024, 1024), (512, 512))
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+LIVERY_LAST = {}
+
+
+def livery_path(user):
+    return os.path.join(LIVERY_DIR, user + ".png")
+
+
+def clean_png(raw, sizes=LIVERY_SIZES):
+    """-> (png, None) or (None, error). Pure stdlib, no image library: checks the signature, every chunk's CRC, the
+    header, and that the pixel data inflates to exactly what the header promises (so no decompression bombs). The PNG
+    that comes back keeps only the image chunks (IHDR, PLTE, tRNS, IDAT, IEND): no text, EXIF or anything else."""
+    if len(raw) > LIVERY_MAX:
+        return None, "image too large (256 KB max)"
+    if raw[:8] != PNG_SIG:
+        return None, "not a PNG file"
+    i, keep, idat, hdr, end, has_plte = 8, [], [], None, False, False
+    while i + 12 <= len(raw):
+        n, typ = struct.unpack(">I4s", raw[i:i + 8])
+        if i + 12 + n > len(raw):
+            return None, "truncated PNG"
+        body = raw[i + 8:i + 8 + n]
+        if zlib.crc32(typ + body) & 0xFFFFFFFF != struct.unpack(">I", raw[i + 8 + n:i + 12 + n])[0]:
+            return None, "corrupt PNG (bad checksum)"
+        chunk = raw[i:i + 12 + n]
+        i += 12 + n
+        if hdr is None and typ != b"IHDR":
+            return None, "corrupt PNG (no header)"
+        if typ == b"IHDR":
+            if hdr is not None or n != 13:
+                return None, "corrupt PNG header"
+            hdr = struct.unpack(">IIBBBBB", body)
+        elif typ == b"IDAT":
+            idat.append(body)
+        elif typ == b"PLTE":
+            has_plte = True
+        elif typ == b"IEND":
+            keep.append(chunk)
+            end = True
+            break
+        elif typ != b"tRNS":
+            if not typ[0] & 0x20:   # an unknown critical chunk: a decoder can't show the image
+                return None, "unsupported PNG"
+            continue                # ancillary (text, EXIF, colour profile...): dropped
+        keep.append(chunk)
+    if not end:
+        return None, "truncated PNG"
+    w, h, depth, ctype, comp, filt, inter = hdr
+    if (w, h) not in sizes:
+        return None, "a livery is 1024 x 1024 pixels (or 512 x 512); this one is %d x %d" % (w, h)
+    chans = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
+    if chans is None or comp or filt or inter or not (depth in (1, 2, 4, 8) if ctype == 3 else depth == 8):
+        return None, "use an 8-bit, non-interlaced PNG"
+    if ctype == 3 and not has_plte:
+        return None, "corrupt PNG (no palette)"
+    row = 1 + (w * chans * depth + 7) // 8
+    d = zlib.decompressobj()
+    try:
+        px = d.decompress(b"".join(idat), h * row + 1)
+    except zlib.error:
+        return None, "corrupt PNG pixel data"
+    if len(px) != h * row or any(px[r * row] > 4 for r in range(h)):
+        return None, "corrupt PNG pixel data"
+    return PNG_SIG + b"".join(keep), None
+
+
+# ---------------- betting: fake coins (everyone starts with 1000), pool bets on which team wins a race.
+# Winners split the whole pot in proportion to their stakes; nobody on the winner (or a void race) = refunds.
+BETS_FILE = os.path.join(DATA_DIR, "bets.json")
+BET_LOCK = threading.Lock()
+BETS = {"bal": {}, "races": {}}
+START_COINS = 1000
+
+
+def bets_load():
+    global BETS
+    try:
+        with open(BETS_FILE) as f:
+            BETS = json.load(f)
+    except Exception:
+        BETS = {"bal": {}, "races": {}}
+
+
+def bet_race():
+    """-> (race_id people can bet on now, its type). The race about to run, else the next one on the schedule."""
+    d = SIM.director
+    if d is None:
+        return None, None
+    if d.phase in ("break", "quali", "grid") and d.slot:
+        return d.slot["race_id"], d.slot.get("type")
+    nxt = d.schedule.next_slot(SIM.clock())
+    return (nxt["race_id"], nxt.get("type")) if nxt else (None, None)
+
+
+def bets_settle():
+    """Pay out every race that has a result (or refund it if void / stuck for 6 h)."""
+    d = SIM.director
+    if d is None:
+        return
+    with BET_LOCK:
+        changed = False
+        for rid, r in BETS["races"].items():
+            if r.get("settled") or not r["bets"]:
+                continue
+            res = d.store.load_race(rid, "results")
+            stale = time.time() - min(b[3] for b in r["bets"]) > 6 * 3600
+            if not res and not stale:
+                continue
+            win = None
+            if res and not res.get("void"):
+                top = [x for x in res.get("rows", []) if x.get("pos") == 1]
+                win = top[0]["owner"] if top else None
+            pot = sum(b[2] for b in r["bets"])
+            wpool = sum(b[2] for b in r["bets"] if b[1] == win)
+            for b in r["bets"]:
+                pay = (b[2] * pot // wpool if b[1] == win else 0) if wpool else b[2]
+                b.append(pay)
+                BETS["bal"][b[0]] = BETS["bal"].get(b[0], START_COINS) + pay
+            r.update(settled=True, winner=win, pot=pot)
+            changed = True
+            if wpool:
+                event("info", "Bets: %s won race %s, %d coins paid out to %d bet%s" % (win, rid[-4:], pot, sum(b[1] == win for b in r["bets"]), "" if sum(b[1] == win for b in r["bets"]) == 1 else "s"))
+        if changed:
+            save_json(BETS_FILE, BETS)
+
+
+def bets_loop():
+    while True:
+        time.sleep(15)
+        try:
+            bets_settle()
+        except Exception:
+            traceback.print_exc()
+
+
+def bets_view(user):
+    rid, typ = bet_race()
+    d = SIM.director
+    teams = sorted({c.owner for c in SIM.cars.values()})
+    with BET_LOCK:
+        r = BETS["races"].get(rid) or {"bets": []}
+        pool = {}
+        for b in r["bets"]:
+            pool[b[1]] = pool.get(b[1], 0) + b[2]
+        mine = []
+        for k, rr in sorted(BETS["races"].items(), reverse=True):
+            for b in rr["bets"]:
+                if b[0] == user and len(mine) < 20:
+                    mine.append({"race_id": k, "team": b[1], "amount": b[2], "paid": b[4] if len(b) > 4 else None,
+                                 "winner": rr.get("winner"), "settled": bool(rr.get("settled"))})
+        bal = BETS["bal"].get(user, START_COINS) if user else None
+        board = sorted(({"user": u, "coins": BETS["bal"].get(u, START_COINS)} for u in ACCOUNTS), key=lambda x: -x["coins"])[:15]
+    return {"race_id": rid, "type": typ, "open": rid is not None and d is not None, "teams": teams, "pool": pool,
+            "pot": sum(pool.values()), "balance": bal, "my_bets": mine, "leaderboard": board, "start": START_COINS}
+
+
+def set_livery(user, png):
+    """Store (png bytes) or remove (None) a player's livery; returns the new version tag (None when removed)."""
+    fp = livery_path(user)
+    ver = None
+    if png is None:
+        try:
+            os.remove(fp)
+        except OSError:
+            pass
+    else:
+        ver = hashlib.sha256(png).hexdigest()[:12]
+        os.makedirs(LIVERY_DIR, exist_ok=True)
+        with open(fp + ".tmp", "wb") as f:
+            f.write(png)
+        os.replace(fp + ".tmp", fp)
+    with ACC_LOCK:
+        if user in ACCOUNTS:
+            ACCOUNTS[user]["livery"] = ver
+            save_json(ACCOUNTS_FILE, ACCOUNTS)
+    return ver
+
+
 def archive_script(user, code):
     """Keep every distinct version of a player's script (data/scripts/<user>/<utc>-<hash>.py)."""
     try:
@@ -2147,10 +2329,11 @@ def kick_player(user):
             SESSIONS.pop(k)
         save_json(SESSIONS_FILE, SESSIONS)
     save_json(SLOTS_FILE, SLOTS)
-    try:
-        os.remove(bot_path(user))
-    except OSError:
-        pass
+    for fp in (bot_path(user), livery_path(user)):
+        try:
+            os.remove(fp)
+        except OSError:
+            pass
     event("info", "Race control: %s removed" % user)
 
 
@@ -2485,7 +2668,27 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/me":
             user = session_user(self)
             return self._send(200, {"user": user, "admin": bool(user and ACCOUNTS.get(user, {}).get("admin")),
-                                    "has_bot": bool(user and os.path.exists(bot_path(user)))})
+                                    "has_bot": bool(user and os.path.exists(bot_path(user))),
+                                    "livery": (ACCOUNTS.get(user) or {}).get("livery") if user else None})
+        if path == "/api/bets":
+            return self._send(200, bets_view(session_user(self)))
+        if path.startswith("/api/livery/"):   # /api/livery/<user>.png?v=<version>: the version makes it cacheable forever
+            m = re.match(r"^/api/livery/([a-z][a-z0-9_]{2,15})\.png$", path)
+            fp = livery_path(m.group(1)) if m else None
+            if not fp or not os.path.isfile(fp):
+                return self._send(404, {"error": "no livery"})
+            with open(fp, "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'")
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable" if q.get("v") else "no-cache")
+            self._cors()
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path in ("/api/my/bot", "/api/my/status"):
             user = session_user(self)
             if not user:
@@ -2572,10 +2775,33 @@ class Handler(BaseHTTPRequestHandler):
         print("import: %d files written, restarting" % len(ok), flush=True)
         threading.Timer(0.5, lambda: os._exit(3)).start()   # the host restarts us and we load the new data
 
+    def _livery(self):
+        """POST a PNG body (Content-Type: image/png) to paint your cars. Any time, races included: it's only paint."""
+        user = session_user(self)
+        if not user:
+            return self._send(401, {"error": "log in first"})
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        if n > LIVERY_MAX:
+            self.close_connection = True
+            return self._send(413, {"error": "image too large (256 KB max)"})
+        raw = self.rfile.read(n) if n > 0 else b""
+        now = time.time()
+        if now - LIVERY_LAST.get(user, 0) < 3:
+            return self._send(429, {"error": "one livery upload every few seconds"})
+        LIVERY_LAST[user] = now
+        png, err = clean_png(raw)
+        if err:
+            return self._send(400, {"error": err})
+        ver = set_livery(user, png)
+        event("info", "%s has a new livery" % user)
+        return self._send(200, {"ok": True, "livery": ver})
+
     def do_POST(self):
         path = urlparse(self.path).path
         if path == "/api/admin/import":
             return self._import()
+        if path == "/api/my/livery":
+            return self._livery()
         try:
             data = self._json()
         except Exception as e:
@@ -2599,11 +2825,18 @@ class Handler(BaseHTTPRequestHandler):
                 SIM.quali_cur = None
                 SIM.form_grid(list(SIM.cars.values()))
             return self._send(200, {"ok": True, "start_at": SIM.start_at})
-        if path in ("/api/admin/standing_start", "/api/admin/color"):
+        if path in ("/api/admin/standing_start", "/api/admin/color", "/api/admin/livery"):
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             got = self.headers.get("Authorization", "")[7:].strip()
             if not want or not hmac.compare_digest(got.encode(), want.encode()):
                 return self._send(403, {"error": "forbidden"})
+            if path == "/api/admin/livery":   # {user}: take a player's livery down
+                who = str(data.get("user", "")).strip().lower()
+                if who not in ACCOUNTS:
+                    return self._send(404, {"error": "no such player"})
+                set_livery(who, None)
+                event("info", "Race control: %s's livery removed" % who)
+                return self._send(200, {"ok": True})
             if path == "/api/admin/color":   # {user, color: "#rrggbb"}: recolour a player's cars live
                 who, col = str(data.get("user", "")).strip().lower(), str(data.get("color", "")).strip().lower()
                 if who not in ACCOUNTS or not re.match(r"^#[0-9a-f]{6}$", col):
@@ -2697,6 +2930,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if path.startswith("/api/drive"):
             return self._send(410, {"error": "hand driving has been removed"})
+        if path == "/api/bets":   # {team, amount}: bet fake coins on a team winning the next race
+            rid, _ = bet_race()
+            team = str(data.get("team", "")).strip().lower()
+            try:
+                amt = int(data.get("amount", 0))
+            except (TypeError, ValueError):
+                amt = 0
+            if not rid:
+                return self._send(409, {"error": "no race to bet on right now"})
+            if team not in {c.owner for c in SIM.cars.values()}:
+                return self._send(400, {"error": "pick a team that's racing"})
+            with BET_LOCK:
+                bal = BETS["bal"].get(user, START_COINS)
+                if amt < 10 or amt > bal:
+                    return self._send(400, {"error": "bet between 10 and your balance (%d)" % bal})
+                BETS["bal"][user] = bal - amt
+                BETS["races"].setdefault(rid, {"bets": []})["bets"].append([user, team, amt, time.time()])
+                save_json(BETS_FILE, BETS)
+            return self._send(200, bets_view(user))
+        if path == "/api/my/livery/remove":
+            set_livery(user, None)
+            return self._send(200, {"ok": True, "livery": None})
         if path == "/api/my/setup":   # manual car setup (API v2 cars); "locked" overrides the bot's setup()
             dd = SIM.director
             if dd is not None and not dd.uploads_open():
@@ -2718,6 +2973,13 @@ class Handler(BaseHTTPRequestHandler):
             if not ACCOUNTS.get(user, {}).get("admin"):
                 return self._send(403, {"error": "admin only"})
             act = data.get("action")
+            if act == "livery_reset":   # {user}: take a player's livery down
+                who = str(data.get("user", "")).strip().lower()
+                if who not in ACCOUNTS:
+                    return self._send(404, {"error": "no such player"})
+                set_livery(who, None)
+                event("info", "Race control: %s's livery removed" % who)
+                return self._send(200, {"ok": True})
             with SIM.lock:
                 if act == "pause":
                     SIM.paused = True
@@ -3031,6 +3293,8 @@ def main():
         print("No accounts yet. Run:  python3 manage.py init", flush=True)
     SESSIONS.update({k: v for k, v in load_json(SESSIONS_FILE, {}).items() if v in ACCOUNTS})
     threading.Thread(target=SIM.run, daemon=True).start()
+    bets_load()
+    threading.Thread(target=bets_loop, daemon=True).start()
     threading.Thread(target=scan_bots, daemon=True).start()
     threading.Thread(target=recorder, daemon=True).start()
     for fn in (os.listdir(BOT_DIR) if os.path.isdir(BOT_DIR) else []):   # current scripts are version 1 of the archive

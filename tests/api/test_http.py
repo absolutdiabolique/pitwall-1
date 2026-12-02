@@ -89,3 +89,55 @@ def test_signup_upload_and_setup(server):
         assert code == 200 and r["cost"] <= 60
     code, r = post(base, "/api/drive/start", {}, tok)
     assert code == 410
+
+
+def _png(w, h, extra=b""):
+    import struct
+    import zlib
+
+    def chunk(t, b):
+        return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xFFFFFFFF)
+    rows = b"".join(b"\x00" + bytes((200, 30, 30, 255)) * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + extra
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def put_png(base, body, token=None):
+    req = urllib.request.Request(base + "/api/my/livery", data=body, method="POST",
+                                 headers={"Content-Type": "image/png", **({"Authorization": "Bearer " + token} if token else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def test_livery_upload_serve_remove(server):
+    import struct
+    import zlib
+    base, tmp = server
+    code, r = post(base, "/api/signup", {"user": "painter", "password": "correct horse 43"})
+    assert code == 200, r
+    tok = r["token"]
+    assert put_png(base, _png(1024, 1024))[0] == 401                       # logged out
+    assert put_png(base, _png(800, 600), tok)[0] == 400                    # wrong size
+    time.sleep(3.1)
+    text = struct.pack(">I", 9) + b"tEXt" + b"Author\x00me" + struct.pack(">I", zlib.crc32(b"tEXtAuthor\x00me") & 0xFFFFFFFF)
+    code, r = put_png(base, _png(512, 512, extra=text), tok)
+    assert code == 200 and len(r["livery"]) == 12, r
+    ver = r["livery"]
+    assert put_png(base, _png(1024, 1024), tok)[0] == 429                  # one upload every few seconds
+    with urllib.request.urlopen(base + "/api/livery/painter.png?v=" + ver, timeout=5) as resp:
+        body = resp.read()
+        assert resp.headers["Content-Type"] == "image/png" and resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert "immutable" in resp.headers["Cache-Control"]
+    assert body.startswith(b"\x89PNG") and b"tEXt" not in body           # metadata stripped
+    me = json.loads(urllib.request.urlopen(urllib.request.Request(base + "/api/me", headers={"Authorization": "Bearer " + tok})).read())
+    assert me["livery"] == ver
+    time.sleep(3.1)
+    big = b"\x89PNG\r\n\x1a\n" + os.urandom(300 * 1024)
+    assert put_png(base, big, tok)[0] == 413
+    code, r = post(base, "/api/my/livery/remove", {}, tok)
+    assert code == 200 and r["livery"] is None
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(base + "/api/livery/painter.png", timeout=5)

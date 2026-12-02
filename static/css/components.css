@@ -355,3 +355,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .trackmap svg { width: 160px; height: 100px; }
 .trackmap path { fill: none; stroke: var(--text); stroke-width: 3; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .trackmap--hidden { background: repeating-linear-gradient(135deg, var(--ink-2) 0 10px, #12161e 10px 20px); color: var(--text-3); font-size: var(--fs-13); text-align: center; padding: 0 var(--s-3); }
+
+/* livery window: the 3D turntable */
+.liv__view { position: relative; height: clamp(200px, 38vw, 380px); border-radius: var(--r-3); border: 1px solid var(--line-2); overflow: hidden;
+  background: radial-gradient(ellipse at 50% 70%, var(--ink-3), var(--ink-2) 72%); display: grid; place-items: center; }
+.liv__view canvas { position: absolute; inset: 0; }
+
+/* bets window */
+.bets { display: contents; }
+.bets__teams { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--s-2); }
+.bets__t { justify-content: flex-start; gap: 8px; height: auto; padding: 8px 10px; }
+.bets__t i { width: 4px; height: 16px; border-radius: 2px; flex: none; }
+.bets__t span { margin-left: auto; font-size: 12px; }
