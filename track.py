@@ -82,11 +82,15 @@ def _smoothstep(u):
 
 
 class Track:
-    def __init__(self):
-        raw = _catmull(CONTROL)
+    def __init__(self, control=None, start=(0.0, 0.0), meta=None, dense=False):
+        """control: closed list of control points driven counter-clockwise (None = the Classic track);
+        start: the start/finish line is the resampled point nearest this; meta: id/type/seed for generated tracks."""
+        self.meta = dict(meta or {"id": "classic", "type": "classic"})
+        self.id = self.meta["id"]
+        raw = list(control) if dense else _catmull(CONTROL if control is None else control)   # dense = already a fine polyline
         pts, _ = _resample(raw, SPACING)
-        # rotate so index 0 (start/finish line) sits at x≈0 on the main straight
-        i0 = min(range(len(pts)), key=lambda i: math.hypot(pts[i][0], pts[i][1]))
+        # rotate so index 0 (start/finish line) sits on the main straight
+        i0 = min(range(len(pts)), key=lambda i: math.hypot(pts[i][0] - start[0], pts[i][1] - start[1]))
         pts = pts[i0:] + pts[:i0]
         self.pts = pts
         n = self.n = len(pts)
@@ -264,6 +268,8 @@ class Track:
                 "boxes": boxes,
             },
             "sectors": [0.0, round(self.length / 3, 2), round(2 * self.length / 3, 2)],
+            **({k: self.meta[k] for k in ("id", "type", "seed", "name", "scenery_seed") if k in self.meta}
+               if self.id != "classic" else {}),   # (the Classic geometry stays byte-identical)
         }
 
 

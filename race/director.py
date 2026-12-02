@@ -199,10 +199,17 @@ class Director:
         from track import Track
         if slot.get("classic") or slot.get("type") == "classic":
             return Track()
+        from trackgen import pregen
+        p = pregen.path_for(self.store.dir, slot["race_id"])
         try:
+            if os.path.exists(p):
+                return pregen.load(p)           # generated + drive-checked overnight
             from trackgen import generate
-            return generate(slot)
-        except ImportError:
+            t = generate(slot)                  # not pre-generated: geometry checks only (fast)
+            pregen.save(t, p)
+            return t
+        except Exception:
+            self.S.traceback.print_exc()
             return Track()
 
     def respawn_bots(self):
