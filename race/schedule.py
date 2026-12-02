@@ -102,19 +102,29 @@ class DemoSchedule:
 
 
 class LaunchSchedule:
-    """The normal day plus one extra race at `launch_at` (the v2 launch); normal slots that would overlap it
-    (within 90 minutes) are dropped. The launch race runs on the Classic track."""
-    def __init__(self, launch_at):
+    """The v2 launch: a race at `launch_at` (Classic track), then - until `nonstop_until` - a race every 90 minutes
+    around the clock (no overnight stop); after that the normal day. Normal slots overlapping these are dropped."""
+    def __init__(self, launch_at, nonstop_until=None):
         self.launch_at = launch_at
-        local = dt.datetime.fromtimestamp(launch_at, TZ)
-        self.slot = {"race_id": local.strftime("%Y-%m-%d-%H%M"), "index": -1, "quali_at": launch_at,
-                     "reveal_at": launch_at - REVEAL_BEFORE, "type": "classic", "classic": True}
+        self.until = nonstop_until or launch_at
+        self.extra = []
+        q, i = launch_at, 0
+        types = TYPES
+        while q < self.until or i == 0:
+            local = dt.datetime.fromtimestamp(q, TZ)
+            rid = local.strftime("%Y-%m-%d-%H%M")
+            self.extra.append({"race_id": rid, "index": -1 - i, "quali_at": q, "reveal_at": q - REVEAL_BEFORE,
+                               "type": "classic" if i == 0 else types[seed_for("types-" + rid) % len(types)],
+                               "classic": i == 0})
+            q += EVERY_MIN * 60
+            i += 1
+        self.slot = self.extra[0]
 
     def day(self, date=None):
         d = date or local_date(self.launch_at)
-        out = [s for s in day(d) if abs(s["quali_at"] - self.launch_at) >= EVERY_MIN * 60]
-        if local_date(self.launch_at) == d:
-            out.append(self.slot)
+        last = self.extra[-1]["quali_at"]
+        out = [s for s in day(d) if s["quali_at"] >= last + EVERY_MIN * 60 or s["quali_at"] <= self.launch_at - EVERY_MIN * 60]
+        out += [s for s in self.extra if local_date(s["quali_at"]) == d]
         return sorted(out, key=lambda s: s["quali_at"])
 
     @property
@@ -130,6 +140,6 @@ class LaunchSchedule:
         return None
 
     def is_overnight(self, now):
-        if abs(now - self.launch_at) < 3 * 3600:
-            return False
+        if self.launch_at - 3 * 3600 < now < self.extra[-1]["quali_at"] + 3 * 3600:
+            return False                     # non-stop: no overnight break
         return is_overnight(now)

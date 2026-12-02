@@ -423,6 +423,12 @@ class Director:
                 sim.weather.t, sim.weather.w = wx["t"], wx["w"]
             self.S.event("info", "Race control: server restarted, the race continues")
             return
+        if st.get("phase") in ("quali", "grid") and slot and down < 600:
+            self.slot = slot                     # quick restart before lights out: run qualifying again
+            self.reveal(slot)
+            self.start_quali()
+            self.S.event("info", "Race control: server restarted, qualifying restarts")
+            return
         if st.get("phase") in ("quali", "grid", "race") and slot:
             rid = slot["race_id"]
             order = st.get("order") or []
