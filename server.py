@@ -1465,6 +1465,8 @@ class Sim:
             return added
         with self.lock:
             have = {c.num for c in self.team(owner)}
+            if self.director is not None:   # the #2/#3 cars parked in the garage during qualifying still exist
+                have |= {c.num for c in self.director.garage.values() if c.owner == owner}
             color = ACCOUNTS.get(owner, {}).get("color")
             if not color:   # a new team: the colour most unlike every team's, kept on the account for good
                 used = {c.color for c in self.cars.values() if c.owner != owner}
@@ -2358,11 +2360,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/schedule":   # today's races: types only; a track itself is only public once revealed
             from race import schedule as SCHED
             now = SIM.clock()
-            days = [SCHED.local_date(now)]
-            out = []
-            for dd in days:
-                for sl in SCHED.day(dd):
-                    out.append({k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type")})
+            sch = d.schedule if d is not None and hasattr(d.schedule, "slots") else None
+            out = [{k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type")}
+                   for sl in (sch.slots if sch else SCHED.day(SCHED.local_date(now)))]
             return self._send(200, {"now": now, "races": out, "phase": d.phase if d else None,
                                     "revealed": d.revealed if d else None})
         if path == "/api/standings" and d is not None:
@@ -2972,9 +2972,15 @@ def main():
     if v2:   # the race director runs the day (scheduled races); the old endless-race triggers below are off
         from race.director import Director
         from race import schedule as SCHED
+        demo = os.environ.get("PITWALL_DEMO") == "1"   # local preview: a race every few minutes
         SIM.director = Director(sys.modules[__name__], DATA_DIR,
-                                laps_total=int(os.environ.get("PITWALL_LAPS", "50")))
-        SIM.director.restore(load_json(os.path.join(DATA_DIR, "director.json"), {}))
+                                laps_total=int(os.environ.get("PITWALL_LAPS", "5" if demo else "50")),
+                                quali_s=float(os.environ.get("PITWALL_QUALI_S", "180" if demo else "900")),
+                                grid_s=30.0 if demo else 180.0, results_s=60.0 if demo else 120.0,
+                                schedule=SCHED.DemoSchedule(time.time() + 60, float(os.environ.get("PITWALL_DEMO_EVERY", "900")))
+                                if demo else None)
+        if not demo:
+            SIM.director.restore(load_json(os.path.join(DATA_DIR, "director.json"), {}))
         today = SCHED.local_date(time.time())
         for d in (today, today + __import__("datetime").timedelta(days=1)):
             SIM.director.pregen(d)

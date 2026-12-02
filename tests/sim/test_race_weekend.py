@@ -147,3 +147,10 @@ def test_restart_mid_race_resumes_or_abandons():
     assert d3.phase in ("break", "overnight")
     res = d3.store.load_race("2026-12-01-0800", "results")
     assert res.get("void") or res.get("abandoned")
+
+
+def test_garage_cars_are_not_recreated_during_quali():
+    d, seen, _ = run_day([("template", "g")], until=("quali",))
+    from tests.sim.race_tools import bot
+    added = S.SIM.add_team("g", bot("template"))      # what scan_bots does every half second
+    assert added == [] and sorted(c.num for c in S.SIM.cars.values()) == [1]

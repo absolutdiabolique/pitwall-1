@@ -77,3 +77,25 @@ def is_overnight(now):
 
 def season_id(rid):
     return rid[:7]           # monthly seasons: "2026-12"
+
+
+class DemoSchedule:
+    """Local preview: the same race day squeezed - a race every `every_s` seconds starting at `start`."""
+    def __init__(self, start, every_s=900.0, n=24, reveal_before=60.0):
+        types = ("classic",) + TYPES
+        self.slots = []
+        for i in range(n):
+            q = start + i * every_s
+            local = dt.datetime.fromtimestamp(q, TZ)
+            self.slots.append({"race_id": local.strftime("%Y-%m-%d-%H%M"), "index": i, "quali_at": q,
+                               "reveal_at": q - reveal_before if i else start - 30.0,
+                               "type": types[i % len(types)], "classic": i % len(types) == 0})
+
+    def next_slot(self, now):
+        return next((s for s in self.slots if s["quali_at"] > now), None)
+
+    def is_overnight(self, now):
+        return now >= self.slots[-1]["quali_at"] + 3600
+
+    def day(self, date=None):
+        return self.slots
