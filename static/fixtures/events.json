@@ -1,0 +1,40 @@
+[
+ {
+  "kind": "overtake",
+  "text": "NATHAN 2 takes P5 from LOGAN 1",
+  "car": 105
+ },
+ {
+  "kind": "fastest",
+  "text": "FASTEST LAP: SID 1 \u00b7 56.083 \u00b7 lap 22",
+  "car": 103
+ },
+ {
+  "kind": "pit",
+  "text": "PIT STOP: LOGAN 3 \u00b7 2.4 s stationary \u00b7 parked 0.3 m off the mark",
+  "car": 113
+ },
+ {
+  "kind": "deploy",
+  "text": "OHHORIZON 1 \u00b7 4.0 MJ attack lap \u00b7 DRS open",
+  "car": 112
+ },
+ {
+  "kind": "rain",
+  "text": "RAIN: light rain from lap 34 \u00b7 track 12% wet and rising"
+ },
+ {
+  "kind": "penalty",
+  "text": "PENALTY: RIAAN 3 \u00b7 +5 s for pit-lane speeding",
+  "car": 117
+ },
+ {
+  "kind": "sc",
+  "text": "SAFETY CAR: stopped car at Turn 11 \u00b7 PYZEREST 3",
+  "car": 123
+ },
+ {
+  "kind": "sc",
+  "text": "SAFETY CAR IN THIS LAP"
+ }
+]

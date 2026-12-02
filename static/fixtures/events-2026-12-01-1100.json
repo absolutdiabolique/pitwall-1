@@ -1,0 +1,44 @@
+[
+ {
+  "id": 1,
+  "t": 0,
+  "lap": 1,
+  "kind": "start",
+  "text": "LIGHTS OUT"
+ },
+ {
+  "id": 2,
+  "t": 600,
+  "lap": 11,
+  "kind": "crash",
+  "text": "WILL 1 and RIAAN 2 touch at Turn 7"
+ },
+ {
+  "id": 3,
+  "t": 610,
+  "lap": 11,
+  "kind": "sc",
+  "text": "SAFETY CAR: debris at Turn 7"
+ },
+ {
+  "id": 4,
+  "t": 800,
+  "lap": 14,
+  "kind": "sc",
+  "text": "SAFETY CAR IN THIS LAP"
+ },
+ {
+  "id": 5,
+  "t": 1500,
+  "lap": 27,
+  "kind": "fastest",
+  "text": "FASTEST LAP: SID 1 \u00b7 56.083"
+ },
+ {
+  "id": 6,
+  "t": 2900,
+  "lap": 50,
+  "kind": "flag",
+  "text": "CHEQUERED FLAG"
+ }
+]

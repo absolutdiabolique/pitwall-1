@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/((?!css/|js/|assets/|fixtures/|design/|docs/v1\\.html|config\\.js).*)", "destination": "/index.html" }
+  ]
+}
