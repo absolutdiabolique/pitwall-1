@@ -24,9 +24,10 @@
   --on-light-2: #4a5160;
 
   /* ---- glass: overlays that sit on the live 3D view */
-  --glass: rgba(10, 12, 16, .82);
-  --glass-strong: rgba(10, 12, 16, .92);
-  --glass-blur: blur(14px) saturate(1.2);
+  --glass: rgba(16, 19, 26, .56);
+  --glass-strong: rgba(14, 17, 23, .86);
+  --glass-blur: blur(20px) saturate(1.45);
+  --glass-edge: rgba(255, 255, 255, .08);
   --hair: rgba(255, 255, 255, .07);       /* dividers inside glass */
   --hair-2: rgba(255, 255, 255, .12);     /* meter tracks */
   --wash: rgba(255, 255, 255, .045);      /* your own rows */
@@ -102,7 +103,7 @@
   --banner-hold: 6s;
 
   /* ---- elevation */
-  --shadow-glass: inset 0 1px 0 rgba(255, 255, 255, .06), 0 8px 28px rgba(0, 0, 0, .28);
+  --shadow-glass: inset 0 1px 0 rgba(255, 255, 255, .05), 0 6px 24px rgba(0, 0, 0, .18);
   --shadow-sheet: 0 -12px 32px rgba(0, 0, 0, .4);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, .5);
 

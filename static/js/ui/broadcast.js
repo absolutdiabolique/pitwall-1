@@ -4,7 +4,7 @@
 import { S, on, select, selectedCar, multiCar, phase, serverNow, myCars } from "../store.js";
 import { want } from "../net.js";
 import * as C from "./components.js";
-import { esc, lap, gap as fmtGap, countdown, kmh, pct, tyreName, carParts, carLabel, hhmm, cap, inkFor } from "../fmt.js";
+import { esc, lap, gap as fmtGap, countdown, kmh, pct, tyreName, carParts, carLabel, hhmm, cap, inkFor, at, until } from "../fmt.js";
 import { v3ready } from "../three/boot.js";
 import { setMap } from "../map2d.js";
 import { openScript, openLogin } from "./account.js";
@@ -29,7 +29,7 @@ export async function mount(el) {
   el.innerHTML = `<div class="bc">
     <div class="bc__scrim"></div>
     <div class="bc__tower glass" id="tower"></div>
-    <div class="bc__banner" id="banner"></div>
+    <div class="bc__top"><div class="bc__pillslot" id="pill"></div><div class="bc__banner" id="banner"></div></div>
     <div class="bc__center" id="center"></div>
     <div class="bc__battle glass" id="battle" hidden></div>
     <div class="bc__card glass" id="card" hidden></div>
@@ -113,8 +113,13 @@ export async function mount(el) {
       if (!r) { r = document.createElement("div"); r.style.transform = `translateY(${i * ROW_H}px)`; twl.append(r); rowEls.set(c.id, r); }
       if (r._h !== html) { r.innerHTML = html; r._h = html; }
       const ty = `translateY(${i * ROW_H}px)`;
-      if (r.style.transform !== ty) r.style.transform = ty;
-      r.className = "tower__slot";
+      if (r.style.transform !== ty) {
+        const was = r._i ?? i;
+        r.style.transform = ty;
+        r._moveUntil = now + 450; r._up = i < was;
+      }
+      r._i = i;
+      r.className = "tower__slot" + (r._moveUntil > now ? " is-moving" + (r._up ? " is-up" : "") : "");
     });
     for (const [id, r] of rowEls) if (!seen.has(id)) { r.remove(); rowEls.delete(id); }
     // team points (v1 style, live): only when players run several cars
@@ -235,28 +240,29 @@ export async function mount(el) {
   function pushRC(e) { rc.unshift(e); if (rc.length > 60) rc.length = 60; if (sheetTab === "rc") paintSheet(); }
 
   // ---------------------------------------------------------------- center: lights, countdowns, quali sheet, break card
-  const center = $("center");
+  const center = $("center"), pillEl = $("pill");
   function paintCenter() {
     const s = S.latest, ph = phase(s), now = serverNow();
-    let html = "";
+    let html = "", pill = "";
     if (!s) html = S.conn === "offline" ? `<div class="bc__panel glass"><span class="label">Race server</span><b>Offline right now</b><span class="muted">Trying again in a few seconds.</span></div>` : "";
     else if (ph === "grid" || (ph === "race" && S.race.at && S.race.at - now > -2 && S.race.at - now < 3600)) {
       const left = (s.race && s.race.lights_out_at) || S.race.at ? S.race.at - now : 0;
       const lit = left > 0 && left <= 5 ? Math.min(5, 6 - Math.ceil(left)) : 0;
       if (left > -2) html = `<div class="bc__panel glass bc__lights">${C.lights(lit, true)}<div class="countdown">${left > 0 ? countdown(left) : "GO"}<small>${left > 0 ? "to lights out" : ""}</small></div></div>`;
-    } else if (ph === "quali" && !MOBILE.matches) {
+    } else if (ph === "quali") {
       const end = s.race && s.race.quali_ends_at;
-      html = end ? `<div class="bc__pill glass"><span class="chip chip--live">QUALIFYING</span><b>${countdown(end - now)}</b><span class="muted">left · #1 cars set the grid</span></div>` : "";
+      pill = end ? `<div class="bc__pill glass"><span class="chip chip--live">QUALIFYING</span><b>${end - now > 0 ? countdown(end - now) : "Last laps"}</b><span class="muted hide-sm">${end - now > 0 ? "left" : ""} · each team's #1 car sets the grid</span></div>` : "";
     } else if (ph === "break" || ph === "overnight" || ph === "results") {
       const nx = s.race && s.race.next;
       const res = s.race && s.race.results;
       const win = res && res.rows && res.rows[0];
       html = `<div class="bc__panel glass bc__next">
         ${win ? `<span class="label">Last race · ${esc(cap(res.type || ""))}</span><b class="bc__win">${C.tick(byName(win.car)?.color, true)}${esc(carLabel(win.car))} won</b>` : ""}
-        ${nx ? `<span class="label">Next race · ${esc(cap(nx.type))}</span><div class="countdown">${countdown(nx.quali_at - now)}<small>to qualifying</small></div><span class="muted">${hhmm(nx.quali_at)} PST · uploads and setup are open</span>` : `<span class="label">Racing resumes at 08:00 PST</span>`}
+        ${nx ? `<span class="label">Next race · ${esc(cap(nx.type))}</span><div class="countdown">${countdown(nx.quali_at - now)}<small>until qualifying</small></div><span class="muted">Qualifying at ${at(nx.quali_at, true)} · uploads and setup are open</span>` : `<span class="label">That's it for today</span><span class="muted">Racing resumes tomorrow morning.</span>`}
         <div class="row"><a class="btn btn--primary btn--sm" href="/schedule">Today's schedule</a>${S.auth.user ? `<button class="btn btn--sm" data-act="script">My script</button>` : `<button class="btn btn--sm" data-act="login">Enter a bot</button>`}</div></div>`;
     }
     if (center._h !== html) { center.innerHTML = html; center._h = html; }
+    if (pillEl._h !== pill) { pillEl.innerHTML = pill; pillEl._h = pill; }
   }
   center.addEventListener("click", (e) => { const a = e.target.closest("[data-act]"); if (!a) return; a.dataset.act === "script" ? openScript() : openLogin(true); });
 

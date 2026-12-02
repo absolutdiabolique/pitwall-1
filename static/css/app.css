@@ -33,17 +33,19 @@ body:not([data-route="live"]) .acct { background: var(--ink-2); box-shadow: none
 /* ---------------------------------------------------------------- broadcast */
 .bc { position: fixed; inset: 0; pointer-events: none; }
 .bc > * { pointer-events: auto; }
-.bc__scrim { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(9, 11, 15, .45) 0, rgba(9, 11, 15, 0) 140px, rgba(9, 11, 15, 0) 70%, rgba(9, 11, 15, .55) 100%); }
+.bc__scrim { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(9, 11, 15, .28) 0, rgba(9, 11, 15, 0) 120px, rgba(9, 11, 15, 0) 78%, rgba(9, 11, 15, .32) 100%); }
 .bc__tower { position: absolute; left: max(24px, env(safe-area-inset-left, 0px)); top: 72px; max-height: calc(100dvh - 150px); overflow: hidden auto; scrollbar-width: none; }
 .tower__slot { position: absolute; left: 0; right: 0; top: 0; transition: transform var(--t-med) var(--ease-out); }
-.bc__banner { position: absolute; left: 50%; top: 76px; transform: translateX(-50%); z-index: var(--z-banner); }
+.bc__top { position: absolute; left: 50%; top: 72px; transform: translateX(-50%); z-index: var(--z-banner); display: flex; flex-direction: column; align-items: center; gap: var(--s-2); pointer-events: none; max-width: calc(100vw - 2 * 272px - 96px); }
+.bc__top > * { pointer-events: auto; }
+.bc__pillslot:empty, .bc__banner:empty { display: none; }
 .bc__center { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); }
 .bc__panel { display: flex; flex-direction: column; align-items: center; gap: var(--s-3); padding: var(--s-6) var(--s-8); text-align: center; }
 .bc__panel > b { font-size: var(--fs-20); }
 .bc__lights .countdown { font-size: var(--fs-48); }
 .bc__next { align-items: flex-start; text-align: left; min-width: 340px; }
 .bc__win { display: flex; align-items: center; gap: var(--s-2); font-size: var(--fs-20); }
-.bc__pill { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-2) 14px; position: absolute; left: 50%; top: -30vh; transform: translateX(-50%); white-space: nowrap; }
+.bc__pill { display: flex; align-items: center; gap: var(--s-3); height: 40px; padding: 0 14px 0 6px; white-space: nowrap; }
 .bc__pill b { font-size: var(--fs-20); }
 .bc__battle { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: 600px; max-width: calc(100vw - 48px - 380px - 24px - 360px); min-width: 420px; padding: var(--s-3) var(--s-4) 14px; }
 .bt__h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
@@ -224,7 +226,9 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
   .bc__tower .tower__head { display: none; }
   .bc__tower .trow { grid-template-columns: 22px 3px minmax(0, 1fr) 44px 16px; column-gap: 6px; }
   .bc__tower .bat, .bc__tower .v1tag, .bc__tower .drsdot { display: none; }
-  .bc__banner { top: auto; bottom: calc(196px + env(safe-area-inset-bottom, 0px)); width: calc(100vw - 24px); }
+  .bc__top { top: auto; bottom: calc(184px + env(safe-area-inset-bottom, 0px)); width: calc(100vw - 24px); max-width: none; }
+  .bc__pill { height: 36px; font-size: var(--fs-13); }
+  .bc__pill b { font-size: var(--fs-16); }
   .bc__banner .banner { height: 36px; max-width: 100%; }
   .bc__banner .banner__k { font-size: var(--fs-12); padding: 0 10px; }
   .bc__banner .banner__t { font-size: var(--fs-13); padding: 0 12px; }

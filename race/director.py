@@ -91,6 +91,13 @@ class Director:
     def update(self):
         S, sim = self.S, self.S.SIM
         now = sim.clock()
+        if self.idle() and self.phase != "results":   # nothing runs: every car sits in its box (e.g. after a restart)
+            out = [c for c in sim.cars.values() if c.status != "boxed"]
+            if out:
+                with sim.lock:
+                    for c in out:
+                        c.put_in_box(first=True, wait=0.0)
+                        c.grid_hold = False
         if self.phase in ("overnight", "break"):
             nxt = self.schedule.next_slot(now)
             if nxt and now >= nxt["reveal_at"] and self.revealed != nxt["race_id"]:

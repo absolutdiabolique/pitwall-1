@@ -28,7 +28,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .glass {
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
-  border-radius: var(--r-3); box-shadow: var(--shadow-glass);
+  border-radius: var(--r-4); box-shadow: var(--shadow-glass); border: 1px solid var(--glass-edge);
 }
 
 /* icons (inline SVG, 24-unit grid, stroke) */
@@ -102,7 +102,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .chip--live { background: var(--alert); color: var(--alert-ink); }
 .chip--live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pw-pulse 1.6s infinite; }
 .chip--fastest { background: var(--fastest); color: var(--fastest-ink); }
-.chip--pit { background: var(--neutral-chip); color: var(--on-light); }
+.chip--pit { background: rgba(255, 255, 255, .12); color: var(--text-2); }
 .chip--rain { background: var(--info); color: var(--info-ink); }
 .chip--ghost { background: var(--on); color: var(--text-2); }
 .chip--v1 { background: var(--on); color: var(--text-3); }
@@ -164,7 +164,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .pedals > span + span > i { background: var(--alert); }
 
 /* ---------------------------------------------------------------- timing tower */
-.tower { padding-bottom: var(--s-1); width: 272px; }
+.tower { padding-bottom: var(--s-1); width: 272px; overflow: hidden; }
 .tower__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); height: 36px; padding: 0 6px 0 var(--s-3); border-bottom: 1px solid var(--hair); }
 .tower__head--sc { background: var(--caution); color: var(--caution-ink); border-radius: var(--r-3) var(--r-3) 0 0; font-weight: var(--fw-black); font-size: var(--fs-12); letter-spacing: .1em; }
 .tower__list { position: relative; }
@@ -177,6 +177,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
   transition: background var(--t-fast);
 }
 .tower__list .trow { position: absolute; left: 0; right: 0; top: 0; transition: transform var(--t-med) var(--ease-out), background var(--t-fast); }
+.tower__slot.is-moving { z-index: 2; }
+.tower__slot.is-moving .trow { background: var(--glass-strong); }   /* a row sliding past another covers it (no ghosted text) */
+.tower__slot.is-moving.is-up { z-index: 3; }
 .trow:hover { background: var(--hover); }
 .trow__p { text-align: center; font-weight: var(--fw-bold); }
 .trow__n { font-weight: var(--fw-bold); letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -184,12 +187,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .trow__g { text-align: right; white-space: nowrap; }
 .trow__g .chip { height: 16px; padding: 0 5px; border-radius: 3px; }
 .trow--own { background: var(--wash); }
-.trow--sel, .trow--sel:hover { background: var(--text); color: var(--on-light); }
-.trow--sel .trow__n em { color: var(--on-light-2); }
-.trow--sel .bat { background: rgba(0, 0, 0, .15); }
-.trow--sel .bat > i { background: var(--on-light); box-shadow: none; }
+.trow--sel, .trow--sel:hover { background: color-mix(in srgb, var(--team) 22%, transparent); box-shadow: inset 2px 0 0 var(--team); }
 .trow--battle::before { content: ""; position: absolute; left: 0; top: 2px; bottom: 2px; width: 2px; background: var(--text); border-radius: 1px; }
-.trow--sel.trow--battle::before { background: var(--on-light); }
+.trow--sel.trow--battle::before { background: var(--text); }
 .trow--out { color: var(--text-3); }
 .trow--out .trow__n em { color: var(--text-3); }
 .trow--up { animation: pw-up 1.6s var(--ease-out); }
@@ -270,6 +270,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- banner (server events) */
 .banner { display: flex; align-items: stretch; height: 44px; overflow: hidden; border-radius: var(--r-3); max-width: min(760px, calc(100vw - 32px)); }
+.banner.glass { background: var(--glass-strong); }
 .banner__k { display: flex; align-items: center; padding: 0 14px; font-size: var(--fs-13); font-weight: var(--fw-black); letter-spacing: .1em; color: var(--on-light); background: var(--bk, var(--neutral-chip)); white-space: nowrap; }
 .banner__t { display: flex; align-items: center; gap: 10px; padding: 0 18px; font-size: var(--fs-16); font-weight: var(--fw-semi); white-space: nowrap; overflow: hidden; min-width: 0; }
 .banner__t b { font-weight: var(--fw-bold); }

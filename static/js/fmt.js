@@ -37,7 +37,22 @@ const hm = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", min
 const dayFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric" });
 const monthFmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "long", year: "numeric" });
 
-/** Epoch seconds -> "15:30" in Pacific time. */
+const localHM = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const ZONE = (() => { try { return new Intl.DateTimeFormat(undefined, { timeZoneName: "short" }).formatToParts(new Date()).find((p) => p.type === "timeZoneName").value; } catch { return ""; } })();
+/** Epoch seconds -> the viewer's own clock time ("5:47 PM" / "17:47"), optionally with their zone ("5:47 PM PST"). */
+export function at(epoch, zone = false) { return epoch == null ? "—" : localHM.format(new Date(epoch * 1000)) + (zone && ZONE ? " " + ZONE : ""); }
+/** Seconds from now in words: "now", "40 s", "14 min", "1 h 12 min". */
+export function until(sec) {
+  const t = Math.max(0, Math.round(sec));
+  if (t < 5) return "now";
+  if (t < 60) return t + " s";
+  const m = Math.round(t / 60);
+  if (m < 60) return m + " min";
+  const h = Math.floor(m / 60), r = m % 60;
+  return h + " h" + (r ? " " + r + " min" : "");
+}
+
+/** Epoch seconds -> "15:30" in Pacific time (race ids are Pacific; use at() for anything a viewer reads). */
 export function hhmm(epoch) { return epoch == null ? "—" : hm.format(new Date(epoch * 1000)); }
 export function day(epoch) { return dayFmt.format(new Date(epoch * 1000)); }
 /** "2026-12" -> "December 2026" */

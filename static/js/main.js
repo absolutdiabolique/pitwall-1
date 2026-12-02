@@ -4,7 +4,7 @@ import { start, api } from "./net.js";
 import { route, startRouter, navigate } from "./router.js";
 import { refreshMe, openLogin, openScript, openSetup, logout } from "./ui/account.js";
 import { startDrive, stopDrive } from "./drive.js";
-import { esc, hhmm, countdown, cap, pct } from "./fmt.js";
+import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
 
 route("/", () => import("./ui/broadcast.js"), { name: "live" });
@@ -51,15 +51,18 @@ function paintRaceBar() {
   const ph = phase(s), r = s.race || {}, now = serverNow();
   const parts = [];
   if (ph === "race") parts.push(`<div><span class="label">Lap</span><span class="big">${r.lap ?? (Math.max(0, ...s.cars.map((c) => c.laps || 0)) + 1)}${r.laps_total ? `<span class="muted"> / ${r.laps_total}</span>` : ""}</span></div>`);
-  else parts.push(`<div><span class="big">${ph === "quali" ? "Qualifying" : ph === "grid" ? "Grid" : ph === "results" ? "Results" : ph === "break" ? "Break" : ph === "overnight" ? "Overnight" : cap(ph)}</span></div>`);
+  else {
+    const far = !r.next || r.next.quali_at - now > 2 * 3600;   // "Overnight" only when racing is hours away
+    parts.push(`<div><span class="big">${ph === "quali" ? "Qualifying" : ph === "grid" ? "Grid" : ph === "results" ? "Results" : ph === "overnight" && far ? "Overnight" : ph === "break" || ph === "overnight" ? "Break" : cap(ph)}</span></div>`);
+  }
   const sc = s.sc && s.sc.on, flag = r.flag;
   parts.push(`<div><span class="flag${sc ? " flag--sc" : flag ? " flag--chequered" : ""}"></span>${sc ? (s.sc.ending ? "SC in this lap" : "Safety car") : flag ? "Chequered" : "Green"}</div>`);
   if (s.weather) {
     const w = s.weather, wet = w.wetness > 0.05;
     parts.push(`<div class="hide-sm">${w.rain > 0.1 ? icon.rain : icon.cloud}${w.rain > 0.1 ? "Rain" : wet ? "Drying" : "Dry"}${wet ? `<span class="muted">· ${pct(w.wetness)}% wet</span>` : ""}</div>`);
   }
-  if (r.next && ph !== "race") parts.push(`<div class="hide-sm"><span class="muted">Next</span>${hhmm(r.next.quali_at)}<span class="muted">in ${countdown(r.next.quali_at - now)}</span></div>`);
-  else if (r.next && ph === "race") parts.push(`<div class="hide-sm"><span class="muted">Next</span>${hhmm(r.next.quali_at)} ${esc(cap(r.next.type || ""))}</div>`);
+  if (r.next && (ph === "break" || ph === "overnight" || ph === "results"))
+    parts.push(`<div class="hide-sm"><span class="muted">Qualifying</span>${at(r.next.quali_at)}<span class="muted">· ${until(r.next.quali_at - now)}</span></div>`);
   if (S.sample) parts.push(`<div><span class="sample">Sample data</span></div>`);
   const html = parts.join("");
   raceBar.hidden = false;

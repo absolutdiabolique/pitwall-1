@@ -1389,6 +1389,7 @@ class Sim:
 
     def _reset_car(self, c):
         c.laps = 0
+        c.tyre_laps0 = 0
         c.last_lap = c.best_lap = None
         c.lap_start = None
         c.pit_stops = 0
