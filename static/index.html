@@ -2,134 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%23090b0f%22/%3E%3Cpath d=%22M9 24 13 8h8l-4 16z%22 fill=%22%23ff2d55%22/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PITWALL · bot racing</title>
+<meta name="description" content="PITWALL: write a Python bot, race it live against everyone else's. Nine races a day, monthly championships.">
+<meta name="theme-color" content="#090b0f">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/components.css">
+<link rel="stylesheet" href="/css/app.css">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<link rel="modulepreload" href="/js/main.js">
 </head>
 <body>
-<header>
-  <div class="brand"><span class="logo">PIT<b>WALL</b></span><span class="sub">bot racing sim</span><a class="sub" href="/rules/" style="color:var(--accent)">Rules · join</a></div>
-  <div class="clock"><span id="clock">0:00.0</span><span id="carcount" class="muted"></span></div>
-  <div class="controls">
-    <div class="seg admin-only" id="speedseg" hidden>
-      <button data-act="pause" title="Pause / resume (admin)" id="pausebtn">❚❚</button>
-      <button data-speed="1" class="on">1×</button>
-      <button data-speed="2">2×</button>
-      <button data-speed="4">4×</button>
-      <span class="custom-speed" title="Any speed from 0.1× to 50× — press Enter"><input id="speedin" type="number" min="0.1" max="50" step="0.1" inputmode="decimal" placeholder="1.0" aria-label="Custom sim speed"><i>×</i></span>
-    </div>
-    <div class="seg toggles">
-      <button data-toggle="follow" title="Camera follows selected car (F)">Follow</button>
-      <button data-toggle="lidar" class="on" title="Lidar rays of selected car (L)">Lidar</button>
-      <button data-toggle="hitbox" title="Draw true hitboxes (H)">Hitboxes</button>
-      <button data-toggle="labels" class="on" title="Name tags">Labels</button>
-    </div>
-    <div class="authed" hidden>
-      <button class="primary" id="myscript">My script</button>
-      <label class="btn" title="Upload a .py file — it takes over your car immediately">Upload .py<input type="file" id="upload" accept=".py" hidden></label>
-      <span class="who"><span class="sw" id="who-sw"></span><b id="who"></b><button class="link" id="logout">Log out</button></span>
-    </div>
-    <button id="signupbtn">Sign up</button>
-    <button class="primary" id="loginbtn">Log in</button>
-  </div>
-</header>
-
-<main>
-  <section id="stage">
-    <canvas id="world"></canvas>
-    <div id="countdown" hidden><div class="cd-label">LIGHTS OUT IN</div><div class="cd-time">--:--</div><div class="cd-lights"><i></i><i></i><i></i><i></i><i></i></div><div class="cd-sub">every car leaves its pit box at the same moment</div></div>
-    <div class="hint">scroll = zoom · drag = pan · double-click = fit · click a car to select</div>
-    <div id="legend">
-      <span><i style="background:#3ee6ff"></i>edge</span><span><i style="background:#ffa53e"></i>wall</span><span><i style="background:#ff4fd8"></i>car</span>
-    </div>
-  </section>
-
-  <aside>
-    <div class="card">
-      <div class="card-h">Standings <span class="muted" id="lapinfo"></span></div>
-      <div id="teams" hidden></div>
-      <table id="board">
-        <thead><tr><th>P</th><th class="l">Bot</th><th title="All-time laps completed">Laps</th><th class="c-last">Last</th><th>Best</th><th>Tyre</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <div class="empty" id="board-empty">No cars on track yet — sign up or log in, then deploy a script to put your 3 cars on track.</div>
-    </div>
-
-    <div class="card" id="sel">
-      <div class="card-h"><span class="sw" id="sel-sw"></span><span id="sel-name">Select a car</span><span class="chips" id="sel-chips"></span></div>
-      <div id="cam-wrap">
-      <canvas id="cam"></canvas>
-      <div class="cam-hud">
-        <div class="cam-name"><span class="sw" id="cam-sw"></span><span id="cam-name">—</span></div>
-        <div class="cam-speed"><span id="cam-v">0</span><small>km/h</small></div>
-        <div class="pedals"><div class="ped"><i id="cam-thr"></i></div><div class="ped brk"><i id="cam-brk"></i></div></div>
-        <div class="cam-flags" id="cam-flags"></div>
-      </div>
-    </div>
-      <div class="tele">
-        <div class="tv"><label>Speed</label><b id="t-v">—</b></div>
-        <div class="tv"><label>Lap</label><b id="t-lt">—</b></div>
-        <div class="tv"><label>G lat / long</label><b id="t-g">—</b></div>
-        <div class="tv"><label>Slip</label><b id="t-slip">—</b></div>
-        <div class="bar"><label>Throttle</label><span><i id="b-thr" class="g"></i></span></div>
-        <div class="bar"><label>Brake</label><span><i id="b-brk" class="r"></i></span></div>
-        <div class="bar steer"><label>Steer</label><span><i id="b-str"></i></span></div>
-        <div class="bar"><label>DRS <em id="t-drs"></em></label><span><i id="b-drs" class="c"></i></span></div>
-        <div class="bar"><label>Tyre wear <em id="t-wear"></em></label><span><i id="b-wear" class="y"></i></span></div>
-        <div class="bar"><label>Damage <em id="t-dmg"></em></label><span><i id="b-dmg" class="r"></i></span></div>
-      </div>
-      <div class="sel-actions">
-        <button id="edit" hidden>Edit script</button>
-        <button id="tobox" hidden title="Teleport this car back to its pit box">Reset to box</button>
-        <span class="muted small" id="t-ms"></span>
-      </div>
-      <pre id="botlog" class="log"></pre>
-    </div>
-
-    <div class="card grow">
-      <div class="card-h">Race control</div>
-      <ul id="events"></ul>
-    </div>
-  </aside>
-</main>
-
-<div id="login" class="overlay" hidden>
-  <form class="logindlg" id="loginform">
-    <div class="logo">PIT<b>WALL</b></div>
-    <div class="lg-title" id="lg-title" hidden></div>
-    <label>Username<input id="lg-user" autocomplete="username" spellcheck="false" autocapitalize="off" maxlength="16"></label>
-    <label>Password<input id="lg-pass" type="password" autocomplete="current-password"></label>
-    <label id="lg-pass2-row" hidden>Confirm password<input id="lg-pass2" type="password" autocomplete="new-password"></label>
-    <div class="muted small" id="lg-hint" hidden>3–16 letters, numbers or _ · password 8+ characters. You get 3 cars, all driven by the script you upload.</div>
-    <div class="ed-err" id="lg-err" hidden></div>
-    <div class="row"><button type="button" id="lg-cancel">Cancel</button><button type="submit" class="primary" id="lg-submit">Log in</button></div>
-    <div class="lg-switch" id="lg-switch">New here? <a href="#" id="lg-sw">Sign up</a></div>
-  </form>
-</div>
-<div id="toast" hidden></div>
-
-<div id="modal" hidden>
-  <div class="dlg">
-    <div class="dlg-h">
-      <span>bots/</span><input id="ed-name" spellcheck="false" maxlength="24"><span>.py</span>
-      <span class="muted small" id="ed-status"></span>
-      <div class="sp"></div>
-      <button id="ed-cancel">Close</button>
-      <button id="ed-deploy" class="primary">Deploy ⌘S</button>
-    </div>
-    <div class="ed-body">
-      <div class="gutter" id="ed-gutter"></div>
-      <textarea id="ed-code" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
-    </div>
-    <div class="ed-err" id="ed-err" hidden></div>
-  </div>
-</div>
-
-<script src="config.js"></script>
-<script src="app.js"></script>
-<script type="module" src="view3d.js"></script>
+<div id="stage" hidden></div>
+<header class="topbar" id="topbar"></header>
+<div id="view"></div>
+<script src="/config.js"></script>
+<script type="module" src="/js/main.js"></script>
 </body>
 </html>

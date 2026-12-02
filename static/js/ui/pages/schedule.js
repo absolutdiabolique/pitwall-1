@@ -1,0 +1,75 @@
+// /schedule : today's nine races, the live one, the next countdown and the season so far.
+import { S, on, phase, serverNow } from "../../store.js";
+import { getData, want } from "../../net.js";
+import * as C from "../components.js";
+import { esc, hhmm, countdown, cap, raceTime, seasonName, carLabel } from "../../fmt.js";
+import { page, sampleNote, teamColor, loading, errorBox } from "./common.js";
+
+const TYPE_META = { classic: "4.73 km · the original track", power: "Long straights, big stops", technical: "Tight and twisty", flowing: "Fast sweepers",
+  street: "Walls close, 25 m corners", mixed: "A bit of everything" };
+
+export async function mount(el) {
+  const main = page(el, loading());
+  const release = want();
+  let sched, sample = false, season = null, results = {};
+  try { const r = await getData("/api/schedule", "schedule.json"); sched = r.data; sample = r.sample; } catch (e) { main.innerHTML = errorBox(e); return release; }
+  const races = sched.races || [];
+  if (sample && sched.now) { const d = Math.round((Date.now() / 1000 - sched.now) / 5400) * 5400; /* keep fixture times on the 90-minute grid */ for (const r of races) { r.quali_at += d; r.reveal_at += d; } sched.now += d; }
+  const now0 = sched.now || Date.now() / 1000;
+  const done = races.filter((r) => r.quali_at + 75 * 60 < now0);
+  await Promise.all(done.map((r) => getData("/api/results?race=" + r.race_id, `results/${r.race_id}.json`).then((x) => { results[r.race_id] = x.data.results || x.data; }).catch(() => {})));
+  try { season = (await getData("/api/standings", "standings.json")).data; } catch {}
+
+  const render = () => {
+    const s = S.latest, now = serverNow(), ph = phase(s);
+    const liveId = s && s.race && s.race.race_id && ["quali", "grid", "race"].includes(ph) ? s.race.race_id : null;
+    const next = races.find((r) => r.quali_at > now);
+    const top3 = s ? s.cars.filter((c) => c.pos).sort((a, b) => a.pos - b.pos).slice(0, 3) : [];
+    const liveRace = races.find((r) => r.race_id === liveId);
+    const hero = liveRace || (s && ph === "race" && !s.race) ? `<a class="live" href="/" aria-label="Watch the race live">
+        <div class="live__map">${S.track ? `<svg viewBox="0 0 160 100" aria-hidden="true"><path d="${C.trackPath(S.track.centerline)}"/></svg>` : ""}</div>
+        <div class="live__tl">${C.chip("live")}<span class="chip chip--lg" style="background:var(--glass)">${ph === "race" && s.race ? `LAP ${s.race.lap} / ${s.race.laps_total}` : esc(ph.toUpperCase())}</span>${s && s.sc && s.sc.on ? C.chip("sc") : ""}</div>
+        <div class="live__bl"><div><h1>Race ${liveRace ? races.indexOf(liveRace) + 1 + " · " + esc(cap(liveRace.type)) : "· Classic"}</h1><div class="muted">${S.track ? (S.track.length / 1000).toFixed(2) + " km · " : ""}${s ? s.cars.length + " cars" : ""}</div></div>
+        <div class="live__mini">${top3.map((c) => `<div class="mr" style="${C.teamStyle(c.color)}"><span class="p">${c.pos}</span><i class="tick"></i><span class="n">${C.carName(c)}</span><span class="g">${c.pos === 1 ? "Leader" : "+" + (c.lead ?? 0).toFixed(1)}</span></div>`).join("")}</div></div></a>`
+      : `<div class="live live--idle"><div class="live__bl"><div><h1>No race on track</h1><div class="muted">${next ? "Qualifying for race " + (races.indexOf(next) + 1) + " starts at " + hhmm(next.quali_at) + " PST" : "Racing resumes at 08:00 PST"}</div></div></div></div>`;
+    const nextCard = next ? `<aside class="card card--pad nextrace">
+        <div class="row-between"><span class="label">Next race</span>${C.chip(next.type.toUpperCase())}</div>
+        <div><div class="countdown">${countdown(next.quali_at - now)}<small>to qualifying</small></div><div class="muted" style="margin-top:6px">Race ${races.indexOf(next) + 1} · ${hhmm(next.quali_at)} PST</div></div>
+        <div class="timeline">
+          ${[["Track revealed", next.reveal_at], ["Qualifying · #1 cars, 15 min", next.quali_at], ["Grid forms", next.quali_at + 900], ["Lights out · 50 laps", next.quali_at + 1080]]
+            .map(([t, at]) => `<span class="dot${at <= now ? " dot--on" : ""}"></span><span class="${at <= now ? "past" : ""}">${t}</span><span class="t">${hhmm(at)}</span>`).join("")}
+        </div>
+        ${S.auth.user ? `<button class="btn btn--primary" data-setup>Edit setup for race ${races.indexOf(next) + 1}</button>` : `<a class="btn btn--primary" href="/rules">Enter a bot</a>`}
+        <div class="note">Uploads and setup changes are open in the break; setup locks when qualifying starts.</div></aside>`
+      : `<aside class="card card--pad nextrace"><span class="label">Next race</span><b style="font-size:20px">Tomorrow, 08:00 PST</b><span class="muted">The day's schedule is published at midnight.</span></aside>`;
+    const cards = races.map((r, i) => {
+      const res = results[r.race_id], live = r.race_id === liveId, isNext = next && r.race_id === next.race_id;
+      const status = live ? `<span class="st live">LIVE${ph === "race" && s.race ? " · LAP " + s.race.lap : ""}</span>` : res ? `<span class="st">FINISHED</span>` : isNext ? `<span class="st next">NEXT</span>` : r.quali_at < now ? `<span class="st">DONE</span>` : `<span class="st">LATER</span>`;
+      const revealed = r.reveal_at <= now;
+      const map = live && S.track ? C.trackMap(S.track.centerline, `${cap(r.type)} track`) : !res && !revealed ? `<div class="trackmap trackmap--hidden">Revealed at ${hhmm(r.reveal_at)}</div>` : "";
+      const win = res && res.rows && res.rows[0];
+      const lead = live && s ? s.cars.find((c) => c.pos === 1) : null;
+      const runner = res && res.rows && res.rows[1];
+      return `<a class="rc card${live ? " card--on" : ""}" href="${res ? "/race/" + r.race_id : live ? "/" : "#"}"${!res && !live ? ' aria-disabled="true" tabindex="-1"' : ""}>
+        <div class="row-between"><span class="rc__tm">${hhmm(r.quali_at)}</span>${status}</div>${map}
+        <div><div class="rc__ty">${esc(cap(r.type))}</div><div class="muted rc__meta">${esc(r.type === "classic" ? TYPE_META.classic : res && res.length_km ? res.length_km + " km" : TYPE_META[r.type] || "")}</div></div>
+        ${win ? `<div class="rc__win" style="${C.teamStyle(teamColor(win.owner))}"><i class="tick"></i><b>${esc(carLabel(win.car))}</b> won${runner && runner.time != null && win.time != null ? ` by ${(runner.time - win.time).toFixed(1)} s` : ""}</div>` : ""}
+        ${lead ? `<div class="rc__win" style="${C.teamStyle(lead.color)}"><i class="tick"></i><b>${esc(carLabel(lead))}</b> leads</div>` : ""}
+      </a>`;
+    }).join("");
+    const cons = season && season.constructors ? season.constructors.slice(0, 3) : [];
+    main.innerHTML = `<section class="hero">${hero}${nextCard}</section>
+      <section class="sec"><div class="sech"><h2>Today</h2><span class="muted">${races.length} races, ${races.length ? hhmm(races[0].quali_at) + " to " + hhmm(races[races.length - 1].quali_at) : ""} PST · each track is revealed when the break before it starts</span>${sampleNote(sample)}</div>
+        <div class="sched">${cards || '<div class="empty">No races scheduled today.</div>'}</div></section>
+      ${cons.length ? `<section class="sec"><div class="sech"><h2>${esc(seasonName(season.season))}</h2><span class="muted">after ${(season.races || []).length} races</span><span class="sp"></span><a href="/standings">Full standings</a></div>
+        <div class="season">${cons.map((t) => `<a class="sc2 card" href="/team/${encodeURIComponent(t.name)}" style="${C.teamStyle(teamColor(t.name))}"><span class="sc2__pos">${t.pos}</span><i class="tick tick--lg"></i><span class="sc2__nm">${esc(t.name)}</span><span class="sc2__pts">${t.points}<small>pts</small></span></a>`).join("")}</div></section>` : ""}`;
+  };
+  render();
+  main.addEventListener("click", (e) => {
+    if (e.target.closest("[data-setup]")) import("../account.js").then((m) => m.openSetup());
+    const a = e.target.closest('a[aria-disabled="true"]'); if (a) e.preventDefault();
+  });
+  const iv = setInterval(render, 1000);
+  const off = on("track", render);
+  return () => { clearInterval(iv); off(); release(); };
+}

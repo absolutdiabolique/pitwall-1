@@ -1,0 +1,61 @@
+{
+ "now": 1796165520.0,
+ "races": [
+  {
+   "race_id": "2026-12-01-0800",
+   "quali_at": 1796140800.0,
+   "reveal_at": 1796139300.0,
+   "type": "flowing"
+  },
+  {
+   "race_id": "2026-12-01-0930",
+   "quali_at": 1796146200.0,
+   "reveal_at": 1796144700.0,
+   "type": "technical"
+  },
+  {
+   "race_id": "2026-12-01-1100",
+   "quali_at": 1796151600.0,
+   "reveal_at": 1796150100.0,
+   "type": "power"
+  },
+  {
+   "race_id": "2026-12-01-1230",
+   "quali_at": 1796157000.0,
+   "reveal_at": 1796155500.0,
+   "type": "street"
+  },
+  {
+   "race_id": "2026-12-01-1400",
+   "quali_at": 1796162400.0,
+   "reveal_at": 1796160900.0,
+   "type": "classic"
+  },
+  {
+   "race_id": "2026-12-01-1530",
+   "quali_at": 1796167800.0,
+   "reveal_at": 1796166300.0,
+   "type": "mixed"
+  },
+  {
+   "race_id": "2026-12-01-1700",
+   "quali_at": 1796173200.0,
+   "reveal_at": 1796171700.0,
+   "type": "technical"
+  },
+  {
+   "race_id": "2026-12-01-1830",
+   "quali_at": 1796178600.0,
+   "reveal_at": 1796177100.0,
+   "type": "power"
+  },
+  {
+   "race_id": "2026-12-01-2000",
+   "quali_at": 1796184000.0,
+   "reveal_at": 1796182500.0,
+   "type": "flowing"
+  }
+ ],
+ "phase": "race",
+ "revealed": "2026-12-01-1400"
+}

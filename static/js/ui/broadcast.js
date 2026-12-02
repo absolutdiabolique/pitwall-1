@@ -1,0 +1,330 @@
+// "/" : the live broadcast. The 3D view fills the screen; these are the thin overlays on top:
+// timing tower, event banner, battle panel, selected-car card, camera picker, start lights / quali sheet,
+// and on phones the top-3 strip plus a bottom sheet.
+import { S, on, select, selectedCar, multiCar, phase, serverNow, myCars } from "../store.js";
+import { want } from "../net.js";
+import * as C from "./components.js";
+import { esc, lap, gap as fmtGap, countdown, kmh, pct, tyreName, carParts, carLabel, hhmm, cap, inkFor } from "../fmt.js";
+import { v3ready } from "../three/boot.js";
+import { setMap } from "../map2d.js";
+import { openScript, openLogin } from "./account.js";
+
+const MOBILE = matchMedia("(max-width: 760px)");
+const CAMS = [["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["cockpit", "Onboard"], ["heli", "Heli"], ["map", "Map"]];
+const ROW_H = 24;
+
+export async function mount(el) {
+  const release = want();
+  const subs = [];
+  const v3 = await v3ready();
+  document.getElementById("stage").hidden = false;
+  let cam = "auto";
+  const setCamMode = (k) => {
+    cam = k;
+    if (k === "map") { v3 && v3.set3d(false); setMap(true); }
+    else { setMap(false); if (v3) { v3.set3d(true); v3.setCam(k); } }
+    camBar.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cam === k)));
+  };
+
+  el.innerHTML = `<div class="bc">
+    <div class="bc__scrim"></div>
+    <div class="bc__tower glass" id="tower"></div>
+    <div class="bc__banner" id="banner"></div>
+    <div class="bc__center" id="center"></div>
+    <div class="bc__battle glass" id="battle" hidden></div>
+    <div class="bc__card glass" id="card" hidden></div>
+    <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera">${CAMS.map(([k, n]) => `<button data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}</div>
+    <div class="bc__credit">Car model: “F1 2022” by <a href="https://sketchfab.com/3d-models/f1-2022-freedownload-e3b0f2bfb00d42c98945385a5506141b" target="_blank" rel="noopener">timo74</a> · CC BY 4.0</div>
+    <div class="bc__mtop glass" id="mtop"></div>
+    <div class="sheet bc__sheet" id="sheet"><button class="sheet__handle" aria-label="Expand or collapse"></button>
+      <div class="sheet__tabs" role="tablist"><button data-tab="car" role="tab">Car</button><button data-tab="standings" role="tab">Standings</button><button data-tab="rc" role="tab">Race control</button></div>
+      <div class="sheet__body" id="sheetbody"></div></div>
+  </div>`;
+  const $ = (id) => el.querySelector("#" + id);
+  const camBar = $("cam");
+  camBar.addEventListener("click", (e) => { const b = e.target.closest("[data-cam]"); if (b) setCamMode(b.dataset.cam); });
+  setCamMode(v3 ? "auto" : "map");
+
+  // ---------------------------------------------------------------- tower
+  const towerEl = $("tower");
+  let towerMode = "int", collapsed = MOBILE.matches ? false : localStorage.getItem("pw_tower") === "min";
+  const rowEls = new Map(), flashes = new Map();
+  towerEl.innerHTML = `<div class="tower__head" id="twh"></div><div class="tower__list" id="twl"></div><div id="twt"></div>`;
+  const twl = $("twl"), twh = $("twh"), twt = $("twt");
+  towerEl.addEventListener("click", (e) => {
+    const m = e.target.closest("[data-mode]");
+    if (m) { towerMode = m.dataset.mode; return paint(); }
+    if (e.target.closest("[data-collapse]")) { collapsed = !collapsed; try { localStorage.setItem("pw_tower", collapsed ? "min" : ""); } catch {} return paint(); }
+    const r = e.target.closest(".trow[data-id]");
+    if (r) pick(+r.dataset.id);
+  });
+  function pick(id) { select(id, "user"); if (v3 && v3.director) { v3.director.hold = performance.now() + 15000; v3.director.until = 0; } }
+  subs.push(on("flash", ({ id, dir }) => flashes.set(id, { dir, at: performance.now() })));
+
+  function gapHTML(c, i, rows, inQ) {
+    if (c.retired) return C.chip("OUT", "alert");
+    if (inQ) return c.best != null ? lap(c.best) : "";
+    if (c.inPit || (c.st && c.st !== "track")) return C.chip("pit");
+    if (i === 0) return towerMode === "tyres" ? `${c.age ?? "–"} L` : "Leader";
+    if (towerMode === "tyres") return `${c.age ?? "–"} L`;
+    if (c.lapsDown >= 1) return fmtGap(0, c.lapsDown);
+    return fmtGap(towerMode === "leader" ? c.lead : c.int);
+  }
+  function battlePair(rows) {
+    const sel = rows.find((c) => c.id === S.selected);
+    if (!sel) return null;
+    const i = rows.indexOf(sel);
+    const ahead = rows[i - 1], behind = rows[i + 1];
+    if (ahead && sel.int != null && sel.int < 1.0 && !sel.lapsDown) return [sel, ahead];
+    if (behind && behind.int != null && behind.int < 1.0 && !behind.lapsDown) return [behind, sel];
+    return null;
+  }
+
+  function paint() {
+    const s = S.latest;
+    if (!s) { towerEl.hidden = true; return; }
+    const ph = phase(s), inQ = ph === "quali";
+    const rows = s.cars.filter((c) => c.pos != null).sort((a, b) => a.pos - b.pos);
+    if (inQ) rows.sort((a, b) => (a.best ?? 1e9) - (b.best ?? 1e9));
+    const pair = battlePair(rows);
+    const mine = new Set(myCars().map((c) => c.id));
+    const fastest = Math.min(...rows.map((c) => c.best ?? 1e9));
+    towerEl.hidden = false;
+    towerEl.classList.toggle("tower--collapsed", collapsed);
+    towerEl.classList.add("tower");
+    const sc = s.sc && s.sc.on;
+    twh.className = "tower__head" + (sc && collapsed ? " tower__head--sc" : "");
+    const head = collapsed
+      ? (sc ? `<span>SC</span>` : `<span class="label">${inQ ? "QUALI" : "LAP " + (s.race?.lap ?? rows[0]?.laps ?? "")}</span>`) + `<button class="btn--icon btn" data-collapse aria-label="Expand timing tower">${C.icon.chevronR}</button>`
+      : `<div class="seg" role="group" aria-label="Tower shows">${[["int", "INT"], ["leader", "LEADER"], ["tyres", "TYRES"]].map(([k, n]) => `<button data-mode="${k}" class="${towerMode === k ? "on" : ""}">${n}</button>`).join("")}</div><button class="btn btn--icon" data-collapse aria-label="Collapse timing tower">${C.icon.chevronL}</button>`;
+    if (twh._h !== head) { twh.innerHTML = head; twh._h = head; }
+    let list = rows;
+    if (MOBILE.matches) list = rows.filter((c, i) => i < 3 || mine.has(c.id) || c.id === S.selected);
+    twl.style.height = list.length * ROW_H + "px";
+    const seen = new Set(), now = performance.now();
+    list.forEach((c, i) => {
+      seen.add(c.id);
+      const [o, n] = carParts(c);
+      const f = flashes.get(c.id), fl = f && now - f.at < 1600 ? f.dir : "";
+      const cls = [mine.has(c.id) && "own", c.id === S.selected && "sel", pair && pair.some((p) => p.id === c.id) && "battle", (c.lapsDown >= 1 || c.retired) && "out", c.best === fastest && fastest < 1e9 && inQ && "fastest", fl].filter(Boolean).join(" ");
+      const html = C.towerRow({ id: c.id, pos: inQ ? i + 1 : c.pos, color: c.color, owner: o, num: multiCar() || c.human ? n : "", gapHTML: gapHTML(c, i, rows, inQ),
+        tyre: c.tyre, soc: c.bat, deploying: c.deploying || (c.ers > 100), drs: c.drsOpen || c.drs > 40 ? "on" : c.drs_available ? "avail" : "", cls });
+      let r = rowEls.get(c.id);
+      if (!r) { r = document.createElement("div"); r.style.transform = `translateY(${i * ROW_H}px)`; twl.append(r); rowEls.set(c.id, r); }
+      if (r._h !== html) { r.innerHTML = html; r._h = html; }
+      const ty = `translateY(${i * ROW_H}px)`;
+      if (r.style.transform !== ty) r.style.transform = ty;
+      r.className = "tower__slot";
+    });
+    for (const [id, r] of rowEls) if (!seen.has(id)) { r.remove(); rowEls.delete(id); }
+    // team points (v1 style, live): only when players run several cars
+    let foot = "";
+    if (!collapsed && !MOBILE.matches && multiCar() && rows.length) {
+      foot = `<div class="tower__foot"><span>${esc(s.race?.type ? cap(s.race.type) : "Classic")} · ${rows.length} cars</span><span>${s.weather && s.weather.wetness > 0.05 ? "wet " + pct(s.weather.wetness) + "%" : ""}</span></div>`;
+    }
+    if (twt._h !== foot) { twt.innerHTML = foot; twt._h = foot; }
+    paintBattle(pair);
+  }
+
+  // ---------------------------------------------------------------- battle panel
+  const battleEl = $("battle");
+  let battleSince = new Map();
+  function paintBattle(pair) {
+    if (!pair || MOBILE.matches || phase() !== "race") { battleEl.hidden = true; return; }
+    const [chaser, held] = pair;
+    const key = chaser.id + ">" + held.id;
+    if (!battleSince.has(key)) battleSince = new Map([[key, { at: performance.now(), g0: chaser.int }]]);
+    const b = battleSince.get(key), secs = (performance.now() - b.at) / 1000;
+    const trend = secs > 8 && b.g0 != null && chaser.int != null ? b.g0 - chaser.int : 0;
+    const side = (c, right) => {
+      const [o, n] = carParts(c);
+      const name = `${esc(o)} ${multiCar() ? esc(n) : ""}`;
+      const meta = [C.tyre(c.tyre), c.age != null ? `<span>${c.age} laps</span>` : "", c.bat != null ? `<span class="meter" style="width:84px"><i style="width:${pct(c.bat)}%"></i></span><span>${pct(c.bat)}%</span>` : C.chip("v1"), c.drsOpen || c.drs > 40 ? C.chip("drs") : ""];
+      return `<div class="bt__side${right ? " r" : ""}" style="${C.teamStyle(c.color)}"><div class="bt__who">${right ? `<span class="bt__p">P${c.pos}</span>${name}${C.tick(c.color, true)}` : `${C.tick(c.color, true)}${name}<span class="bt__p">P${c.pos}</span>`}</div><div class="bt__meta">${(right ? meta.slice().reverse() : meta).join("")}</div></div>`;
+    };
+    battleEl.hidden = false;
+    battleEl.innerHTML = `<div class="bt__h"><span class="label">Battle for P${held.pos}</span><span class="label faint">${secs > 60 ? Math.round(secs / 60) + " min" : Math.round(secs) + " s"}</span></div>
+      <div class="bt__row">${side(chaser, false)}<div class="bt__gap"><b>${chaser.int != null ? chaser.int.toFixed(2) : "–"}</b><span class="${trend > 0.02 ? "good" : trend < -0.02 ? "bad" : "faint"}">${trend > 0.02 ? "closing" : trend < -0.02 ? "dropping back" : "holding"}</span></div>${side(held, true)}</div>`;
+  }
+
+  // ---------------------------------------------------------------- selected-car card
+  const cardEl = $("card");
+  const trace = { id: null, lap: null, pts: [], prev: [] };
+  function paintCard(force = false) {
+    const c = selectedCar();
+    if (!c || (MOBILE.matches && !force)) { cardEl.hidden = true; return; }
+    if (MOBILE.matches) cardEl.hidden = true;
+    if (!MOBILE.matches) cardEl.hidden = false;
+    const [o, n] = carParts(c);
+    const L = S.track ? S.track.length : 4734;
+    // speed trace for this lap (vs the last one), sampled by lap distance
+    if (trace.id !== c.id) { trace.id = c.id; trace.pts = []; trace.prev = []; trace.lap = c.laps; }
+    if (c.laps !== trace.lap) { trace.prev = trace.pts; trace.pts = []; trace.lap = c.laps; }
+    if (c.s != null) trace.pts.push([c.s / L, c.v || 0]);
+    if (trace.pts.length > 900) trace.pts.splice(0, 300);
+    const path = (pts) => pts.length > 1 ? "M" + pts.map(([u, v]) => (u * 300).toFixed(1) + " " + (56 - Math.min(1, v / 95) * 50).toFixed(1)).join(" L") : "";
+    const top = Math.max(0, ...trace.pts.map((p) => p[1]));
+    const ahead = c.pos > 1 && c.int != null ? `${fmtGap(c.int)} to P${c.pos - 1}` : c.pos === 1 ? "Leading" : "";
+    const ers = c.ers != null && c.bat != null ? `${c.ers > 5 ? "DEPLOY" : c.ers < -5 ? "HARVEST" : "HOLD"}` : "";
+    const setup = c.setup && typeof c.setup === "object" ? c.setup : null;
+    const SU = [["downforce", "DF"], ["drag", "DRAG"], ["battery", "BATT"], ["tyre", "TYRE"], ["mass", "MASS"]];
+    const mine = S.auth.user && c.owner === S.auth.user;
+    cardEl.style.cssText = C.teamStyle(c.color);
+    cardEl.innerHTML = `<div class="cc__h"><div class="cc__p">${c.pos ?? "–"}</div>${C.tick(c.color, true)}<div class="cc__nm">${esc(o)} ${multiCar() ? esc(n) : ""}<small>${esc(c.owner)} · API v${c.api || 1}${c.human ? " · hand-driven" : ""}</small></div><span class="muted cc__gap">${ahead}</span></div>
+      <div class="cc__bd">
+        <div class="cc__spd"><div><div class="cc__v">${kmh(c.v)}</div><div class="label">KM/H</div></div>
+          <div class="cc__gear">${kmh(c.v) < 5 ? "N" : Math.min(8, 1 + Math.floor(kmh(c.v) / 44))}</div>
+          <div class="cc__laps"><span class="muted">Last <b>${lap(c.last)}</b></span><span class="muted">Best <b class="good">${lap(c.best)}</b></span></div>
+          <div class="pedals" aria-label="Throttle and brake"><span><i style="height:${pct(c.thr)}%"></i></span><span><i style="height:${pct(c.brk)}%"></i></span></div></div>
+        ${c.bat != null ? `<div class="kv"><span class="kv__k">BATTERY</span><span class="meter meter--team"><i style="width:${pct(c.bat)}%"></i></span><span class="kv__v">${pct(c.bat)}% ${ers ? C.chip(ers, "ghost") : ""}</span></div>
+          <div class="kv"><span class="kv__k">ERS</span><span class="meter"><i style="width:${pct(Math.abs(c.ers || 0) / 150)}%;background:var(--text-2)"></i></span><span class="kv__v">${Math.round(c.ers || 0)} kW</span></div>`
+          : `<div class="kv"><span class="kv__k">BATTERY</span><span class="meter"></span><span class="kv__v">${C.chip("v1")} no ERS</span></div>`}
+        <div class="kv"><span class="kv__k">TYRE</span><span class="meter"><i style="width:${pct(c.wear)}%;background:var(--tc)" class="tyre--${(c.tyre || "m")[0].toUpperCase()}"></i></span><span class="kv__v">${tyreName(c.tyre)} · ${pct(c.wear)}% worn${c.age != null ? ` · ${c.age} L` : ""}</span></div>
+        ${c.dmg > 0.02 ? `<div class="kv"><span class="kv__k">DAMAGE</span><span class="meter"><i style="width:${pct(c.dmg)}%;background:var(--alert)"></i></span><span class="kv__v">${pct(c.dmg)}%</span></div>` : ""}
+        ${setup ? `<div class="cc__su" aria-label="Setup">${SU.map(([k, l]) => `<div><span class="label">${l} ${setup[k] ?? 0}</span>${C.pips(setup[k] ?? 0)}</div>`).join("")}</div>` : ""}
+        <div class="cc__tel"><div class="cc__telh"><span>Speed · this lap vs last</span><span>${kmh(top)} km/h top</span></div>
+          <svg viewBox="0 0 300 58" preserveAspectRatio="none" role="img" aria-label="Speed trace for the current lap">
+            <line x1="0" y1="14" x2="300" y2="14" class="grid"/><line x1="0" y1="34" x2="300" y2="34" class="grid"/>
+            <path d="${path(trace.prev)}" class="prev"/><path d="${path(trace.pts)}" class="cur"/></svg></div>
+        ${mine ? `<div class="cc__act"><button class="btn btn--sm" data-act="script">My script</button><span class="muted">${c.err ? '<span class="err">bot error</span>' : c.alive === false ? "bot not running" : c.ms != null ? `drive() ${(+c.ms).toFixed(2)} ms` : ""}</span></div>` : ""}
+      </div>`;
+  }
+  cardEl.addEventListener("click", (e) => { if (e.target.closest('[data-act="script"]')) openScript(); });
+
+  // ---------------------------------------------------------------- banners
+  const banners = new C.BannerStack($("banner"));
+  const carById = (id) => S.latest && S.latest.cars.find((c) => c.id === id);
+  const byName = (n) => S.latest && S.latest.cars.find((c) => c.name === n);
+  const ready = performance.now() + 2500;   // skip the backlog that arrives on connect
+  subs.push(on("events", (evs) => {
+    if (performance.now() < ready) return;
+    for (const e of evs) {
+      const b = bannerFor(e);
+      if (b) banners.push(b);
+      pushRC(e);
+    }
+  }));
+  function bannerFor(e) {
+    const k = e.kind || "", t = e.text || "", car = e.car != null ? carById(e.car) : null;
+    const color = car ? car.color : null;
+    if (k === "sc" || /SAFETY CAR/i.test(t)) return { kind: /IN THIS LAP|ending|in this lap/i.test(t) ? "sc_end" : "sc", text: t.replace(/^SAFETY CAR:?\s*/i, ""), prio: 5 };
+    if (k === "rain" || k === "weather") return { kind: "rain", text: t.replace(/^RAIN:?\s*/i, ""), prio: 3 };
+    if (k === "fastest" || /fastest lap/i.test(t)) return { kind: "fastest", text: t.replace(/^FASTEST LAP:?\s*/i, ""), prio: 3 };
+    if (k === "pit" && /stop|stationary/i.test(t)) return { kind: "pit", text: t.replace(/^PIT( STOP)?:?\s*/i, ""), prio: 2 };
+    if (k === "overtake" || k === "pass") return { kind: "pass", text: t.replace(/^OVERTAKE:?\s*/i, ""), color, prio: 3 };
+    if (k === "deploy" || k === "attack") return { kind: "deploy", text: t, color, prio: 3 };
+    if (k === "crash" || k === "contact") return { kind: "contact", text: t, prio: 4 };
+    if (k === "retired" || k === "dnf") return { kind: "retired", text: t, prio: 4 };
+    if (k === "penalty") return { kind: "penalty", text: t.replace(/^PENALTY:?\s*/i, ""), prio: 3 };
+    if (k === "start") return { kind: "start", text: t, prio: 5 };
+    if (k === "flag" || /CHEQUERED/i.test(t)) return { kind: "flag", text: t, prio: 5 };
+    if (k === "results") return { kind: "results", text: t, prio: 4 };
+    if (k === "quali" && /QUALI(FYING)? \d|QUALIFYING/.test(t)) return { kind: "quali", text: t, prio: 2 };
+    if (k === "track") return { kind: "track", text: t, prio: 2 };
+    return null;
+  }
+  subs.push(on("director", (d) => {   // the 3D director's own calls: overtakes, moments, battles
+    if (!["pass", "slide", "off", "contact", "stop"].includes(d.kind)) return;
+    const c = carById(d.id);
+    const text = d.text.replace(/^(OVERTAKE|CONTACT) · /, "");
+    banners.push({ kind: d.kind === "stop" ? "pit" : d.kind, text, color: c ? c.color : null, prio: d.kind === "contact" ? 4 : 2, hold: 4000 });
+  }));
+
+  // race control log (mobile sheet tab)
+  const rc = [];
+  function pushRC(e) { rc.unshift(e); if (rc.length > 60) rc.length = 60; if (sheetTab === "rc") paintSheet(); }
+
+  // ---------------------------------------------------------------- center: lights, countdowns, quali sheet, break card
+  const center = $("center");
+  function paintCenter() {
+    const s = S.latest, ph = phase(s), now = serverNow();
+    let html = "";
+    if (!s) html = S.conn === "offline" ? `<div class="bc__panel glass"><span class="label">Race server</span><b>Offline right now</b><span class="muted">Trying again in a few seconds.</span></div>` : "";
+    else if (ph === "grid" || (ph === "race" && S.race.at && S.race.at - now > -2 && S.race.at - now < 3600)) {
+      const left = (s.race && s.race.lights_out_at) || S.race.at ? S.race.at - now : 0;
+      const lit = left > 0 && left <= 5 ? Math.min(5, 6 - Math.ceil(left)) : 0;
+      if (left > -2) html = `<div class="bc__panel glass bc__lights">${C.lights(lit, true)}<div class="countdown">${left > 0 ? countdown(left) : "GO"}<small>${left > 0 ? "to lights out" : ""}</small></div></div>`;
+    } else if (ph === "quali" && !MOBILE.matches) {
+      const end = s.race && s.race.quali_ends_at;
+      html = end ? `<div class="bc__pill glass"><span class="chip chip--live">QUALIFYING</span><b>${countdown(end - now)}</b><span class="muted">left · #1 cars set the grid</span></div>` : "";
+    } else if (ph === "break" || ph === "overnight" || ph === "results") {
+      const nx = s.race && s.race.next;
+      const res = s.race && s.race.results;
+      const win = res && res.rows && res.rows[0];
+      html = `<div class="bc__panel glass bc__next">
+        ${win ? `<span class="label">Last race · ${esc(cap(res.type || ""))}</span><b class="bc__win">${C.tick(byName(win.car)?.color, true)}${esc(carLabel(win.car))} won</b>` : ""}
+        ${nx ? `<span class="label">Next race · ${esc(cap(nx.type))}</span><div class="countdown">${countdown(nx.quali_at - now)}<small>to qualifying</small></div><span class="muted">${hhmm(nx.quali_at)} PST · uploads and setup are open</span>` : `<span class="label">Racing resumes at 08:00 PST</span>`}
+        <div class="row"><a class="btn btn--primary btn--sm" href="/schedule">Today's schedule</a>${S.auth.user ? `<button class="btn btn--sm" data-act="script">My script</button>` : `<button class="btn btn--sm" data-act="login">Enter a bot</button>`}</div></div>`;
+    }
+    if (center._h !== html) { center.innerHTML = html; center._h = html; }
+  }
+  center.addEventListener("click", (e) => { const a = e.target.closest("[data-act]"); if (!a) return; a.dataset.act === "script" ? openScript() : openLogin(true); });
+
+  // ---------------------------------------------------------------- mobile: top strip + sheet
+  const sheet = $("sheet"), sheetBody = $("sheetbody");
+  let sheetTab = "standings", sheetOpen = false;
+  sheet.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-tab]");
+    if (t) { sheetTab = t.dataset.tab; sheetOpen = true; paintSheet(); }
+    if (e.target.closest(".sheet__handle")) { sheetOpen = !sheetOpen; paintSheet(); }
+    const r = e.target.closest(".trow[data-id]");
+    if (r) { pick(+r.dataset.id); sheetTab = "car"; paintSheet(); }
+  });
+  function paintSheet() {
+    sheet.classList.toggle("is-open", sheetOpen);
+    sheet.querySelectorAll("[data-tab]").forEach((b) => { b.classList.toggle("on", b.dataset.tab === sheetTab); b.setAttribute("aria-selected", String(b.dataset.tab === sheetTab)); });
+    const s = S.latest;
+    if (!s) { sheetBody.innerHTML = ""; return; }
+    let html = "";
+    if (sheetTab === "standings") {
+      const mine = new Set(myCars().map((c) => c.id));
+      html = s.cars.filter((c) => c.pos != null).sort((a, b) => a.pos - b.pos).map((c, i, rows) => {
+        const [o, n] = carParts(c);
+        return C.towerRow({ id: c.id, pos: c.pos, color: c.color, owner: o, num: multiCar() ? n : "", gapHTML: gapHTML(c, i, rows, phase() === "quali"), tyre: c.tyre, soc: c.bat, drs: c.drsOpen || c.drs > 40 ? "on" : "", cls: [mine.has(c.id) && "own", c.id === S.selected && "sel"].filter(Boolean).join(" ") });
+      }).join("");
+    } else if (sheetTab === "car") {
+      paintCard(true);
+      html = `<div class="bc__mcard">${cardEl.innerHTML}</div>`;
+    } else {
+      html = rc.length ? `<ul class="rclog">${rc.map((e) => `<li class="k-${esc(e.kind)}">${esc(e.text)}</li>`).join("")}</ul>` : `<div class="empty">Race control messages show up here.</div>`;
+    }
+    if (sheetBody._h !== html) { sheetBody.innerHTML = html; sheetBody._h = html; }
+  }
+  const mtop = $("mtop");
+  function paintMobileTop() {
+    const s = S.latest;
+    if (!s || !MOBILE.matches) { mtop.innerHTML = ""; return; }
+    const lapTxt = s.race && s.race.lap ? `L${s.race.lap}<span class="muted">/${s.race.laps_total || 50}</span>` : esc(cap(phase(s)));
+    const html = `<span>${lapTxt}</span><span class="flag${s.sc && s.sc.on ? " flag--sc" : ""}"></span><span class="muted">${s.weather && s.weather.rain > 0.1 ? "Rain" : "Dry"}</span>`;
+    if (mtop._h !== html) { mtop.innerHTML = html; mtop._h = html; }
+  }
+
+  // ---------------------------------------------------------------- tick
+  let t1 = 0;
+  const tick = () => {
+    const now = performance.now();
+    if (now - t1 < 120) return; t1 = now;
+    paint(); paintCenter(); paintMobileTop();
+    if (MOBILE.matches) { if (sheetTab !== "rc") paintSheet(); } else paintCard();
+  };
+  subs.push(on("snap", tick));
+  subs.push(on("select", () => { t1 = 0; tick(); }));
+  subs.push(on("conn", () => { t1 = 0; tick(); }));
+  const iv = setInterval(() => { t1 = 0; tick(); }, 500);
+  const onKey = (e) => {
+    if (e.target.closest("input, textarea, select") || C.modalOpen() || S.driving) return;
+    const k = { "1": "auto", "2": "chase", "3": "tv", "4": "cockpit", "5": "heli", "m": "map" }[e.key];
+    if (k) setCamMode(k);
+    if (e.key === "t") { collapsed = !collapsed; paint(); }
+  };
+  window.addEventListener("keydown", onKey);
+  tick(); paintSheet();
+
+  return () => {
+    release(); subs.forEach((f) => f()); clearInterval(iv); banners.clear();
+    window.removeEventListener("keydown", onKey);
+    if (v3) v3.set3d(false);
+    setMap(false);
+    document.getElementById("stage").hidden = true;
+  };
+}
