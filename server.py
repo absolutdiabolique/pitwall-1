@@ -582,6 +582,7 @@ class Car:
         self.box_timer = 0.0
         self.ghost = True
         self.stuck = 0.0
+        self._rail_key = None   # (pit_u, blend, slot, track) the pit-lane pose was last computed for
         self.lane_still = 0.0   # seconds stopped in the pit lane with nothing in the way
         self.lane_push = False  # the marshals are pushing this car along the lane
         self.a_long = 0.0
@@ -1002,13 +1003,18 @@ class Car:
     def _move_on_rails(self, dt):
         prev_s = self.s
         self.pit_u = min(self.pit_u + self.pit_v * dt, track.pit_len)
-        old = (self.x, self.y, self.h)
-        self._pose_from_pit()
-        if self.pit_v < 0.1:
-            self.h = old[2]
-        self.vx = (self.x - old[0]) / dt
-        self.vy = (self.y - old[1]) / dt
-        self.omega = wrap_angle(self.h - old[2]) / dt
+        key = (self.pit_u, self.pit_blend, self.slot, id(track))
+        if key == self._rail_key:            # standing still in the lane or the box: same pose as last tick
+            self.vx = self.vy = self.omega = 0.0
+        else:
+            old = (self.x, self.y, self.h)
+            self._pose_from_pit()
+            if self.pit_v < 0.1:
+                self.h = old[2]
+            self.vx = (self.x - old[0]) / dt
+            self.vy = (self.y - old[1]) / dt
+            self.omega = wrap_angle(self.h - old[2]) / dt
+            self._rail_key = key
         self.drs = 0.0
         self.sliding = False
         self.surface = "asphalt"
@@ -1824,6 +1830,7 @@ class Sim:
                         u = (car.s - track.pit_entry_s) % L
                         if u < 25 and car.lat < 4.0 and abs(wrap_angle(car.h - track.hd[car.idx])) < 1.0:
                             car.status = "pit_in"
+                            car._rail_key = None
                             car.speeding_tier = 0
                             car.pit_u = u
                             car.pit_blend = car.lat
@@ -2019,9 +2026,10 @@ def load_json(path, default):
 
 
 def save_json(path, obj):
+    body = json.dumps(obj, separators=(",", ":"))   # dumps (not dump) uses the C encoder: ~10x less CPU
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(obj, f, indent=1)
+        f.write(body)
     os.replace(tmp, path)
 
 
