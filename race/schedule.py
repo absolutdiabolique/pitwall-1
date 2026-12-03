@@ -119,12 +119,15 @@ class LaunchSchedule:
             q += EVERY_MIN * 60
             i += 1
         self.slot = self.extra[0]
+        self.by_date = {}                    # a long non-stop run is hundreds of slots: look them up by day
+        for s in self.extra:
+            self.by_date.setdefault(local_date(s["quali_at"]), []).append(s)
 
     def day(self, date=None):
         d = date or local_date(self.launch_at)
         last = self.extra[-1]["quali_at"]
         out = [s for s in day(d) if s["quali_at"] >= last + EVERY_MIN * 60 or s["quali_at"] <= self.launch_at - EVERY_MIN * 60]
-        out += [s for s in self.extra if local_date(s["quali_at"]) == d]
+        out += self.by_date.get(d, [])
         return sorted(out, key=lambda s: s["quali_at"])
 
     @property

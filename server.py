@@ -2572,9 +2572,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/schedule":   # today's races: types only; a track itself is only public once revealed
             from race import schedule as SCHED
             now = SIM.clock()
-            sch = d.schedule if d is not None and hasattr(d.schedule, "slots") else None
+            sch = d.schedule if d is not None and hasattr(d.schedule, "day") else None
+            rows = list(sch.day(SCHED.local_date(now)) if sch else SCHED.day(SCHED.local_date(now)))
+            nxt = sch.next_slot(now) if sch is not None and hasattr(sch, "next_slot") else None
+            if nxt and all(r["race_id"] != nxt["race_id"] for r in rows):
+                rows.append(nxt)             # late evening: tomorrow's first race is the next one
             out = []
-            for sl in (sch.slots if sch else SCHED.day(SCHED.local_date(now))):
+            for sl in rows:
                 row = {k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type")}
                 meta = d.store.load_race(sl["race_id"], "meta") if d is not None else None
                 if meta:   # revealed: name, length and corners are public now
