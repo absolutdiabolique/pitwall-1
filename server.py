@@ -1040,9 +1040,6 @@ class Car:
                 best = self.best_lap is None or lt < self.best_lap
                 if best:
                     self.best_lap = lt
-                if SIM.phase == "quali" and SIM.quali_cur == self.name and self.name not in SIM.quali and self.flying:
-                    SIM.quali[self.name] = lt
-                    event("quali", "QUALI %s: %s" % (self.name, fmt_time(lt)), car=self.id)
                 event("lap", "%s lap %d — %s%s" % (self.name, self.laps, fmt_time(lt), " (PB)" if best else ""), car=self.id)
             elif all(self.cp):
                 self.laps += 1
@@ -1352,12 +1349,7 @@ class Sim:
         self.rate = 1.0
         self.start_at = 0.0     # wall-clock time of the next start (boxed / gridded cars wait until then)
         self.phase = "race"     # race | quali | grid
-        self.quali = {}         # car name -> qualifying lap time
-        self.quali_end = 0.0    # (unused since single-car quali)
-        self.quali_order = []   # single-car qualifying run order
-        self.quali_cur = None   # car currently on its qualifying run
-        self.quali_t0 = 0.0     # sim time that run started
-        self.quali_tried = set()
+        self.quali = {}         # car name -> qualifying lap time (no director: practice / tools)
         self.timing = Timing(L)    # 50 m timing points: real time gaps between cars
         self.rules = "practice"     # "race" turns on race rules (legacy v1 pit crew, DRS gating, SC, ...)
         self.director = None        # race/director.py runs the race day (None = old endless race / tools)
@@ -1387,52 +1379,6 @@ class Sim:
             save_json(SLOTS_FILE, SLOTS)
         return slot
 
-    def start_quali(self, at):
-        """Qualifying: reset everything, every car leaves its (permanent) box at `at`, does an out-lap and one
-        timed lap. Then the grid forms in time order and the race starts with everyone launching together."""
-        with self.lock:
-            STATS.clear()
-            for c in self.cars.values():
-                c.slot = self.free_slot(c.name) if SLOTS.get(c.name) is None else SLOTS[c.name]
-                self._reset_car(c)
-                c.put_in_box(first=True, wait=0.0)
-            self.quali = {}
-            owners = sorted({c.owner for c in self.cars.values()})
-            self.quali_order = self.rng.sample(owners, len(owners))   # one run per PLAYER; their time counts for all 3 cars
-            self.quali_cur = None
-            self.quali_tried = set()
-            self.phase = "quali"
-            self.start_at = at
-            self.quali_end = self.t + 420.0 + max(0.0, at - self.clock()) * self.speed
-        save_stats()
-        event("quali", "QUALIFYING: one car per player, out-lap + one flying lap; that time sets all 3 of their cars")
-
-    def quali_tick(self, cars):
-        """Single-car qualifying: one car at a time on an empty track (out-lap + one timed lap), then the next."""
-        cur = self.cars.get(self.quali_cur) if self.quali_cur else None
-        if cur is not None and cur.name not in self.quali and self.t - self.quali_t0 < 260.0:
-            return
-        if cur is not None:
-            if cur.status != "boxed":
-                cur.put_in_box(wait=0.0)
-            if cur.name in self.quali:                       # same script on all 3 cars -> same time for all 3
-                for c in self.team(cur.owner):
-                    self.quali.setdefault(c.name, self.quali[cur.name])
-        owners = {c.owner for c in self.cars.values()}
-        nxt = next((o for o in self.quali_order + sorted(owners) if o in owners and o not in self.quali_tried), None)
-        if nxt is None:
-            self.quali_cur = None
-            self.form_grid(cars)
-            return
-        if nxt not in self.quali_order:
-            self.quali_order.append(nxt)                     # joined during qualifying
-        self.quali_tried.add(nxt)
-        car = self.team(nxt)[0]
-        self.quali_cur = car.name
-        self.quali_t0 = self.t
-        car.box_timer = 0.0
-        event("quali", "QUALI: %s out on track for %s (%d/%d)" % (car.name, nxt, len(self.quali_tried), len(owners)), car=car.id)
-
     def _reset_car(self, c):
         c.laps = 0
         c.tyre_laps0 = 0
@@ -1447,11 +1393,12 @@ class Sim:
         c.grid_hold = False
         c.flying = False
 
-    def form_grid(self, cars, order=None):
+    def form_grid(self, cars, order=None, times=None):
         """Line everyone up behind the start line (2 wide, staggered) and hold them. Qualifying order
-        unless an explicit order is given."""
+        (`times`: car name -> lap) unless an explicit order is given."""
+        times = self.quali if times is None else times
         if order is None:
-            order = sorted(cars, key=lambda c: (self.quali.get(c.name, 1e9), c.owner, c.num))
+            order = sorted(cars, key=lambda c: (times.get(c.name, 1e9), c.owner, c.num))
         STATS.clear()
         for i, c in enumerate(order):
             s0 = (L - 14.0 - 9.0 * i) % L
@@ -1473,36 +1420,8 @@ class Sim:
             c.dist = -(L - s0) if s0 > L / 2 else s0   # distance from the start line, so standings start in grid order
         self.phase = "grid"
         self.start_at = math.ceil((self.clock() + 45.0) / 300.0) * 300.0   # lights out on the next 5-minute mark
-        event("grid", "GRID: " + ", ".join("P%d %s %s" % (i + 1, c.name, fmt_time(self.quali[c.name]) if c.name in self.quali else "no time")
+        event("grid", "GRID: " + ", ".join("P%d %s %s" % (i + 1, c.name, fmt_time(times[c.name]) if c.name in times else "no time")
                                            for i, c in enumerate(order)))
-
-    def grid_start(self, at):
-        """Reset every lap count, shuffle all cars into random permanent pit boxes, and hold them
-        there until wall-clock time `at`, when they all leave at once."""
-        with self.lock:
-            cars = list(self.cars.values())
-            boxes = self.rng.sample(range(track.max_boxes), len(cars))
-            SLOTS.clear()
-            for c, b in zip(cars, boxes):
-                c.slot = b
-                SLOTS[c.name] = b
-            save_json(SLOTS_FILE, SLOTS)
-            STATS.clear()
-            for c in cars:
-                c.laps = 0
-                c.last_lap = c.best_lap = None
-                c.lap_start = None
-                c.pit_stops = 0
-                c.collisions = 0
-                c.dist = 0.0
-                c.cp = [False, False, False]
-                c.put_in_box(first=True, wait=0.0)
-                c.next_tyre = "medium"
-            self.start_at = at
-        save_stats()
-        save_live()
-        event("reset", "Race control: laps reset, cars to random pit boxes, lights out at %s" %
-              time.strftime("%H:%M:%S UTC", time.gmtime(at)))
 
     def team(self, owner):
         return sorted((c for c in self.cars.values() if c.owner == owner), key=lambda c: c.num)
@@ -1729,7 +1648,7 @@ class Sim:
         """Must this boxed car stay put? (the director decides when one is running)"""
         if self.director is not None:
             return self.director.held(car) or self.clock() < self.start_at
-        return self.clock() < self.start_at or (self.phase == "quali" and self.quali_cur != car.name)
+        return self.clock() < self.start_at
 
     def lane_ahead(self, car):
         """pit_u of the nearest car ahead of `car` in the pit lane (still moving in it), or None."""
@@ -1807,8 +1726,6 @@ class Sim:
             if self.rules == "race" and self.tick_acc_ctrl():
                 self.race_rules(cars)
             now = self.clock()
-            if self.phase == "quali" and now >= self.start_at and self.director is None:   # old single-car quali
-                self.quali_tick(cars)
             if self.phase == "grid" and now >= self.start_at:
                 self.phase = "race"
                 event("start", "LIGHTS OUT — race on!")
@@ -1958,8 +1875,7 @@ class Sim:
                     "lead": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[0]) if out else 0.0),
                 })
             return {"t": round(self.t, 3), "paused": self.paused, "speed": self.speed, "rate": round(self.rate, 2), "start_at": self.start_at, "now": self.clock(), "phase": self.phase, "cars_per_player": CARS_PER_PLAYER,
-                    "quali": self.quali, "qcur": self.quali_cur, "qorder": self.quali_order,
-                    "qfly": bool(self.cars[self.quali_cur].flying) if self.quali_cur in self.cars else False, "cars": out, "sparks": [],
+                    "quali": self.director.quali if self.director is not None else self.quali, "cars": out, "sparks": [],
                     "race": self.director.snapshot() if self.director is not None else None,
                     "weather": {"rain": round(self.weather.rain(self.weather.t), 2), "wetness": round(self.weather.w, 3)} if self.weather else None,
                     "sc": {"on": self.sc_on, "ending": bool(self.sc.get("ending"))} if self.sc_on else None,
@@ -2033,7 +1949,6 @@ def save_json(path, obj):
     os.replace(tmp, path)
 
 
-GRID_RESUME = [False]
 LIVE_FIELDS = ("x", "y", "h", "vx", "vy", "status", "pit_u", "pit_v", "pit_blend", "box_timer", "s", "idx", "lat",
                "wear", "compound", "next_tyre", "damage", "ghost", "slot", "cp", "drs", "dist")
 
@@ -2051,7 +1966,7 @@ def save_live():
             d["lap_age"] = (SIM.t - c.lap_start) if c.lap_start is not None else None
             cars[c.name] = d
     save_json(LIVE_FILE, {"saved_at": time.time(), "cars": cars, "speed": SIM.speed, "paused": SIM.paused,
-                          "start_at": SIM.start_at, "phase": SIM.phase, "quali": SIM.quali})
+                          "start_at": SIM.start_at, "phase": SIM.phase})
 
 
 def restore_live(car):
@@ -2069,9 +1984,6 @@ def restore_live(car):
     if "cp" not in d:   # checkpoints already passed this lap
         car.cp = [car.s > f * L + 40 for f in (0.25, 0.5, 0.75)]
     car.ghost = True   # becomes solid again as soon as it's clear of other cars
-    if GRID_RESUME[0] and car.status == "track":   # restarted while parked on the grid: stay parked
-        car.grid_hold = True
-        car.vx = car.vy = 0.0
     if car.status != "track":
         car.status = "boxed" if car.status == "boxed" else car.status
     return True
@@ -3074,15 +2986,6 @@ class Handler(BaseHTTPRequestHandler):
                 FAILS[user] = fails + [now]
                 return self._send(401, {"error": "wrong username or password"})
             return self._send(200, new_session(user))
-        if path == "/api/admin/grid":   # end quali now: line everyone up on the times set so far
-            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
-            got = self.headers.get("Authorization", "")[7:].strip()
-            if not want or not hmac.compare_digest(got.encode(), want.encode()):
-                return self._send(403, {"error": "forbidden"})
-            with SIM.lock:
-                SIM.quali_cur = None
-                SIM.form_grid(list(SIM.cars.values()))
-            return self._send(200, {"ok": True, "start_at": SIM.start_at})
         if path == "/api/admin/results":   # {race_id, results}: replace one race's results (repairs), then rebuild standings
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             got = self.headers.get("Authorization", "")[7:].strip()
@@ -3101,7 +3004,7 @@ class Handler(BaseHTTPRequestHandler):
             tab = dd.store.rebuild(SCHED.season_id(rid))
             event("info", "Race control: results for %s corrected" % rid)
             return self._send(200, {"ok": True, "season_races": tab["races"]})
-        if path in ("/api/admin/standing_start", "/api/admin/color", "/api/admin/livery"):
+        if path in ("/api/admin/color", "/api/admin/livery"):
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             got = self.headers.get("Authorization", "")[7:].strip()
             if not want or not hmac.compare_digest(got.encode(), want.encode()):
@@ -3125,20 +3028,6 @@ class Handler(BaseHTTPRequestHandler):
                         c.color = col
                 event("info", "%s has a new colour" % who)
                 return self._send(200, {"ok": True})
-            # {back: [users]}: reset every lap count and line up a standing start in random order,
-            # those players' cars at the back. Lights out on the next 5-minute mark.
-            back = {str(u).strip().lower() for u in (data.get("back") or [])}
-            with SIM.lock:
-                SIM.quali_cur = None
-                SIM.quali = {}
-                cars = list(SIM.cars.values())
-                front = [c for c in cars if c.owner not in back]
-                rear = [c for c in cars if c.owner in back]
-                SIM.rng.shuffle(front); SIM.rng.shuffle(rear)
-                SIM.form_grid(cars, order=front + rear)
-            save_stats()
-            save_live()
-            return self._send(200, {"ok": True, "start_at": SIM.start_at, "grid": [c.name for c in front + rear]})
         if path == "/api/admin/kick":
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             got = self.headers.get("Authorization", "")[7:].strip()
@@ -3295,11 +3184,6 @@ class Handler(BaseHTTPRequestHandler):
                     if car:
                         car.put_in_box(wait=2.0)
                         event("tow", "%s reset to pit box" % car.name, car=car.id)
-                elif act == "quali":
-                    threading.Thread(target=SIM.start_quali, args=(time.time() + 10,), daemon=True).start()
-                elif act == "grid_start":
-                    at = parse_when(data.get("at", time.time() + 60))
-                    threading.Thread(target=SIM.grid_start, args=(at,), daemon=True).start()
                 elif act == "rebox_all":
                     for c in SIM.cars.values():
                         c.put_in_box(wait=1.0 + 0.8 * c.slot)
@@ -3627,15 +3511,6 @@ def main():
         save_json(SLOTS_FILE, SLOTS)
     live = load_json(LIVE_FILE, {})
     SIM.start_at = float(live.get("start_at", 0) or 0)
-    if live.get("phase") == "race":
-        SIM.quali.update(live.get("quali") or {})
-    if live.get("phase") == "quali":   # restarted mid-quali: keep the times set so far (admin can form the grid from them)
-        SIM.quali.update(live.get("quali") or {})
-    if live.get("phase") == "grid" and time.time() - live.get("saved_at", 0) < 600:   # restarted between quali and lights out
-        SIM.quali.update(live.get("quali") or {})
-        SIM.phase = "grid"
-        GRID_RESUME[0] = True
-        SIM.start_at = max(SIM.start_at, time.time() + 20.0)
     if time.time() - live.get("saved_at", 0) < 600:        # only resume positions after a quick restart
         LIVE.update(live.get("cars", {}))
         SIM.speed = clamp(num(live.get("speed", 1.0), 1.0), MIN_SPEED, MAX_SPEED)

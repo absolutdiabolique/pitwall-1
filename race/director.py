@@ -300,7 +300,6 @@ class Director:
             self.quali, self.lap_bad, self.quali_end = {}, {}, None
             sim.rules = "race"
             sim.phase = "quali"
-            sim.quali_cur = None
             from race.weather import Weather   # one weather script for the session: quali + race
             sim.weather = Weather(SCHED.seed_for("wx-" + self.slot["race_id"]),
                                   length_s=self.quali_s + self.grid_s + 75 * 60, chance=self.rain_chance,
@@ -352,7 +351,7 @@ class Director:
             order = []
             for owner in sorted(teams, key=key):
                 order += sorted(teams[owner], key=lambda c: c.num)
-            sim.form_grid(order, order=order)
+            sim.form_grid(order, order=order, times=self.quali)
             sim.start_at = sim.clock() + self.grid_s + LIGHTS_S + sim.rng.uniform(0.2, 3.0)
             for c in order:
                 c.soc = c.ers_cap                 # full battery at lights out

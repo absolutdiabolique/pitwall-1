@@ -73,6 +73,9 @@ def test_short_race_day_end_to_end():
     assert set(q["times"]) <= {"fast#1", "slow#1", "mid#1"} and len(q["times"]) >= 2
     owners = [g["owner"] for g in q["grid"]]
     assert [owners[i] for i in (0, 3, 6)] == [owners[i] for i in (1, 4, 7)] == [owners[i] for i in (2, 5, 8)]
+    grid_ev = next(e["text"] for e in S.EVENTS if e["kind"] == "grid")   # the announcement shows the quali times
+    pole = q["grid"][0]["car"].split("#")[0] + "#1"
+    assert "P1 " in grid_ev and ("no time" not in grid_ev.split(",")[0] or pole not in q["times"]), grid_ev
     # results + points
     res = d.store.load_race("2026-12-01-0800", "results")
     rows = res["rows"]

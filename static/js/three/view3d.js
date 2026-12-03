@@ -1376,7 +1376,7 @@ function updateCrews(cars, dt, now) {
     seen.add(c.id);
     cr.color = c.color || cr.color;
     cr.outT += dt;
-    const held = gridHold || (S.race.phase === "quali" && S.race.qcur && S.race.qcur !== c.name);
+    const held = gridHold;
     const stopped = inPit && v < 0.4 && d < 2.5;
     if (cr.relT < 0 && cr.backT < 0) {
       if (!cr.cued && c.st === "pit_in" && d < 45 && v > 0.4 && !held) {   // the car's arriving: tell the director
@@ -1494,13 +1494,7 @@ function runDirector(cars, now) {
     if (now > director.until) { const c = byId.get(S.selected); if (c) cutTo(c, "solo", now, 1, "", cars); }
     return;
   }
-  // phases: qualifying follows the car on its lap; the grid gets the wide shot
   const phase = S.race.phase;
-  if (phase === "quali" && S.race.qcur) {
-    const qc = cars.find((c) => c.name === S.race.qcur);
-    if (qc && (qc.id !== S.selected || now > director.until)) cutTo(qc, "quali", now, 1, qc.id !== S.selected ? `QUALIFYING · ${dname(qc)}` : "", cars);
-    return;
-  }
   // the most important fresh event wins if it outranks what we're on (or the current shot has run its minimum)
   let ev = null;
   for (const e of director.events) if (!e.used && byId.get(e.id) && (!ev || e.prio > ev.prio || (e.prio === ev.prio && e.at > ev.at))) ev = e;

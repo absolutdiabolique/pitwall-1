@@ -23,7 +23,7 @@ export const S = {
   selected: null, selBy: null,   // car id, and who picked it ("user" | "director" | "drive")
   opts: { lidar: true, hitbox: false, labels: false },
   clock: { offset: 0, rate: 1, init: false },
-  race: { at: 0, skew: 0, phase: "race", quali: {}, names: [], qcur: null, qfly: false, order: [], qlt: null, qst: null },
+  race: { at: 0, skew: 0, phase: "race", quali: {}, names: [] },
   auth: { token: null, user: null, admin: false },
   myStatus: null,
   sparks: [],                    // new sparks since the last frame (3D effects pick them up)
@@ -91,9 +91,6 @@ export function ingest(s) {
   const r2 = s.race || {};
   R.at = r2.lights_out_at ?? (r2.phase === "quali" ? r2.quali_ends_at : null) ?? s.start_at ?? 0;
   R.phase = phase(s); R.quali = s.quali || {}; R.names = s.cars.map((x) => x.name);
-  R.qcur = s.qcur || null; R.qfly = !!s.qfly; R.order = s.qorder || [];
-  const qc = s.qcur ? s.cars.find((x) => x.name === s.qcur) : null;
-  R.qlt = qc ? qc.lt : null; R.qst = qc ? qc.st : null;
 
   if (S.selected != null && !s.cars.some((x) => x.id === S.selected)) S.selected = null;
   if (S.selected == null && s.cars.length) select(s.cars[0].id, "director");
