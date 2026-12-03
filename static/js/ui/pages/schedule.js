@@ -43,7 +43,7 @@ export async function mount(el) {
             .map(([t, at, on = at <= now]) => `<span class="dot${on ? " dot--on" : ""}"></span><span class="${on ? "past" : ""}">${t}</span><span class="t">${clockAt(at)}</span>`).join("")}
         </div>
         ${S.auth.user ? `<button class="btn btn--primary" data-setup>Edit setup for race ${races.indexOf(next) + 1}</button>` : `<a class="btn btn--primary" href="/rules">Enter a bot</a>`}
-        <div class="note">Uploads and setup changes are open in the break; setup locks when qualifying starts.</div></aside>`
+        <div class="note">Setup changes are open in the break and lock when qualifying starts. Deploy a script during a session and it's queued: it goes live when the session ends.</div></aside>`
       : `<aside class="card card--pad nextrace"><span class="label">Next race</span><b style="font-size:20px">Tomorrow morning</b><span class="muted">The day's schedule is published at midnight.</span></aside>`;
     const cards = races.map((r, i) => {
       const res = results[r.race_id], live = r.race_id === liveId, isNext = next && r.race_id === next.race_id;

@@ -55,6 +55,7 @@ SLOTS_FILE = os.path.join(DATA_DIR, "slots.json")   # each car's permanent (rand
 REPLAY_DIR = os.path.join(DATA_DIR, "replay")      # full race recording: telemetry frames, events, cars, track
 SCRIPT_ARCHIVE = os.path.join(DATA_DIR, "scripts")  # every version of every uploaded bot script
 LIVE_FILE = os.path.join(DATA_DIR, "live.json")   # car positions, so a restart resumes mid-race
+QUEUE_DIR = os.path.join(DATA_DIR, "queued")         # scripts uploaded during a session: go live in the break
 MEM_DIR = os.path.join(DATA_DIR, "memory")        # API v2 bots' state["mem"] / state["team"], per player
 PORT = int(os.environ.get("PORT", "8765"))
 
@@ -2283,8 +2284,46 @@ def kick_player(user):
     event("info", "Race control: %s removed" % user)
 
 
+def queued_path(user):
+    return os.path.join(QUEUE_DIR, user + ".py")
+
+
+def queue_script(user, code):
+    """Uploaded during a session: kept (latest wins) until uploads open again, then deployed (apply_queued)."""
+    archive_script(user, code)
+    os.makedirs(QUEUE_DIR, exist_ok=True)
+    tmp = queued_path(user) + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(code)
+    os.replace(tmp, queued_path(user))
+
+
+def apply_queued():
+    """Break (or overnight): deploy every script queued during the session that just ended."""
+    d = SIM.director
+    if (d is not None and not d.uploads_open()) or not os.path.isdir(QUEUE_DIR):
+        return []
+    done = []
+    for fn in sorted(os.listdir(QUEUE_DIR)):
+        user = fn[:-3]
+        if not fn.endswith(".py") or user not in ACCOUNTS:
+            continue
+        qp = os.path.join(QUEUE_DIR, fn)
+        with open(qp) as f:
+            code = f.read()
+        os.remove(qp)                  # once only, even if deploying it fails
+        deploy_script(user, code)
+        event("reload", "%s: the script queued during the session is now live" % user)
+        done.append(user)
+    return done
+
+
 def deploy_script(user, code):
     """Write the user's script and swap it into their car immediately (first upload creates the car)."""
+    try:
+        os.remove(queued_path(user))   # a newer upload replaces anything still queued
+    except OSError:
+        pass
     archive_script(user, code)
     fp = bot_path(user)
     with open(fp, "w") as f:
@@ -2498,6 +2537,7 @@ def scan_bots():
     os.makedirs(BOT_DIR, exist_ok=True)
     while True:
         try:
+            apply_queued()
             for name in ACCOUNTS:
                 path = bot_path(name)
                 if not os.path.exists(path):
@@ -2697,9 +2737,10 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return self._send(401, {"error": "log in first"})
             if path == "/api/my/bot":
-                fp = bot_path(user)
+                fp, qp = bot_path(user), queued_path(user)
+                queued = open(qp).read() if os.path.exists(qp) else None
                 code = open(fp).read() if os.path.exists(fp) else None
-                return self._send(200, {"code": code})
+                return self._send(200, {"code": queued or code, "queued": queued is not None})
             out = {}
             for car in SIM.team(user):
                 w = car.worker
@@ -2911,8 +2952,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "log in first"})
         if path == "/api/my/bot":
             d = SIM.director
-            if d is not None and not d.uploads_open():
-                return self._send(409, {"error": "uploads are closed during a session; they open in the break after the race"})
             code = data.get("code", "")
             if not isinstance(code, str) or not code.strip():
                 return self._send(400, {"error": "empty script"})
@@ -2926,6 +2965,9 @@ class Handler(BaseHTTPRequestHandler):
             if twin:
                 event("info", "%s tried to deploy a copy of %s's script (blocked)" % (user, twin))
                 return self._send(403, {"error": "that script is a copy of another player's. Write your own: one account per person."})
+            if d is not None and not d.uploads_open():
+                queue_script(user, code)   # a session is on: it goes live the moment the session ends
+                return self._send(200, {"ok": True, "queued": True})
             deploy_script(user, code)
             return self._send(200, {"ok": True})
         if path == "/api/bets":   # {team, amount}: bet fake coins on a team winning the next race

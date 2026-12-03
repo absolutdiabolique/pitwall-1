@@ -81,7 +81,7 @@ def test_signup_upload_and_setup(server):
     src = open(os.path.join(ROOT, "examples", "v2_template.py")).read()
     code, r = post(base, "/api/my/bot", {"code": src}, tok)
     phase = get(base, "/api/schedule")["phase"]
-    assert (code == 200) == (phase in ("overnight", "break")), (code, r, phase)
+    assert code == 200 and bool(r.get("queued")) == (phase not in ("overnight", "break")), (code, r, phase)   # queued in a session
     code, r = post(base, "/api/my/setup", {"levels": {"downforce": 10, "drag": 10}}, tok)
     assert code in (400, 409)
     if phase in ("overnight", "break"):
@@ -186,3 +186,26 @@ def test_live_socket_v4_streams_less_and_decodes(server):
     assert sum(t == 2 for t, _ in v3) >= 2 and sum(t == 3 for t, _ in v3) >= 15
     full = json.loads(zlib.decompress([p for t, p in v3 if t == 2][0], -15))
     assert "cars" in full
+
+
+def test_upload_during_a_session_is_queued_then_goes_live(tmp_path, monkeypatch):
+    """Deploying while a session is on queues the script; it goes live as soon as uploads open."""
+    import server as S
+
+    class Closed:
+        phase = "race"
+        def uploads_open(self):
+            return self.phase in ("overnight", "break")
+    monkeypatch.setattr(S, "QUEUE_DIR", str(tmp_path / "queued"))
+    monkeypatch.setattr(S, "BOT_DIR", str(tmp_path / "bots"))
+    monkeypatch.setattr(S, "SCRIPT_ARCHIVE", str(tmp_path / "scripts"))
+    deployed = []
+    monkeypatch.setattr(S, "deploy_script", lambda u, c: deployed.append((u, c)))
+    monkeypatch.setitem(S.ACCOUNTS, "qtest", {})
+    d = Closed()
+    monkeypatch.setattr(S.SIM, "director", d)
+    S.queue_script("qtest", "def drive(s):\n    return {}\n")
+    S.queue_script("qtest", "def drive(s):\n    return {'throttle': 1}\n")      # latest wins
+    assert S.apply_queued() == [] and not deployed                               # still racing
+    d.phase = "break"
+    assert S.apply_queued() == ["qtest"] and deployed == [("qtest", "def drive(s):\n    return {'throttle': 1}\n")]
