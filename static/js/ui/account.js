@@ -67,43 +67,96 @@ export async function openScript() {
   if (!S.auth.user) return openLogin(false);
   let code;
   try { code = (await api("/api/my/bot")).code || (await api("/api/template")).code; } catch (e) { return toastErr(e); }
-  const color = myCars()[0]?.color;
+  scriptEditor({
+    title: `bots/${S.auth.user}.py`, code, label: "Script editor", deployLabel: "Deploy ⌘S", setup: true,
+    deploy: (src) => api("/api/my/bot", { code: src }).then(() => "deployed"),
+    log: () => {
+      const st = S.myStatus && S.myStatus.cars ? Object.values(S.myStatus.cars) : [];
+      const e1 = st.find((x) => x.err);
+      return { err: !!e1, text: e1 ? e1.err : st.flatMap((x) => x.log || []).slice(-8).join("\n") };
+    },
+  });
+}
+
+/** Practice: one car on the Classic track, all day, separate from the races (its own server; nothing is scored).
+ *  Saving here never touches your race script. */
+export async function openPractice() {
+  if (!S.auth.user) return openLogin(false);
+  let me, code;
+  try {
+    me = await api("/api/practice/me");
+    code = me.code ?? ((await api("/api/my/bot")).code || (await api("/api/template")).code);
+  } catch (e) { return toastErr(e); }
+  let car = me.car, running = me.running;
+  const stopBtn = `<button class="btn btn--ghost" data-stop ${running ? "" : "hidden"}>Stop</button>`;
+  const ed = scriptEditor({
+    title: `practice/${S.auth.user}.py`, code, label: "Practice script", deployLabel: (running ? "Restart" : "Run in practice") + " ⌘S",
+    note: `Practice runs on the Classic track all day, apart from the races: nothing here counts, and your race script isn't touched. Saving restarts your car with the new code. ${me.cars}/${me.max} cars on track; a car stops 24 h after its last save.`,
+    extra: stopBtn,
+    deploy: async (src) => {
+      await api("/api/practice/bot", { code: src });
+      running = true; ed.el.querySelector("[data-stop]").hidden = false; ed.setDeployLabel("Restart ⌘S");
+      if (!location.pathname.startsWith("/practice")) toast("Your car is on the practice track. Open Practice in the top bar to watch it.");
+      return "running";
+    },
+    log: () => {
+      if (!running) return { err: false, text: "Not running. Save to put your car on the practice track." };
+      if (!car) return { err: false, text: "Starting…" };
+      const head = `${car.status === "track" ? "On track" : car.status === "boxed" ? "In the pits" : cap1(car.status || "")} · lap ${car.laps + 1}${car.best ? " · best " + car.best.toFixed(3) + " s" : ""}${car.ms != null ? ` · drive() ${(+car.ms).toFixed(2)} ms` : ""}`;
+      return { err: !!car.err, text: car.err ? car.err : [head, ...(car.log || []).slice(-8)].join("\n") };
+    },
+  });
+  ed.el.querySelector("[data-stop]").addEventListener("click", async () => {
+    try { await api("/api/practice/stop", {}); running = false; car = null; ed.el.querySelector("[data-stop]").hidden = true; ed.setDeployLabel("Run in practice ⌘S"); ed.status("stopped"); toast("Your practice car is off the track"); }
+    catch (x) { toastErr(x); }
+  });
+  const iv = setInterval(async () => {
+    if (!document.body.contains(ed.el)) return clearInterval(iv);
+    try { const j = await api("/api/practice/me"); car = j.car; running = j.running; } catch {}
+  }, 2000);
+}
+const cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, " ");
+
+/** The code editor modal shared by the race script and the practice script. */
+function scriptEditor({ title, code, label, deployLabel, deploy, log, note = "", extra = "", setup = false }) {
+  const color = myCars()[0]?.color || "#eef1f5";   // no car yet: a neutral button (team colour once you have one)
   const m = modal(`<div class="ed" style="${teamStyle(color)}">
-    <div class="modal__h"><h2>bots/${esc(S.auth.user)}.py</h2><span class="muted ed__status"></span></div>
+    <div class="modal__h"><h2>${esc(title)}</h2><span class="muted ed__status"></span></div>
+    ${note ? `<p class="muted ed__note">${esc(note)}</p>` : ""}
     <div class="ed__body"><pre class="ed__gutter" aria-hidden="true"></pre><textarea class="ed__code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Bot script"></textarea></div>
     <pre class="ed__log" aria-label="Your bot's output"></pre>
     <p class="err" hidden></p>
-    <div class="modal__actions"><label class="btn btn--ghost">Upload .py<input type="file" accept=".py" hidden></label><button class="btn btn--ghost" data-setup>Car setup</button><button class="btn" data-close>Close</button><button class="btn btn--team" data-deploy>Deploy ⌘S</button></div></div>`, { wide: true, label: "Script editor" });
+    <div class="modal__actions"><label class="btn btn--ghost">Upload .py<input type="file" accept=".py" hidden></label>${setup ? `<button class="btn btn--ghost" data-setup>Car setup</button>` : ""}${extra}<button class="btn" data-close>Close</button><button class="btn btn--team" data-deploy>${esc(deployLabel)}</button></div></div>`, { wide: true, label });
   const ed = m.el.querySelector(".ed__code"), gut = m.el.querySelector(".ed__gutter"), status = m.el.querySelector(".ed__status"), err = m.el.querySelector(".err");
-  const log = m.el.querySelector(".ed__log");
+  const logEl = m.el.querySelector(".ed__log");
   const sync = () => { gut.textContent = Array.from({ length: ed.value.split("\n").length }, (_, i) => i + 1).join("\n"); gut.scrollTop = ed.scrollTop; };
   ed.value = code; sync(); ed.focus(); ed.setSelectionRange(0, 0);
   ed.addEventListener("input", sync);
   ed.addEventListener("scroll", () => { gut.scrollTop = ed.scrollTop; });
-  const deploy = async (src = ed.value, name = "your script") => {
-    status.textContent = "deploying…";
-    try { await api("/api/my/bot", { code: src }); status.textContent = "deployed " + new Date().toLocaleTimeString(); err.hidden = true; toast(`Deployed ${name}`); }
+  const run = async (src = ed.value, name = "your script") => {
+    status.textContent = "saving…";
+    try { const what = await deploy(src); status.textContent = what + " " + new Date().toLocaleTimeString(); err.hidden = true; toast(`${what === "deployed" ? "Deployed" : "Running"} ${name}`); }
     catch (x) { status.textContent = ""; err.hidden = false; err.textContent = x.message; }
   };
   ed.addEventListener("keydown", (e) => {
     if (e.key === "Tab") { e.preventDefault(); ed.setRangeText("    ", ed.selectionStart, ed.selectionEnd, "end"); sync(); }
-    else if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); deploy(); }
+    else if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); run(); }
   });
-  m.el.querySelector("[data-deploy]").addEventListener("click", () => deploy());
+  m.el.querySelector("[data-deploy]").addEventListener("click", () => run());
   m.el.querySelector("[data-close]").addEventListener("click", m.close);
-  m.el.querySelector("[data-setup]").addEventListener("click", () => openSetup());
+  if (setup) m.el.querySelector("[data-setup]").addEventListener("click", () => openSetup());
   m.el.querySelector('input[type="file"]').addEventListener("change", async (e) => {
     const f = e.target.files[0]; e.target.value = ""; if (!f) return;
-    const src = await f.text(); ed.value = src; sync(); deploy(src, f.name);
+    const src = await f.text(); ed.value = src; sync(); run(src, f.name);
   });
   const showLog = () => {
-    const st = S.myStatus && S.myStatus.cars ? Object.values(S.myStatus.cars) : [];
-    const e1 = st.find((x) => x.err);
-    log.classList.toggle("err", !!e1);
-    log.textContent = e1 ? e1.err : st.flatMap((x) => x.log || []).slice(-8).join("\n") || "print() output from your bot shows up here.";
+    const { err: bad, text } = log();
+    logEl.classList.toggle("err", bad);
+    logEl.textContent = text || "print() output from your bot shows up here.";
   };
   showLog();
-  const iv = setInterval(() => { if (!document.body.contains(m.el)) clearInterval(iv); else showLog(); }, 2000);
+  const iv = setInterval(() => { if (!document.body.contains(m.el)) clearInterval(iv); else showLog(); }, 1000);
+  return { el: m.el, close: m.close, status: (t) => { status.textContent = t; }, setDeployLabel: (t) => { m.el.querySelector("[data-deploy]").textContent = t; } };
 }
 
 /** Car setup for API v2 cars: five 0-10 levels; level L costs L*L/4 + L points of a 60-point budget. */

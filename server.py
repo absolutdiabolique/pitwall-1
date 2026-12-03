@@ -16,6 +16,7 @@ import os
 import random
 import re
 import select
+import socket
 import signal
 import struct
 import subprocess
@@ -26,6 +27,7 @@ import traceback
 import zlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, unquote, parse_qs
+import urllib.request
 
 import numpy as np
 
@@ -38,7 +40,7 @@ from botapi.controls import parse_v2
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("PITWALL_DATA") or os.path.join(ROOT, "data")   # never committed: accounts, sessions, scripts, stats
 BOT_DIR = os.path.join(DATA_DIR, "bots")
-ACCOUNTS_FILE = os.path.join(DATA_DIR, "accounts.json")
+ACCOUNTS_FILE = os.environ.get("PITWALL_ACCOUNTS_FILE") or os.path.join(DATA_DIR, "accounts.json")   # practice reads the race server's
 SESSIONS_FILE = os.path.join(DATA_DIR, "sessions.json")
 STATS_FILE = os.path.join(DATA_DIR, "stats.json")
 TEMPLATE_FILE = os.path.join(ROOT, "examples", "template.py")
@@ -55,6 +57,18 @@ SCRIPT_ARCHIVE = os.path.join(DATA_DIR, "scripts")  # every version of every upl
 LIVE_FILE = os.path.join(DATA_DIR, "live.json")   # car positions, so a restart resumes mid-race
 MEM_DIR = os.path.join(DATA_DIR, "memory")        # API v2 bots' state["mem"] / state["team"], per player
 PORT = int(os.environ.get("PORT", "8765"))
+# Practice: a second copy of this server, started by the race server as its own process (so it can never touch
+# the race), runs the Classic track all day for anyone who switches it on. Viewers reach it through the race
+# server (/practice/api/...); scripts go to DATA_DIR/practice/bots/<user>.py, one car each.
+PRACTICE = os.environ.get("PITWALL_PRACTICE_MODE") == "1"     # this process is the practice server
+PRACTICE_PORT = int(os.environ.get("PITWALL_PRACTICE_PORT", "18765"))
+PRACTICE_DIR = os.path.join(DATA_DIR, "practice")
+PRACTICE_BOTS = os.path.join(PRACTICE_DIR, "bots")
+PRACTICE_MAX = int(os.environ.get("PITWALL_PRACTICE_MAX", "10"))       # cars on the practice track at once
+PRACTICE_TTL = float(os.environ.get("PITWALL_PRACTICE_HOURS", "24")) * 3600   # a car stops this long after its last upload
+PRACTICE_KEY = os.environ.get("PITWALL_PRACTICE_KEY") or secrets.token_hex(16)   # race server <-> practice server
+PRACTICE_PROC = [None]
+PRACTICE_VIEWERS = [0]
 
 PHYS_HZ = 120
 CTRL_HZ = 20
@@ -211,7 +225,8 @@ def event(kind, text, **extra):
         EVENTS.append({"id": EV_ID[0], "kind": kind, "text": text, "t": round(SIM.t, 2) if "SIM" in globals() else 0,
                        **({"lap": lap} if lap else {}), **extra})
         del EVENTS[:-200]
-        EV_LOG.append(dict(EVENTS[-1], w=round(time.time(), 2)))
+        if not PRACTICE:   # practice records nothing (the recorder drains this)
+            EV_LOG.append(dict(EVENTS[-1], w=round(time.time(), 2)))
 
 
 # ---------------- bot processes (one sandboxed subprocess per player) ----------------
@@ -1478,7 +1493,7 @@ class Sim:
                 used = {c.color for c in self.cars.values() if c.owner != owner}
                 used |= {a.get("color") for u, a in ACCOUNTS.items() if u != owner and a.get("color")}
                 color = fresh_color(used)
-                if owner in ACCOUNTS:
+                if owner in ACCOUNTS and not PRACTICE:
                     with ACC_LOCK:
                         ACCOUNTS[owner]["color"] = color
                         save_json(ACCOUNTS_FILE, ACCOUNTS)
@@ -1510,7 +1525,7 @@ class Sim:
         for car in self.team(owner):
             car.mtime = os.path.getmtime(car.path)
             car.worker.start()
-        event("reload", "%s: new script deployed to all %d cars" % (owner, len(self.team(owner))))
+        event("reload", "%s: new script loaded" % owner if PRACTICE else "%s: new script deployed to all %d cars" % (owner, len(self.team(owner))))
 
     # --- control: build state for each bot that is ready ---
     def world_line(self, cars):
@@ -1554,7 +1569,7 @@ class Sim:
         time_left = None
         if d is not None and d.phase == "quali":
             time_left = max(0.0, d.t_phase + d.quali_s - self.clock())
-        session = {"type": self.phase, "race_id": d.slot["race_id"] if d is not None and d.slot else None,
+        session = {"type": "practice" if PRACTICE else self.phase, "race_id": d.slot["race_id"] if d is not None and d.slot else None,
                    "lap": ranked[0].laps if ranked else 0, "laps_total": d.laps_total if d is not None else None,
                    "time_left": time_left, "flag": "chequered" if d is not None and d.flag_t is not None else "green",
                    "lights": 0, "t": self.t}
@@ -1931,6 +1946,10 @@ class Sim:
             frame = min(now - last, 0.1)
             last = now
             t_before = self.t
+            if PRACTICE and not self.cars:            # nobody practising: nothing to simulate
+                time.sleep(0.2)
+                last = time.perf_counter()
+                continue
             d = self.director
             if d is not None:
                 try:
@@ -2329,7 +2348,7 @@ def kick_player(user):
             SESSIONS.pop(k)
         save_json(SESSIONS_FILE, SESSIONS)
     save_json(SLOTS_FILE, SLOTS)
-    for fp in (bot_path(user), livery_path(user)):
+    for fp in (bot_path(user), livery_path(user), os.path.join(PRACTICE_BOTS, user + ".py")):
         try:
             os.remove(fp)
         except OSError:
@@ -2517,6 +2536,107 @@ def scan_bots():
         time.sleep(0.5)
 
 
+# ---------------- practice ----------------
+def drop_team(owner):
+    """Practice server: take a player's car off (their script is gone)."""
+    with SIM.lock:
+        team = SIM.team(owner)
+        for c in team:
+            SIM.cars.pop(c.name, None)
+    for c in team:
+        try:
+            c.worker.stop()
+        except Exception:
+            pass
+    if team:
+        event("info", "%s left practice" % owner)
+
+
+def scan_practice():
+    """Practice server: run every script the race server put in bots/ (one car each, hot-reloaded when it
+    changes) and drop cars whose script was removed. Accounts are re-read now and then for colours and liveries."""
+    os.makedirs(BOT_DIR, exist_ok=True)
+    acc_at = 0.0
+    while True:
+        try:
+            if time.time() - acc_at > 10:
+                acc_at = time.time()
+                acc = load_json(ACCOUNTS_FILE, None)
+                if isinstance(acc, dict):
+                    ACCOUNTS.update(acc)
+            names = {fn[:-3] for fn in os.listdir(BOT_DIR) if fn.endswith(".py") and NAME_RE.match(fn[:-3])}
+            for name in sorted(names):
+                path = bot_path(name)
+                team = SIM.team(name)
+                if not team:
+                    SIM.add_team(name, path)
+                elif os.path.getmtime(path) != team[0].mtime:
+                    SIM.reload_team(name)
+            for owner in {c.owner for c in list(SIM.cars.values())} - names:
+                drop_team(owner)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(0.5)
+
+
+def practice_supervisor():
+    """Race server: keep the practice server running (restart it if it dies) and retire stale practice cars."""
+    os.makedirs(PRACTICE_BOTS, exist_ok=True)
+    fails = 0
+    while True:
+        p = PRACTICE_PROC[0]
+        if p is None or p.poll() is not None:
+            if p is not None:
+                fails += 1
+                print("practice server exited (%s); restarting" % p.returncode, flush=True)
+            env = {k: v for k, v in os.environ.items()
+                   if not any(x in k for x in ("TOKEN", "SECRET", "LAUNCH_AT", "NONSTOP", "GRID_START", "QUALI", "DIST_FIX", "DEMO", "WEBHOOK"))}
+            env.update(PITWALL_PRACTICE_MODE="1", PITWALL_DATA=PRACTICE_DIR, PITWALL_V2="0", PITWALL_CARS="1",
+                       PORT=str(PRACTICE_PORT), HOST="127.0.0.1", PITWALL_ACCOUNTS_FILE=ACCOUNTS_FILE,
+                       PITWALL_PRACTICE_KEY=PRACTICE_KEY)
+            try:
+                PRACTICE_PROC[0] = subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=ROOT, env=env)
+            except Exception:
+                traceback.print_exc()
+            time.sleep(min(60, 5 * fails))
+        try:
+            for fn in os.listdir(PRACTICE_BOTS):
+                fp = os.path.join(PRACTICE_BOTS, fn)
+                if fn.endswith(".py") and time.time() - os.path.getmtime(fp) > PRACTICE_TTL:
+                    os.remove(fp)
+        except OSError:
+            pass
+        time.sleep(5)
+
+
+def practice_running():
+    try:
+        return sorted(fn[:-3] for fn in os.listdir(PRACTICE_BOTS) if fn.endswith(".py"))
+    except OSError:
+        return []
+
+
+def practice_get(path, timeout=5.0):
+    """Race server -> practice server GET; returns (status, content type, body) or None if it is down."""
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (PRACTICE_PORT, path), headers={"X-Practice-Key": PRACTICE_KEY})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.headers.get("Content-Type", "application/json"), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type", "application/json"), e.read()
+    except Exception:
+        return None
+
+
+def write_practice_script(user, code):
+    os.makedirs(PRACTICE_BOTS, exist_ok=True)
+    fp = os.path.join(PRACTICE_BOTS, user + ".py")
+    tmp = fp + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(code)
+    os.replace(tmp, fp)
+
+
 # ---------------- HTTP ----------------
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -2567,6 +2687,55 @@ class Handler(BaseHTTPRequestHandler):
             path = "/index.html"
         if path == "/api/track":
             return self._send(200, GEOM)
+        if path.startswith("/practice/api/") and not PRACTICE:   # the practice track's live feed, from the practice server
+            sub = path[len("/practice"):]
+            if sub == "/api/ws":
+                return self._practice_ws()
+            if sub not in ("/api/track", "/api/snapshot", "/api/params"):
+                return self._send(404, {"error": "not found"})
+            qs = urlparse(self.path).query
+            got = practice_get(sub + ("?" + qs if qs else ""))
+            if got is None:
+                return self._send(503, {"error": "the practice server is starting, try again in a few seconds"})
+            code, ctype, body = got
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self._cors()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if PRACTICE and path == "/api/internal/status":   # race server only (shared key): one player's practice car
+            if not hmac.compare_digest(self.headers.get("X-Practice-Key", "").encode(), PRACTICE_KEY.encode()):
+                return self._send(403, {"error": "forbidden"})
+            who = (parse_qs(urlparse(self.path).query).get("user") or [""])[0]
+            out = None
+            for car in SIM.team(who):
+                w = car.worker
+                with w.lock:
+                    out = {"err": w.error, "log": list(w.log), "ms": w.ms, "alive": w.alive, "laps": car.laps,
+                           "best": car.best_lap, "last": car.last_lap, "api": car.api, "status": car.status}
+            return self._send(200, {"car": out})
+        if path == "/api/practice/me" and not PRACTICE:
+            user = session_user(self)
+            if not user:
+                return self._send(401, {"error": "log in first"})
+            fp = os.path.join(PRACTICE_BOTS, user + ".py")
+            try:
+                with open(fp) as f:
+                    code = f.read()
+                until_t = os.path.getmtime(fp) + PRACTICE_TTL
+            except OSError:
+                code = until_t = None
+            car = None
+            if code is not None:
+                got = practice_get("/api/internal/status?user=" + user, timeout=3)
+                if got and got[0] == 200:
+                    car = json.loads(got[2]).get("car")
+            return self._send(200, {"running": code is not None, "code": code, "car": car, "until": until_t,
+                                    "cars": len(practice_running()), "max": PRACTICE_MAX,
+                                    "has_race_bot": os.path.exists(bot_path(user))})
         q = parse_qs(urlparse(self.path).query)
         d = SIM.director
         if path == "/api/schedule":   # today's races: types only; a track itself is only public once revealed
@@ -2802,6 +2971,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if PRACTICE:   # the practice server takes no writes: the race server manages its scripts
+            return self._send(404, {"error": "not found"})
         if path == "/api/admin/import":
             return self._import()
         if path == "/api/my/livery":
@@ -2931,6 +3102,33 @@ class Handler(BaseHTTPRequestHandler):
         user = session_user(self)
         if not user:
             return self._send(401, {"error": "log in first"})
+        if path == "/api/practice/bot":   # {code} (or nothing: run my race script): put my car on the practice track
+            code = data.get("code")
+            if code is None:
+                fp = bot_path(user)
+                if not os.path.exists(fp):
+                    return self._send(400, {"error": "you have no race script yet: paste one in"})
+                with open(fp) as f:
+                    code = f.read()
+            if not isinstance(code, str) or not code.strip():
+                return self._send(400, {"error": "empty script"})
+            if len(code) > MAX_CODE:
+                return self._send(400, {"error": "script too large (200 KB max)"})
+            try:
+                compile(code, user + ".py", "exec")
+            except SyntaxError as e:
+                return self._send(400, {"error": "SyntaxError line %s: %s" % (e.lineno, e.msg)})
+            running = practice_running()
+            if user not in running and len(running) >= PRACTICE_MAX:
+                return self._send(409, {"error": "practice is full (%d cars), try again later" % PRACTICE_MAX})
+            write_practice_script(user, code)
+            return self._send(200, {"ok": True})
+        if path == "/api/practice/stop":
+            try:
+                os.remove(os.path.join(PRACTICE_BOTS, user + ".py"))
+            except OSError:
+                pass
+            return self._send(200, {"ok": True})
         if path == "/api/my/bot":
             d = SIM.director
             if d is not None and not d.uploads_open():
@@ -3025,6 +3223,51 @@ class Handler(BaseHTTPRequestHandler):
                     event("reset", "Race control: all cars back to the pits")
             return self._send(200, {"ok": True})
         self._send(404, {"error": "not found"})
+
+    def _practice_ws(self):
+        """Relay a viewer's WebSocket to the practice server, byte for byte (it does the handshake itself)."""
+        if PRACTICE_VIEWERS[0] >= 300:
+            return self._send(503, {"error": "too many viewers"})
+        try:
+            up = socket.create_connection(("127.0.0.1", PRACTICE_PORT), timeout=5)
+        except OSError:
+            return self._send(503, {"error": "the practice server is starting, try again in a few seconds"})
+        qs = urlparse(self.path).query
+        head = "GET /api/ws%s HTTP/1.1\r\n" % ("?" + qs if qs else "")
+        for k, v in self.headers.items():
+            if k.lower() == "host":
+                v = "127.0.0.1:%d" % PRACTICE_PORT
+            head += "%s: %s\r\n" % (k, v)
+        self.close_connection = True
+        cl = self.connection
+        PRACTICE_VIEWERS[0] += 1
+        try:
+            up.sendall((head + "\r\n").encode("latin-1"))
+            up.settimeout(None)
+            cl.settimeout(None)
+
+            def pump(a, b):
+                try:
+                    while True:
+                        data = a.recv(65536)
+                        if not data:
+                            break
+                        b.sendall(data)
+                except OSError:
+                    pass
+                finally:
+                    for x in (a, b):
+                        try:
+                            x.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+            t = threading.Thread(target=pump, args=(up, cl), daemon=True)
+            t.start()
+            pump(cl, up)
+            t.join(5)
+        finally:
+            PRACTICE_VIEWERS[0] -= 1
+            up.close()
 
     def websocket(self):
         """Minimal send-only WebSocket (RFC 6455). Works through Cloudflare quick tunnels, unlike SSE."""
@@ -3257,7 +3500,35 @@ def pending_grid_start(at):
     SIM.grid_start(at)
 
 
+def practice_main():
+    """The practice server: the Classic track, practice rules, one car per script in DATA_DIR/bots, no race
+    director, no recorder; listens on localhost only (the race server relays viewers to it)."""
+    os.makedirs(BOT_DIR, exist_ok=True)
+    if _linux_bot_user():
+        os.chmod(DATA_DIR, 0o700)
+    ACCOUNTS.update(load_json(ACCOUNTS_FILE, {}))
+    STATS.update(load_json(STATS_FILE, {}))
+    SLOTS.update(load_json(SLOTS_FILE, {}))
+    signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    threading.Thread(target=SIM.run, daemon=True).start()
+    threading.Thread(target=scan_practice, daemon=True).start()
+    threading.Thread(target=stats_saver, daemon=True).start()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv.daemon_threads = True
+    print("PITWALL practice server on 127.0.0.1:%d" % PORT, flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        save_stats()
+        for c in list(SIM.cars.values()):
+            c.worker.stop()
+
+
 def main():
+    if PRACTICE:
+        return practice_main()
     os.makedirs(BOT_DIR, exist_ok=True)
     if _linux_bot_user():
         os.chmod(DATA_DIR, 0o700)   # bots run as another user and must not read this
@@ -3324,6 +3595,8 @@ def main():
             with open(os.path.join(BOT_DIR, fn), "rb") as f:
                 archive_script(fn[:-3], f.read())
     threading.Thread(target=stats_saver, daemon=True).start()
+    if v2 and os.environ.get("PITWALL_PRACTICE", "1") == "1":
+        threading.Thread(target=practice_supervisor, daemon=True).start()
     want = os.environ.get("PITWALL_GRID_START", "").strip() if not v2 else ""
     if want and want != GRID_ID[0]:
         GRID_ID[0] = want
@@ -3372,6 +3645,12 @@ def main():
         save_live()
         if SIM.director is not None:
             SIM.director.save()
+        if PRACTICE_PROC[0] is not None:
+            try:
+                PRACTICE_PROC[0].terminate()
+                PRACTICE_PROC[0].wait(5)
+            except Exception:
+                pass
         for c in list(SIM.cars.values()):
             c.worker.stop()
 

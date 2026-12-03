@@ -197,6 +197,7 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
 .ed__code { flex: 1; resize: none; border: 0; outline: none; background: none; color: var(--text); padding: var(--s-3); font: 13px/1.5 var(--mono); tab-size: 4; white-space: pre; overflow: auto; }
 .ed__log { margin: 0; max-height: 120px; overflow: auto; font: 12px/1.5 var(--mono); color: var(--text-2); background: var(--ink-2); border-radius: var(--r-3); padding: var(--s-2) var(--s-3); white-space: pre-wrap; }
 .ed__log.err { color: var(--alert); }
+.ed__note { margin: 0 0 var(--s-2); font-size: 13px; }
 .acct form, form.acct { display: contents; }
 
 /* ---------------------------------------------------------------- narrow screens */
