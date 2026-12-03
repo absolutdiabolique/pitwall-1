@@ -2484,6 +2484,46 @@ class RaceRecorder:
 
 race_rec = RaceRecorder()
 
+REPLAY_DAYS = float(os.environ.get("PITWALL_REPLAY_DAYS", "7"))   # full replays kept this long; results forever
+
+
+def prune_replays(now=None):
+    """Delete replay telemetry older than REPLAY_DAYS: each race's 60 s chunks (its index stays, marked expired;
+    results, quali, events and track stay forever) and the old v1 daily firehose files in replay/."""
+    cut = (now or time.time()) - REPLAY_DAYS * 86400
+    freed = 0
+    races = os.path.join(DATA_DIR, "races")
+    for rid in sorted(os.listdir(races)) if os.path.isdir(races) else []:
+        rdir = os.path.join(races, rid, "replay")
+        chunks = [os.path.join(rdir, f) for f in (os.listdir(rdir) if os.path.isdir(rdir) else ()) if f.endswith(".jsonl.gz")]
+        old = [fp for fp in chunks if os.path.getmtime(fp) < cut]
+        for fp in old:
+            freed += os.path.getsize(fp)
+            os.remove(fp)
+        if old and len(old) == len(chunks):
+            ip = os.path.join(rdir, "index.json")
+            idx = load_json(ip, None)
+            if idx is not None and not idx.get("expired"):
+                save_json(ip, dict(idx, expired=True))
+    for f in os.listdir(REPLAY_DIR) if os.path.isdir(REPLAY_DIR) else ():
+        fp = os.path.join(REPLAY_DIR, f)
+        if f.startswith("frames-") and f.endswith(".jsonl.gz") and os.path.getmtime(fp) < cut:
+            freed += os.path.getsize(fp)
+            os.remove(fp)
+    if freed:
+        print("replays: freed %.0f MB (keeping %g days)" % (freed / 1e6, REPLAY_DAYS), flush=True)
+    return freed
+
+
+def housekeeping():
+    """Every 6 hours: age out old replays so the volume never fills."""
+    while True:
+        try:
+            prune_replays()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(6 * 3600)
+
 
 def recorder():
     """10 Hz telemetry of every car + every event, appended to gzip files on the volume.
@@ -2807,6 +2847,8 @@ class Handler(BaseHTTPRequestHandler):
             if what.isdigit():
                 fp = os.path.join(rdir, "%d.jsonl.gz" % int(what))
                 if not os.path.exists(fp):
+                    if load_json(os.path.join(rdir, "index.json"), {}).get("expired"):
+                        return self._send(410, {"error": "replays are kept for %g days" % REPLAY_DAYS})
                     return self._send(404, {"error": "no such chunk"})
                 with open(fp, "rb") as f:
                     body = f.read()
@@ -3617,6 +3659,7 @@ def main():
     threading.Thread(target=bets_loop, daemon=True).start()
     threading.Thread(target=scan_bots, daemon=True).start()
     threading.Thread(target=recorder, daemon=True).start()
+    threading.Thread(target=housekeeping, daemon=True).start()
     for fn in (os.listdir(BOT_DIR) if os.path.isdir(BOT_DIR) else []):   # current scripts are version 1 of the archive
         if fn.endswith(".py"):
             with open(os.path.join(BOT_DIR, fn), "rb") as f:
