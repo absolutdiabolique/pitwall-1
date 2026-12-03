@@ -10,7 +10,7 @@
 //   "conn"     connection status changed (S.conn)
 import { lerp, lerpAngle } from "./fmt.js";
 
-export const NET_DELAY = 0.2;   // render this far (sim s) behind the newest frame; positions arrive 10x/s
+export const NET_DELAY = 0.35;  // render this far (sim s) behind the newest frame; positions arrive 5x/s (v4)
 
 export const S = {
   api: "",                       // race server base URL ("" = same origin)

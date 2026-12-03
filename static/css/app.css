@@ -248,3 +248,9 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
   .hero { padding: var(--s-5) 0; }
   .live { aspect-ratio: 4 / 3; }
 }
+
+/* live feed paused after 30 min without input (net.js) */
+.idle-pause { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: var(--z-modal); display: flex; flex-direction: column; gap: 2px;
+  padding: var(--s-3) var(--s-4); background: var(--glass-strong); border: 1px solid var(--line-3); border-radius: var(--r-3); box-shadow: var(--shadow-modal);
+  color: var(--text); font: inherit; font-size: var(--fs-14); text-align: center; cursor: pointer; }
+.idle-pause span { color: var(--text-2); font-size: var(--fs-13); }

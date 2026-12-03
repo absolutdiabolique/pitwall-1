@@ -187,3 +187,48 @@ def test_practice_track(server):
         time.sleep(0.2)
     else:
         assert False, "practice car still on track after stop"
+
+
+def _ws_frames(base, ver, secs):
+    """Open /api/ws?v=<ver>, read binary frames for `secs` seconds: [(type byte, payload)]."""
+    import base64
+    host, port = base.replace("http://", "").split(":")
+    s = socket.create_connection((host, int(port)), timeout=5)
+    key = base64.b64encode(os.urandom(16)).decode()
+    s.sendall(("GET /api/ws?v=%d HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (ver, key)).encode())
+    f = s.makefile("rb")
+    while f.readline() not in (b"\r\n", b""):
+        pass
+    out, end = [], time.time() + secs
+    while time.time() < end:
+        h = f.read(2)
+        n = h[1] & 0x7F
+        if n == 126:
+            n = int.from_bytes(f.read(2), "big")
+        elif n == 127:
+            n = int.from_bytes(f.read(8), "big")
+        data = f.read(n)
+        if h[0] & 0x0F == 0x2:
+            out.append((data[0], data[1:]))
+    s.close()
+    return out
+
+
+def test_live_socket_v4_streams_less_and_decodes(server):
+    """v4: one deflate stream per socket (each state newline-terminated), positions 5x/s; v3 is unchanged."""
+    import zlib
+    base, _ = server
+    v4 = _ws_frames(base, 4, 3.2)
+    states = [p for t, p in v4 if t == 4]
+    fast = [p for t, p in v4 if t == 3]
+    assert len(states) >= 3 and 12 <= len(fast) <= 18, (len(states), len(fast))
+    d = zlib.decompressobj(-15)
+    buf = b"".join(d.decompress(p) for p in states)
+    msgs = [json.loads(x) for x in buf.split(b"\n") if x]
+    assert len(msgs) == len(states) and all("cars" in m and "race" in m for m in msgs)
+    assert all("x" not in c and "id" in c for m in msgs for c in m["cars"])
+    v3 = _ws_frames(base, 3, 2.1)
+    assert sum(t == 2 for t, _ in v3) >= 2 and sum(t == 3 for t, _ in v3) >= 15
+    full = json.loads(zlib.decompress([p for t, p in v3 if t == 2][0], -15))
+    assert "cars" in full

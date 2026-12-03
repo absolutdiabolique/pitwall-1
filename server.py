@@ -75,7 +75,8 @@ PHYS_HZ = 120
 CTRL_HZ = 20
 NET_HZ = 30
 TAU = 2 * math.pi
-FAST_HZ = 10        # live stream: compact binary positions this often (20 Hz for a socket that is hand-driving)
+FAST_HZ = 10        # live stream (v2/v3 sockets): compact binary positions this often
+FAST_HZ_V4 = 5      # v4 sockets: half the position frames, smoothed by the client's velocity-aware interpolation
 SLOW_DT = 1.0       # ...and the full compressed state once a second
 
 # ---------------- car physics parameters (also handed to bots) ----------------
@@ -3390,24 +3391,28 @@ class Handler(BaseHTTPRequestHandler):
         threading.Thread(target=reader, daemon=True).start()
         last_ev = max(0, EV_ID[0] - 30)
         q = urlparse(self.path).query or ""
-        v2 = "v=2" in q or "v=3" in q
-        ver = 3 if "v=3" in q else 2
+        m = re.search(r"(?:^|&)v=(\d)", q)
+        ver = int(m.group(1)) if m else 1
         try:
-            if not v2:   # a stale cached page: plain JSON, 2x/s, until it reloads
+            if ver < 2:   # a stale cached page: plain JSON, 2x/s, until it reloads
                 while not closed.is_set():
                     snap, last_ev = live_payload(last_ev)
                     send(json.dumps(snap, separators=(",", ":")).encode())
                     time.sleep(0.5)
+            # v4: positions 5x/s (the client interpolates along each car's velocity), and the 1 Hz state through
+            # one deflate stream per socket, so each state compresses against the previous ones (~7x smaller)
+            z = zlib.compressobj(6, zlib.DEFLATED, -15) if ver >= 4 else None
+            hz = FAST_HZ_V4 if ver >= 4 else FAST_HZ
             seq, next_slow = SPARK_SEQ[0], 0.0
             while not closed.is_set():
                 now = time.monotonic()
                 if now >= next_slow:
-                    body, last_ev = slow_frame(last_ev)
+                    body, last_ev = slow_frame(last_ev, z)
                     send(body, 0x2)
                     next_slow = now + SLOW_DT
                 tail, seq = fast_tail(seq, who[1])
                 send(fast_frame(ver) + tail, 0x2)
-                time.sleep(1.0 / FAST_HZ)
+                time.sleep(1.0 / hz)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         closed.set()
@@ -3528,10 +3533,19 @@ def fast_tail(seq, sel):
     return b"".join(out), seq
 
 
-def slow_frame(last_ev):
+FAST_KEYS = ("x", "y", "h", "v", "thr", "brk", "str")   # every fast frame carries these: v4 states leave them out
+
+
+def slow_frame(last_ev, z=None):
+    """type 2: the full state as its own deflate-raw blob. type 4 (z = the socket's compressor): the state minus
+    the fast-frame keys, newline-terminated, sync-flushed into the socket's one deflate stream."""
     snap, last_ev = live_payload(last_ev)
-    z = zlib.compressobj(6, zlib.DEFLATED, -15)
-    return b"\x02" + z.compress(json.dumps(snap, separators=(",", ":")).encode()) + z.flush(), last_ev
+    if z is None:
+        z = zlib.compressobj(6, zlib.DEFLATED, -15)
+        return b"\x02" + z.compress(json.dumps(snap, separators=(",", ":")).encode()) + z.flush(), last_ev
+    snap["cars"] = [{k: v for k, v in c.items() if k not in FAST_KEYS} for c in snap["cars"]]
+    body = json.dumps(snap, separators=(",", ":")).encode() + b"\n"
+    return b"\x04" + z.compress(body) + z.flush(zlib.Z_SYNC_FLUSH), last_ev
 
 
 def live_payload(last_ev):

@@ -6,7 +6,10 @@
 //           sparks (u8 count, then <ffB> each), then lidar of the one selected car (<I> id, 36 x u16, 36 hit chars)
 //   type 3: v3 fast frame: same as type 1 with 3 more bytes per car (22 B): <BbB> battery u8 (/255),
 //           ERS kW int8 (x150/127), flags u8 (1 DRS open, 2 deploying, 4 harvesting, 8 in pit lane, 16 retired, 32 penalty)
-// A server that doesn't know v=3 answers with plain JSON text; we then reconnect with v=2.
+//   type 4: v4 state: ONE deflate-raw stream per socket, each state newline-terminated JSON without the fast-frame
+//           keys (x,y,h,v,thr,brk,str); v4 sends type 3 positions 5x/s instead of 10x/s.
+// A server that doesn't know the asked version answers with plain JSON text; we then step down a version.
+// Bandwidth is what the host bills: hidden tabs stop streaming after 15 s, idle visible tabs after 30 min.
 import { S, emit, ingest, setTrack, local } from "./store.js";
 
 // ---------------------------------------------------------------- REST
@@ -54,8 +57,8 @@ function noteColors(res) {
 }
 
 // ---------------------------------------------------------------- live feed
-let ws = null, polling = false, lastEv = 0, fullSeq = 0, version = 3;
-let wanted = 0, idleTimer = 0, hiddenTimer = 0, closedForIdle = false, lidarFor = null;
+let ws = null, polling = false, lastEv = 0, fullSeq = 0, version = 4;
+let wanted = 0, idleTimer = 0, hiddenTimer = 0, closedForIdle = false, lidarFor = null, stepDown = false;
 let slow = null, slowMap = new Map(), pendEv = [], slowQ = Promise.resolve();
 
 function setConn(c) { if (S.conn !== c) { S.conn = c; emit("conn", c); } }
@@ -64,7 +67,7 @@ function setConn(c) { if (S.conn !== c) { S.conn = c; emit("conn", c); } }
 export function want() {
   wanted++;
   clearTimeout(idleTimer);
-  if (closedForIdle && !document.hidden) { closedForIdle = false; connect(); }
+  if (closedForIdle && !document.hidden && !pausedIdle) { closedForIdle = false; connect(); }
   let done = false;
   return () => {
     if (done) return; done = true;
@@ -78,8 +81,32 @@ function closeLive() {
 document.addEventListener("visibilitychange", () => {   // background tabs stop streaming (bandwidth is what costs money)
   clearTimeout(hiddenTimer);
   if (document.hidden) hiddenTimer = setTimeout(() => { if (!S.driving && S.conn !== "fixtures") closeLive(); }, 15000);
+  else if (pausedIdle) resumeIdle();
   else if (closedForIdle && wanted && S.conn !== "fixtures") { closedForIdle = false; connect(); }
 });
+
+// A visible tab nobody has touched for 30 min (a second monitor, a screen left on overnight) pauses the stream.
+const IDLE_MS = 30 * 60 * 1000;
+let lastInput = Date.now(), pausedIdle = false, pauseEl = null;
+function resumeIdle() {
+  pausedIdle = false;
+  if (pauseEl) { pauseEl.remove(); pauseEl = null; }
+  if (closedForIdle && wanted && !document.hidden && S.conn !== "fixtures") { closedForIdle = false; connect(); }
+}
+for (const ev of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) {
+  addEventListener(ev, () => { lastInput = Date.now(); if (pausedIdle) resumeIdle(); }, { passive: true, capture: true });
+}
+setInterval(() => {
+  if (pausedIdle || closedForIdle || S.driving || S.conn === "fixtures" || document.hidden) return;
+  if (Date.now() - lastInput < IDLE_MS) return;
+  pausedIdle = true;
+  closeLive();
+  pauseEl = document.createElement("button");
+  pauseEl.className = "idle-pause";
+  pauseEl.innerHTML = "<b>Live feed paused</b><span>No activity for 30 minutes. Click anywhere to resume.</span>";
+  pauseEl.onclick = () => resumeIdle();
+  document.body.appendChild(pauseEl);
+}, 20000);
 
 /** Ask the server for lidar of one car (only the 2D map draws it). */
 export function setLidarCar(id) {
@@ -92,20 +119,46 @@ export const socket = () => ws;
 const inflateJSON = async (buf) =>
   JSON.parse(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text());
 
+/** v4: one inflater for the socket's whole deflate stream; feed it each type-4 payload, get that state back. */
+function streamInflater() {
+  const ds = new DecompressionStream("deflate-raw"), w = ds.writable.getWriter(), r = ds.readable.getReader();
+  const td = new TextDecoder();
+  let text = "";
+  return async (bytes) => {
+    w.write(new Uint8Array(bytes)).catch(() => {});
+    for (;;) {
+      const i = text.indexOf("\n");
+      if (i >= 0) { const line = text.slice(0, i); text = text.slice(i + 1); return JSON.parse(line); }
+      const { value, done } = await r.read();
+      if (done) throw new Error("inflate stream ended");
+      text += td.decode(value, { stream: true });
+    }
+  };
+}
+
+function onState(s, sock) {
+  onFull(s);
+  slow = s; slowMap = new Map(s.cars.map((c) => [c.id, c]));
+  if (s.events && s.events.length) pendEv.push(...s.events);
+  if (sock) sock.pwState = true;
+}
+
 function onFull(s) {   // a complete state (polling, JSON socket, or a type-2 frame)
   s._full = ++fullSeq;
   if (s.ev) lastEv = s.ev;
   checkTrack(s);
 }
 
-function onBinary(buf) {
+function onBinary(buf, sock) {
   const dv = new DataView(buf), type = dv.getUint8(0);
   if (type === 2) {
-    slowQ = slowQ.then(() => inflateJSON(buf.slice(1))).then((s) => {
-      onFull(s);
-      slow = s; slowMap = new Map(s.cars.map((c) => [c.id, c]));
-      if (s.events && s.events.length) pendEv.push(...s.events);
-    }).catch(() => {});
+    slowQ = slowQ.then(() => inflateJSON(buf.slice(1))).then((s) => onState(s, sock)).catch(() => {});
+    return;
+  }
+  if (type === 4) {
+    if (!sock.pwInflate) sock.pwInflate = streamInflater();
+    const inflate = sock.pwInflate;
+    slowQ = slowQ.then(() => inflate(buf.slice(1))).then((s) => { if (ws === sock) onState(s, sock); }).catch(() => {});
     return;
   }
   if ((type !== 1 && type !== 3) || !slow) return;
@@ -140,7 +193,7 @@ function onBinary(buf) {
   const s = Object.assign({}, slow, { t, cars, sparks, events: pendEv.splice(0) });
   delete s.ev;
   ingest(s);
-  if (lidarFor !== ws.pwSel && ws.readyState === 1) { ws.send(JSON.stringify({ sel: lidarFor })); ws.pwSel = lidarFor; }
+  if (ws && lidarFor !== ws.pwSel && ws.readyState === 1) { ws.send(JSON.stringify({ sel: lidarFor })); ws.pwSel = lidarFor; }
 }
 
 function connect() {
@@ -154,21 +207,27 @@ function connect() {
   ws = sock;
   let opened = false, got = false;
   const giveUp = setTimeout(() => { if (!opened) { try { sock.close(); } catch {} startPolling(); } }, 6000);
-  sock.onopen = () => { opened = true; clearTimeout(giveUp); setConn("live"); if (S.driving && S.auth.token) sock.send(JSON.stringify({ auth: S.auth.token })); };
+  sock.onopen = () => {
+    opened = true; clearTimeout(giveUp); setConn("live");
+    if (S.driving && S.auth.token) sock.send(JSON.stringify({ auth: S.auth.token }));
+    if (version >= 4) setTimeout(() => {   // no state decoded from the v4 stream: use v3 instead
+      if (ws === sock && !sock.pwState) { version = 3; stepDown = true; try { sock.close(); } catch {} }
+    }, 6000);
+  };
   sock.onmessage = (m) => {
-    if (typeof m.data === "string") {
-      if (!got && version === 3) { version = 2; got = true; try { sock.close(); } catch {} return; }   // a v2-only server: it fell back to JSON
+    if (typeof m.data === "string") {   // an older server that doesn't know this version: it fell back to JSON
+      if (!got && version > 2) { version--; stepDown = true; got = true; try { sock.close(); } catch {} return; }
       const s = JSON.parse(m.data); onFull(s); ingest(s); return;
     }
     got = true;
-    onBinary(m.data);
+    onBinary(m.data, sock);
   };
   sock.onclose = () => {
     clearTimeout(giveUp);
     if (ws === sock) ws = null;
     if (closedForIdle) return;
     if (!opened) return startPolling();
-    if (version === 2 && got && !slow) return connect();   // the v3 -> v2 step: reconnect at once
+    if (stepDown) { stepDown = false; return connect(); }   // stepping down a protocol version: reconnect at once
     setConn("connecting");
     setTimeout(async () => {   // dropped: the server may have moved
       try { if ((await resolveApi()) !== S.api) return location.reload(); } catch {}
