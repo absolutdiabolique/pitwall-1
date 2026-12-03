@@ -86,7 +86,13 @@ export function ingest(s) {
 
   // race clock facts (v1 fields; v2 adds s.race.*)
   const R = S.race;
-  if (s.now != null) R.skew = s.now - Date.now() / 1000;
+  if (s.now != null && s.now !== R.lastNow) {   // a fresh server clock reading (the ~1 Hz state), not the copy on position frames
+    R.lastNow = s.now;
+    const est = s.now - Date.now() / 1000;      // the real offset minus this message's network delay
+    // keep the least-delayed reading, drifting down slowly: the clock (and every countdown) never steps backwards
+    R.skew = R.skewInit && Math.abs(est - R.skew) < 2 ? Math.max(est, R.skew - 0.01) : est;
+    R.skewInit = true;
+  }
   const r2 = s.race || {};
   R.at = r2.lights_out_at ?? (r2.phase === "quali" ? r2.quali_ends_at : null) ?? s.start_at ?? 0;
   R.phase = phase(s); R.quali = s.quali || {}; R.names = s.cars.map((x) => x.name);
