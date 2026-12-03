@@ -61,8 +61,9 @@ class Director:
     def uploads_open(self):
         return self.phase in ("overnight", "break")
 
-    def can_join(self):
-        return self.phase in ("overnight", "break")
+    def can_join(self, owner=None):
+        """New teams join in breaks; after a restart mid-race, the teams that were racing come straight back."""
+        return self.phase in ("overnight", "break") or (owner is not None and owner in getattr(self, "rejoin", ()))
 
     def held(self, car):
         if self.phase in ("overnight", "break", "results"):
@@ -128,6 +129,9 @@ class Director:
                 self.t_phase = now
                 self.save()
         elif self.phase == "race":
+            if self.flag_t is None and self.race_t0 is not None and sim.t - self.race_t0 > MAX_RACE_S + RACE_RUNOFF_S:
+                self.flag_t = sim.t - RACE_RUNOFF_S - 1      # nobody crossed the line in time: end it now
+                S.event("flag", "CHEQUERED FLAG: the race is over (time limit)")
             self.checkpoint()
             if self.flag_t is not None:
                 live = [c for c in sim.cars.values() if c.name not in self.finish and c.status == "track"]
@@ -375,6 +379,7 @@ class Director:
                             "progress": sim.timing.progress(c) / S.L, "best": c.best_lap, "stops": c.pit_stops,
                             "api": c.api})
         rows = ST.classify(entries, fastest=self.fastest[0])
+        self.rejoin = set()
         meta = getattr(self, "meta", None) or self.store.load_race(rid, "meta") or {}
         res = {"race_id": rid, "type": self.slot["type"], "laps": self.laps_total, "rows": rows,
                "name": meta.get("name"), "length_km": meta.get("length_km"), "turns": meta.get("turns"),
@@ -465,7 +470,8 @@ class Director:
             self.slot, self.revealed = None, None
             sim.phase = self.phase
             return
-        if st.get("phase") == "race" and slot and down < 600:
+        if st.get("phase") == "race" and slot and down < 600 and st.get("order"):
+            self.rejoin = {o["owner"] for o in st["order"]}
             self.slot = slot
             self.revealed = slot["race_id"]
             self.S.set_world(self.make_track(slot))

@@ -1466,7 +1466,7 @@ class Sim:
         """Give a player their cars (all running the same script). Only adds the ones they don't have yet,
         each in a free pit box, so existing cars keep racing untouched."""
         added = []
-        if self.director is not None and not self.director.can_join() and not self.team(owner):
+        if self.director is not None and not self.director.can_join(owner) and not self.team(owner):
             self.director.pending[owner] = path   # new teams join at the next qualifying
             return added
         with self.lock:

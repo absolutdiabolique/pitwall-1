@@ -196,3 +196,23 @@ def test_next_track_is_announced_on_time_even_mid_race():
     ann = lambda: len([e for e in S.EV_LOG if "revealed" in str(e) and nxt["race_id"] in str(e)])
     d.update()
     assert ann() == 1                                                                         # announced once
+
+
+def test_restart_mid_race_lets_the_racing_teams_back_and_empty_checkpoint_abandons():
+    d, seen, tmp = run_day([("template", "a"), ("v2_template", "b")], laps=6, quali_s=120.0, until=("race",))
+    dt_ = 1.0 / S.PHYS_HZ
+    for _ in range(int(60 / dt_)):
+        S.SIM.step(dt_)
+        S.SIM.clock.t += dt_
+        d.update()
+    d.save()
+    st = S.load_json(os.path.join(tmp, "director.json"), {})
+    d2 = Director(S, tmp, laps_total=6)
+    S.SIM.director = d2
+    S.SIM.clock.t += 30
+    d2.restore(st)
+    assert d2.phase == "race" and d2.can_join("a") and d2.can_join("b") and not d2.can_join("newcomer")
+    d3 = Director(S, tmp, laps_total=6)                       # a checkpoint saved with no cars: can't carry on
+    S.SIM.director = d3
+    d3.restore(dict(st, order=[]))
+    assert d3.phase in ("break", "overnight")
