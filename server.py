@@ -2516,14 +2516,40 @@ def prune_replays(now=None):
     return freed
 
 
+def evict_file_cache(root=None):
+    """Ask the kernel to drop cached pages of every file on the volume. The host bills the container's memory
+    including the page cache, so replays written (and backups read) would otherwise sit there as billed RAM."""
+    if not hasattr(os, "posix_fadvise"):
+        return 0
+    n = 0
+    for d, _, files in os.walk(root or DATA_DIR):
+        for f in files:
+            try:
+                fd = os.open(os.path.join(d, f), os.O_RDONLY)
+            except OSError:
+                continue
+            try:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                n += 1
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+    return n
+
+
 def housekeeping():
-    """Every 6 hours: age out old replays so the volume never fills."""
+    """Every 10 min drop the volume's page cache; every 6 h age out old replays so the volume never fills."""
+    k = 0
     while True:
         try:
-            prune_replays()
+            if k % 36 == 0:
+                prune_replays()
+            evict_file_cache()
         except Exception:
             traceback.print_exc()
-        time.sleep(6 * 3600)
+        k += 1
+        time.sleep(600)
 
 
 def recorder():
@@ -2982,6 +3008,8 @@ class Handler(BaseHTTPRequestHandler):
                         tar.add(fp, arcname=name)
         except (BrokenPipeError, ConnectionResetError):
             pass
+        finally:   # don't keep what we just read as (billed) page cache
+            threading.Thread(target=evict_file_cache, daemon=True).start()
 
     def _import(self):
         """One-time move of a whole PITWALL data folder onto this server (e.g. Mac -> Railway).
