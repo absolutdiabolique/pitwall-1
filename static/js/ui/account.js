@@ -25,7 +25,7 @@ export function openLogin(signup = false) {
     <label class="field">Username<input class="input" name="user" autocomplete="username" spellcheck="false" autocapitalize="off" maxlength="16" required></label>
     <label class="field">Password<input class="input" name="pass" type="password" required></label>
     <label class="field" data-su>Confirm password<input class="input" name="pass2" type="password" autocomplete="new-password"></label>
-    <p class="muted" data-su style="margin:0;font-size:13px">3–16 letters, numbers or _ · password 8+ characters. You get 3 cars, all driven by the script you upload.</p>
+    <p class="muted" data-su style="margin:0;font-size:13px">3–16 letters, numbers or _ · password 8+ characters. You get 2 cars, both driven by the script you upload.</p>
     <p class="err" hidden></p>
     <div class="modal__actions"><button type="button" class="btn btn--ghost" data-close>Cancel</button><button type="submit" class="btn btn--primary"></button></div>
     <p class="muted" style="margin:0;font-size:13px"><span data-sw></span> <a href="#" data-toggle></a></p></form>`, { label: "Log in" });

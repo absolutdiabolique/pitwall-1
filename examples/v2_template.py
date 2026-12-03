@@ -1,4 +1,4 @@
-"""PITWALL bot, API v2. One script drives all 3 of your cars.
+"""PITWALL bot, API v2. One script drives both of your cars.
 
 API = 2 unlocks everything v1 bots don't get:
     ers        -1..1   battery: +1 deploys up to 150 kW (4 MJ per lap), -1 harvests (free under braking)
@@ -13,7 +13,7 @@ New state (on top of everything in v1):
     state["me"]  gap_ahead / gap_behind (s, the car physically ahead/behind), tyre_age_laps, slot, setup
     state["cars"][i]  battery (0..1), tyre_age_laps, race_gap
     state["session"]  {type, lap, laps_total, time_left, flag, race_id}
-    state["pit_lane"], state["rules"], state["mem"] (saved for you), state["team"] (shared by your 3 cars)
+    state["pit_lane"], state["rules"], state["mem"] (saved for you), state["team"] (shared by your 2 cars)
 Optional: def setup(ctx) -> {"downforce": 0..10, "drag": .., "battery": .., "tyres": .., "weight": ..}
 (cost of each level L is L*L/4 + L, total <= 60), called in the break before each race.
 Full docs: /docs/api/v2

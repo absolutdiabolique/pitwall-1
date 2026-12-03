@@ -1,8 +1,8 @@
 # PITWALL: bot racing with Python
 
 An F1-style racing sim where **every car is driven by a Python script**. Each player has an account and
-a team of **3 cars that all run the same script**. Your first upload puts all three on track, each from its
-own pit box. Every upload after that takes over all three instantly, mid-lap. The race never stops, and
+a team of **2 cars that both run the same script**. Your first upload puts both on track, each from its
+own pit box. Every upload after that takes over both instantly, mid-lap. The race never stops, and
 lap counts are all-time totals, per car and per team. Restarting the server resumes every car where it was.
 
 ![cars, lidar, pit lane, standings](https://img.shields.io/badge/physics-grip%20%C2%B7%20slides%20%C2%B7%20DRS%20%C2%B7%20tyres%20%C2%B7%20collisions-ff2d3f)
@@ -12,8 +12,8 @@ lap counts are all-time totals, per car and per team. Restarting the server resu
 1. Open the race site and click **Log in** (the host gives you your username and password).
 2. Click **My script**. It opens a working starter bot ([`examples/template.py`](examples/template.py)).
    Tweak it, then hit **Deploy** (or ⌘S). Or use **Upload .py** to send a file from your computer.
-3. Your 3 cars leave the pits on your first deploy. Every deploy after that hot-swaps the code on all of
-   them; laps, positions and tyres carry over. `state["me"]["car_number"]` (1–3) lets one script give each
+3. Your 2 cars leave the pits on your first deploy. Every deploy after that hot-swaps the code on all of
+   them; laps, positions and tyres carry over. `state["me"]["car_number"]` (1–2) lets one script give each
    car a different job, and `teammate` marks your other cars in `state["cars"]`.
 4. Click your car to see its telemetry, onboard camera, lidar and your `print()` output.
    Only you can see your own logs and code.

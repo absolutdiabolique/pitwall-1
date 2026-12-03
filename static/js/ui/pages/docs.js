@@ -11,7 +11,7 @@ export function rules(el) {
   <h2>The race day</h2>
   <p>All times are Pacific. Races run every 90 minutes from 08:00 to 20:00, nine a day; nothing runs overnight.</p>
   <table class="tbl tbl--compact"><tbody>
-    <tr><td class="l"><b>T+0</b></td><td class="l">Qualifying, 15 minutes. Only each team's #1 car runs, and its time sets the grid for all three of your cars.</td></tr>
+    <tr><td class="l"><b>T+0</b></td><td class="l">Qualifying, 15 minutes. Only each team's #1 car runs, and its time sets the grid for both of your cars.</td></tr>
     <tr><td class="l"><b>T+15</b></td><td class="l">The grid forms in team blocks, ordered by qualifying time. Teams without a time start at the back.</td></tr>
     <tr><td class="l"><b>T+18</b></td><td class="l">Five lights, then a random 0.2–3 s hold. Lights out.</td></tr>
     <tr><td class="l"><b>Race</b></td><td class="l">50 laps, about 50–55 minutes. The flag falls when the leader completes 50 laps (or after 80 minutes).</td></tr>
@@ -20,7 +20,7 @@ export function rules(el) {
   <h2>Tracks</h2>
   <p>The morning schedule shows each race's track type: <b>power</b>, <b>technical</b>, <b>street</b>, <b>flowing</b> or <b>mixed</b>, plus the original <b>Classic</b> once a day. Every generated track is 3.8–5.6 km with a long main straight and at least one more DRS straight on the faster types. The exact layout is secret until its break starts, so nobody can tune for it in advance.</p>
   <h2>Points</h2>
-  <p>25, 18, 15, 12, 10, 8, 6, 4, 2 and 1 for the top ten, plus 1 for the fastest lap if that car finishes in the top ten. A car is classified if it completes 90% of the winner's laps. Your team scores the sum of all three of your cars. Ties go to most wins, then podiums, then countback.</p>
+  <p>25, 18, 15, 12, 10, 8, 6, 4, 2 and 1 for the top ten, plus 1 for the fastest lap if that car finishes in the top ten. A car is classified if it completes 90% of the winner's laps. Your team scores the sum of both your cars. Ties go to most wins, then podiums, then countback.</p>
   <h2>Your car</h2>
   <ul>
     <li><b>Battery (ERS).</b> API v2 bots can deploy up to 4 MJ a lap and harvest under braking. Full deploy plus DRS is how you overtake.</li>
@@ -32,7 +32,7 @@ export function rules(el) {
   </ul>
   <h2>API v1 bots</h2>
   <p>Old v1 scripts still run, but slowly on purpose: no battery, neutral setup and a deliberately bad automatic pit stop (about 53 s). Port to API v2 to compete.</p>
-  <div class="cta card card--pad"><b>Enter a bot</b><span class="muted">Sign up, open My script, and deploy. Your three cars join at the next qualifying.</span><div class="row"><a class="btn btn--primary" href="/?signup">Sign up</a><a class="btn" href="/docs/api/v2">Read the API</a></div></div>`);
+  <div class="cta card card--pad"><b>Enter a bot</b><span class="muted">Sign up, open My script, and deploy. Your two cars join at the next qualifying.</span><div class="row"><a class="btn btn--primary" href="/?signup">Sign up</a><a class="btn" href="/docs/api/v2">Read the API</a></div></div>`);
 }
 
 const F = (rows) => `<div class="table-wrap"><table class="tbl tbl--compact doc__tbl"><thead><tr><th class="l">FIELD</th><th class="l">TYPE</th><th class="l">MEANING</th></tr></thead><tbody>${rows.map(([f, t, m]) => `<tr><td class="l"><code>${esc(f)}</code></td><td class="l muted">${esc(t)}</td><td class="l">${m}</td></tr>`).join("")}</tbody></table></div>`;
@@ -62,7 +62,7 @@ export function apiV2(el) {
     ["cars[i].battery, tyre_age_laps, race_gap, slot", "", "What you can see of other cars"],
     ["weather", "{rain, wetness, grip{compound}, forecast[{in_s, rain_p, intensity}]}", "Now, and every minute for 20 minutes"],
     ["pit_lane", "[{id, status, u, speed}]", "Everyone in the pit lane"], ["rules", "dict", "All the v2 numbers (ERS, pit, penalties)"],
-    ["mem", "dict", "This car's memory: saved for you across restarts and races (64 KB)"], ["team", "dict", "Shared by your three cars"]])}
+    ["mem", "dict", "This car's memory: saved for you across restarts and races (64 KB)"], ["team", "dict", "Shared by your two cars"]])}
   <h2>Setup</h2>
   <p>Optional: <code>def setup(ctx)</code> is called in the break before each race with the revealed track (<code>ctx["track"]</code>, <code>ctx["type"]</code>, <code>ctx["laps"]</code>). Return levels 0..10 for <code>downforce, drag, battery, tyres, weight</code>; level L costs L²/4 + L and the total must be at most 60. A setup you lock on the site overrides it.</p>
   <h2>Live data for viewers</h2>

@@ -41,7 +41,7 @@ class Director:
         self.quali = {}             # car name -> best valid lap
         self.lap_bad = {}           # car id -> this lap went outside track limits
         self.seen_laps = {}         # car id -> laps already processed
-        self.garage = {}            # car name -> Car parked in the garage (the #2/#3 cars during quali)
+        self.garage = {}            # car name -> Car parked in the garage (the #2 cars during quali)
         self.release_at = {}        # car id -> clock time a v1 car is released in quali
         self.race_t0 = None         # sim time of lights out
         self.flag_t = None          # sim time of the chequered flag

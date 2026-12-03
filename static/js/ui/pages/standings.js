@@ -23,7 +23,7 @@ export async function mount(el, _p, q) {
     const lead = (rows) => (rows[0] ? rows[0].points : 0);
     const spark = (t) => C.sparkline((t.history || []).map((h) => h.total), { w: 120, h: 28, label: `${t.name} points over the season` });
     const last5 = (t) => C.form((t.finishes || []).slice(-5));
-    const teamsTable = (rows) => `<section class="card"><h2 class="card__h">Teams<small>points from all 3 cars</small></h2><div class="table-wrap"><table class="tbl">
+    const teamsTable = (rows) => `<section class="card"><h2 class="card__h">Teams<small>points from both cars</small></h2><div class="table-wrap"><table class="tbl">
       <thead><tr><th class="c">POS</th><th class="l">TEAM</th><th>POINTS</th><th>GAP</th><th>WINS</th><th>PODIUMS</th><th class="l">LAST 5 (BEST CAR)</th><th class="l">SEASON</th></tr></thead><tbody>
       ${rows.map((t) => `<tr class="${t.name === me ? "own" : ""}" data-href="/team/${encodeURIComponent(t.name)}" style="${C.teamStyle(teamColor(t.name))}">
         <td class="pos">${t.pos}</td><td class="l"><div class="team"><i class="tick"></i><div><b>${esc(t.name)}</b><small>${teamApi(t.name)}</small></div></div></td>

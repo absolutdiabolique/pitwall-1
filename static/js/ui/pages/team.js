@@ -1,4 +1,4 @@
-// /team/:name : one player's team: season points, their three cars, recent results, live status.
+// /team/:name : one player's team: season points, their two cars, recent results, live status.
 import { S, on } from "../../store.js";
 import { getData } from "../../net.js";
 import * as C from "../components.js";
