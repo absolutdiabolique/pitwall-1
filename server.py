@@ -26,6 +26,9 @@ import zlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
+for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):   # the container reports 48 cores:
+    os.environ.setdefault(_k, "1")                                    # no BLAS thread pool in the server
+
 import numpy as np
 
 from track import Track, HALF_WIDTH, KERB, WALL, PIT_SPEED
@@ -1830,6 +1833,7 @@ class Sim:
         return dict(snap)
 
     def _snapshot(self, now):
+        parked = getattr(self.director, "parked", False)
         with self.lock:
             cars = self.rank()
             nb = self.timing.neighbours(cars)
@@ -1838,6 +1842,8 @@ class Sim:
                 w = c.worker
                 with w.lock:
                     err, ms, alive = w.error, w.ms, w.alive
+                if parked and not alive:
+                    alive = None            # bot processes are parked for the break (the site says so)
                 out.append({
                     "id": c.id, "name": c.name, "owner": c.owner, "num": c.num, "color": c.color, "slot": c.slot, "pos": c.position,
                     "x": round(c.x, 3), "y": round(c.y, 3), "h": round(c.h, 4), "v": round(c.speed, 2),

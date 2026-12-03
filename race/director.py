@@ -19,6 +19,7 @@ QUALI_RUNOFF_S = 150.0       # after the flag, laps already started may still fi
 RACE_RUNOFF_S = 180.0        # after the leader finishes, the others get this long to cross the line
 MAX_RACE_S = 80 * 60         # flag at the end of the leader's lap after this, whatever the lap count
 TRACK_LIMIT = 8.9            # |lateral offset| beyond this during a quali lap deletes the lap
+BOT_WAKE_S = 90.0            # parked bot processes restart this long before qualifying (setup(ctx) runs then)
 
 
 class Director:
@@ -51,6 +52,7 @@ class Director:
         self.pending = {}           # owner -> script path: joins at the next qualifying
         self.weather_cells = weather_cells   # tests: force a rain script [(start_s, dur_s, peak)]
         self.rain_chance = rain_chance
+        self.parked = False         # bot processes stopped for the break (nothing runs on track)
 
     # ---------------- queries used by the server ----------------
     def idle(self):
@@ -110,6 +112,9 @@ class Director:
             elif self.phase == "break" and self.schedule.is_overnight(now) and not (self.slot and self.slot["quali_at"] > now
                                                                                     and now >= self.slot["reveal_at"]):
                 self.go_overnight()
+            if (self.parked and self.slot and self.revealed == self.slot["race_id"]
+                    and now >= self.slot["quali_at"] - BOT_WAKE_S):
+                self.wake_bots()
             if self.slot and now >= max(self.slot["quali_at"], getattr(self, "requali_at", 0.0)) and self.revealed == self.slot["race_id"]:
                 self.start_quali()
         elif self.phase == "quali":
@@ -185,13 +190,27 @@ class Director:
         self.pregen(SCHED.local_date(S.SIM.clock() + 6 * 3600))   # build tomorrow's tracks while nothing runs
         self.phase = "overnight"
         self.t_phase = S.SIM.clock()
-        with S.HOSTS_LOCK:
-            hosts = list(S.HOSTS.values())
-        for h in hosts:                     # no bot processes overnight (memory is the hosting bill)
-            h.kill()
-            h.dirty = False
+        self.park_bots()                    # no bot processes overnight (memory is the hosting bill)
         S.event("info", "Race control: that's it for today. Uploads stay open overnight.")
         self.save()
+
+    def park_bots(self):
+        """Breaks and overnight: nothing runs on track, so no bot processes either. They restart BOT_WAKE_S before
+        qualifying with the new track (and setup(ctx)); an upload or a new team in the break starts its own."""
+        S = self.S
+        with S.HOSTS_LOCK:
+            hosts = list(S.HOSTS.values())
+        for h in hosts:
+            h.kill()
+            h.dirty = False
+        self.parked = True
+
+    def wake_bots(self):
+        self.parked = False
+        with self.S.HOSTS_LOCK:
+            for h in self.S.HOSTS.values():
+                if h.workers and not h.alive:
+                    h.dirty = True          # the loop spawns them (spawn_dirty_hosts)
 
     def announce(self, slot):
         """reveal_at: generate the track and publish it (name, outline, length, corners) for the site and the
@@ -278,10 +297,14 @@ class Director:
     def respawn_bots(self):
         """New track: every bot process restarts with it (and gets setup(ctx) during the break)."""
         with self.S.HOSTS_LOCK:
-            for h in self.S.HOSTS.values():
-                if h.workers:
-                    h.setups = {}
-                    h.dirty = True
+            hosts = [h for h in self.S.HOSTS.values() if h.workers]
+        for h in hosts:
+            h.setups = {}
+            if self.parked:     # stays stopped (wake_bots starts it on the new track before qualifying)
+                h.kill()
+                h.dirty = False
+            else:
+                h.dirty = True
         ctx = self.setup_ctx()
         for c in list(self.S.SIM.cars.values()):
             w = c.worker
@@ -290,6 +313,8 @@ class Director:
 
     def start_quali(self):
         S, sim = self.S, self.S.SIM
+        if self.parked:
+            self.wake_bots()
         for owner, path in list(self.pending.items()):
             self.pending.pop(owner)
             sim.add_team(owner, path)
@@ -400,6 +425,7 @@ class Director:
 
     def to_break(self):
         sim = self.S.SIM
+        self.park_bots()
         self.phase = "break"
         self.t_phase = sim.clock()
         sim.phase = "break"
