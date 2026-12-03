@@ -71,7 +71,7 @@ export function want() {
   let done = false;
   return () => {
     if (done) return; done = true;
-    if (--wanted <= 0) { wanted = 0; idleTimer = setTimeout(() => { if (!wanted && !S.driving) closeLive(); }, 15000); }
+    if (--wanted <= 0) { wanted = 0; idleTimer = setTimeout(() => { if (!wanted) closeLive(); }, 15000); }
   };
 }
 function closeLive() {
@@ -80,7 +80,7 @@ function closeLive() {
 }
 document.addEventListener("visibilitychange", () => {   // background tabs stop streaming (bandwidth is what costs money)
   clearTimeout(hiddenTimer);
-  if (document.hidden) hiddenTimer = setTimeout(() => { if (!S.driving && S.conn !== "fixtures") closeLive(); }, 15000);
+  if (document.hidden) hiddenTimer = setTimeout(() => { if (S.conn !== "fixtures") closeLive(); }, 15000);
   else if (pausedIdle) resumeIdle();
   else if (closedForIdle && wanted && S.conn !== "fixtures") { closedForIdle = false; connect(); }
 });
@@ -97,7 +97,7 @@ for (const ev of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"
   addEventListener(ev, () => { lastInput = Date.now(); if (pausedIdle) resumeIdle(); }, { passive: true, capture: true });
 }
 setInterval(() => {
-  if (pausedIdle || closedForIdle || S.driving || S.conn === "fixtures" || document.hidden) return;
+  if (pausedIdle || closedForIdle || S.conn === "fixtures" || document.hidden) return;
   if (Date.now() - lastInput < IDLE_MS) return;
   pausedIdle = true;
   closeLive();
@@ -113,7 +113,6 @@ export function setLidarCar(id) {
   lidarFor = id;
   if (ws && ws.readyState === 1 && ws.pwSel !== id) { ws.send(JSON.stringify({ sel: id })); ws.pwSel = id; }
 }
-export function send(msg) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(msg)); return true; } return false; }
 export const socket = () => ws;
 
 const inflateJSON = async (buf) =>
@@ -209,7 +208,6 @@ function connect() {
   const giveUp = setTimeout(() => { if (!opened) { try { sock.close(); } catch {} startPolling(); } }, 6000);
   sock.onopen = () => {
     opened = true; clearTimeout(giveUp); setConn("live");
-    if (S.driving && S.auth.token) sock.send(JSON.stringify({ auth: S.auth.token }));
     if (version >= 4) setTimeout(() => {   // no state decoded from the v4 stream: use v3 instead
       if (ws === sock && !sock.pwState) { version = 3; stepDown = true; try { sock.close(); } catch {} }
     }, 6000);

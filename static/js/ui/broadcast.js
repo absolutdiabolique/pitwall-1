@@ -108,7 +108,7 @@ export async function mount(el) {
       const [o, n] = carParts(c);
       const f = flashes.get(c.id), fl = f && now - f.at < 1600 ? f.dir : "";
       const cls = [mine.has(c.id) && "own", c.id === S.selected && "sel", pair && pair.some((p) => p.id === c.id) && "battle", (c.lapsDown >= 1 || c.retired) && "out", c.best === fastest && fastest < 1e9 && inQ && "fastest", fl].filter(Boolean).join(" ");
-      const html = C.towerRow({ id: c.id, pos: inQ ? i + 1 : c.pos, color: c.color, owner: o, num: multiCar() || c.human ? n : "", gapHTML: gapHTML(c, i, rows, inQ),
+      const html = C.towerRow({ id: c.id, pos: inQ ? i + 1 : c.pos, color: c.color, owner: o, num: multiCar() ? n : "", gapHTML: gapHTML(c, i, rows, inQ),
         tyre: c.tyre, soc: c.bat, deploying: c.deploying || (c.ers > 100), drs: c.drsOpen || c.drs > 40 ? "on" : c.drs_available ? "avail" : "", cls });
       let r = rowEls.get(c.id);
       if (!r) { r = document.createElement("div"); r.style.transform = `translateY(${i * ROW_H}px)`; twl.append(r); rowEls.set(c.id, r); }
@@ -176,7 +176,7 @@ export async function mount(el) {
     const SU = [["downforce", "DF"], ["drag", "DRAG"], ["battery", "BATT"], ["tyres", "TYRE"], ["weight", "WGT"]];
     const mine = S.auth.user && c.owner === S.auth.user;
     cardEl.style.cssText = C.teamStyle(c.color);
-    cardEl.innerHTML = `<div class="cc__h"><div class="cc__p">${c.pos ?? "–"}</div>${C.tick(c.color, true)}<div class="cc__nm">${esc(o)} ${multiCar() ? esc(n) : ""}<small>${esc(c.owner)} · API v${c.api || 1}${c.human ? " · hand-driven" : ""}</small></div><span class="muted cc__gap">${ahead}</span></div>
+    cardEl.innerHTML = `<div class="cc__h"><div class="cc__p">${c.pos ?? "–"}</div>${C.tick(c.color, true)}<div class="cc__nm">${esc(o)} ${multiCar() ? esc(n) : ""}<small>${esc(c.owner)} · API v${c.api || 1}</small></div><span class="muted cc__gap">${ahead}</span></div>
       <div class="cc__bd">
         <div class="cc__spd"><div><div class="cc__v">${kmh(c.v)}</div><div class="label">KM/H</div></div>
           <div class="cc__gear">${kmh(c.v) < 5 ? "N" : Math.min(8, 1 + Math.floor(kmh(c.v) / 44))}</div>
@@ -327,7 +327,7 @@ export async function mount(el) {
   subs.push(on("conn", () => { t1 = 0; tick(); }));
   const iv = setInterval(() => { t1 = 0; tick(); }, 500);
   const onKey = (e) => {
-    if (e.target.closest("input, textarea, select") || C.modalOpen() || S.driving) return;
+    if (e.target.closest("input, textarea, select") || C.modalOpen()) return;
     const k = { "1": "auto", "2": "chase", "3": "tv", "4": "cockpit", "5": "heli", "m": "map" }[e.key];
     if (k) setCamMode(k);
     if (e.key === "t") { collapsed = !collapsed; paint(); }

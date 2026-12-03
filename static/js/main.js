@@ -3,7 +3,6 @@ import { S, on, phase, serverNow, myCars } from "./store.js";
 import { start, api } from "./net.js";
 import { route, startRouter, navigate } from "./router.js";
 import { refreshMe, openLogin, openScript, openSetup, openLivery, openBets, logout } from "./ui/account.js";
-import { startDrive, stopDrive } from "./drive.js";
 import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
 
@@ -107,7 +106,6 @@ acct.addEventListener("click", async (e) => {
     case "setup": close(); return openSetup();
     case "livery": close(); return openLivery();
     case "bets": close(); return openBets();
-    case "drive": close(); return S.driving ? stopDrive() : startDrive();
     case "logout": close(); return logout();
     case "pause": close(); return api("/api/control", { action: S.latest && S.latest.paused ? "resume" : "pause" }).catch(toastErr);
     case "speed": {

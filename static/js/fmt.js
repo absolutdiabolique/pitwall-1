@@ -90,7 +90,7 @@ export function tyreName(compound) {
 export function carParts(c) {
   if (typeof c === "string") { const [o, n] = c.split("#"); return [o.toUpperCase(), n || ""]; }
   const owner = (c.owner || String(c.name || "").split("#")[0] || "").toUpperCase();
-  return [owner, c.human ? "LIVE" : String(c.num ?? String(c.name || "").split("#")[1] ?? "")];
+  return [owner, String(c.num ?? String(c.name || "").split("#")[1] ?? "")];
 }
 export function carLabel(c) { const [o, n] = carParts(c); return n ? `${o} ${n}` : o; }
 

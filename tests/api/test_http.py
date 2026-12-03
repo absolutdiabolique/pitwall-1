@@ -88,8 +88,8 @@ def test_signup_upload_and_setup(server):
     if phase in ("overnight", "break"):
         code, r = post(base, "/api/my/setup", {"levels": {"downforce": 7, "drag": 3}}, tok)
         assert code == 200 and r["cost"] <= 60
-    code, r = post(base, "/api/drive/start", {}, tok)
-    assert code == 410
+    code, r = post(base, "/api/drive/start", {}, tok)   # hand driving is gone entirely
+    assert code == 404
 
 
 def _png(w, h, extra=b""):

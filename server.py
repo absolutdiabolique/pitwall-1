@@ -1498,7 +1498,7 @@ class Sim:
         event("reset", "Race control: laps reset, cars to random pit boxes, lights out at %s" %
               time.strftime("%H:%M:%S UTC", time.gmtime(at)))
 
-    def team(self, owner, humans=False):   # `humans` kept for callers; hand-driven cars no longer exist
+    def team(self, owner):
         return sorted((c for c in self.cars.values() if c.owner == owner), key=lambda c: c.num)
 
     def add_team(self, owner, path):
@@ -1943,7 +1943,7 @@ class Sim:
                     "dmg": round(c.damage, 3), "st": c.status, "slide": c.sliding, "slip": round(c.slip, 1),
                     "ghost": c.ghost, "surf": c.surface, "pitreq": c.pit_req, "stops": c.pit_stops,
                     "glat": round(c.a_lat / 9.81, 2), "glong": round(c.a_long / 9.81, 2),
-                    "err": bool(err), "ms": round(ms, 2), "alive": alive, "human": False,
+                    "err": bool(err), "ms": round(ms, 2), "alive": alive,
                     "api": c.api, "bat": round(c.soc / c.ers_cap, 3) if c.ers_cap else None, "ers": round(c.ers_now / 1e3, 1),
                     "age": c.laps - c.tyre_laps0, "pen": c.penalty, "liv": (ACCOUNTS.get(c.owner) or {}).get("livery"), "setup": c.setup, "mass": round(c.mass, 1),
                     "gap": (lambda g: round(g, 3) if g is not None else None)(nb.get(c.id, (None, None))[1]),
@@ -2043,8 +2043,7 @@ def save_live():
             d["lap_age"] = (SIM.t - c.lap_start) if c.lap_start is not None else None
             cars[c.name] = d
     save_json(LIVE_FILE, {"saved_at": time.time(), "cars": cars, "speed": SIM.speed, "paused": SIM.paused,
-                          "start_at": SIM.start_at, "grid_id": GRID_ID[0], "quali_id": QUALI_ID[0],
-                          "distfix_id": DISTFIX_ID[0], "phase": SIM.phase, "quali": SIM.quali})
+                          "start_at": SIM.start_at, "phase": SIM.phase, "quali": SIM.quali})
 
 
 def restore_live(car):
@@ -2355,7 +2354,7 @@ def copied_from(user, code):
 def kick_player(user):
     """Remove a player completely, live: cars off the track, account, script, boxes, sessions."""
     with SIM.lock:
-        team = SIM.team(user, humans=True)
+        team = SIM.team(user)
         for c in team:
             SIM.cars.pop(c.name, None)
             SLOTS.pop(c.name, None)
@@ -2553,17 +2552,14 @@ def housekeeping():
 
 
 def recorder():
-    """10 Hz telemetry of every car + every event, appended to gzip files on the volume.
-    replay/frames-<utc date>.jsonl.gz: line 1 of each file is {"fields": [...]}; then one frame per line
-    {"w": wall time, "t": sim time, "ph": phase, "c": [[...FRAME_FIELDS], ...]}.
-    replay/events.jsonl: every race event with wall time. replay/cars.jsonl: car identity changes."""
-    import gzip
+    """10 Hz telemetry of every car + the race events, into the per-race replay (RaceRecorder) while a session
+    is on. replay/cars.jsonl logs car identity changes; replay/track.json is the track at boot."""
     os.makedirs(REPLAY_DIR, exist_ok=True)
     try:
         save_json(os.path.join(REPLAY_DIR, "track.json"), GEOM)
     except Exception:
         traceback.print_exc()
-    buf, last_flush, ident = [], time.time(), {}
+    ident = {}
     while True:
         try:
             time.sleep(0.1)
@@ -2579,27 +2575,10 @@ def recorder():
                                                                   for i, v in idn.items()}}) + "\n")
                 ident = idn
             race_rec.add(frame, idn)
-            if SIM.director is not None:   # v2: per-race replays only (the daily firehose was ~200 MB/day)
-                buf = []
-                with EV_LOCK:
-                    evs = EV_LOG[:]
-                    del EV_LOG[:]
-                race_rec.events(evs)
-                continue
-            buf.append(json.dumps(frame, separators=(",", ":")))
-            if time.time() - last_flush >= 5:
-                last_flush = time.time()
-                fp = os.path.join(REPLAY_DIR, "frames-%s.jsonl.gz" % time.strftime("%Y%m%d", time.gmtime()))
-                head = [] if os.path.exists(fp) else [json.dumps({"fields": FRAME_FIELDS})]
-                with gzip.open(fp, "ab", compresslevel=6) as f:
-                    f.write(("\n".join(head + buf) + "\n").encode())
-                buf = []
-                with EV_LOCK:
-                    evs = EV_LOG[:]
-                    del EV_LOG[:]
-                if evs:
-                    with open(os.path.join(REPLAY_DIR, "events.jsonl"), "a") as f:
-                        f.write("".join(json.dumps(e) + "\n" for e in evs))
+            with EV_LOCK:
+                evs = EV_LOG[:]
+                del EV_LOG[:]
+            race_rec.events(evs)
         except Exception:
             traceback.print_exc()
             time.sleep(1)
@@ -3134,7 +3113,7 @@ class Handler(BaseHTTPRequestHandler):
                     ACCOUNTS[who]["color"] = col
                     save_json(ACCOUNTS_FILE, ACCOUNTS)
                 with SIM.lock:
-                    for c in SIM.team(who, humans=True):
+                    for c in SIM.team(who):
                         c.color = col
                 event("info", "%s has a new colour" % who)
                 return self._send(200, {"ok": True})
@@ -3246,8 +3225,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "that script is a copy of another player's. Write your own: one account per person."})
             deploy_script(user, code)
             return self._send(200, {"ok": True})
-        if path.startswith("/api/drive"):
-            return self._send(410, {"error": "hand driving has been removed"})
         if path == "/api/bets":   # {team, amount}: bet fake coins on a team winning the next race
             rid, _ = bet_race()
             team = str(data.get("team", "")).strip().lower()
@@ -3415,7 +3392,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 sock.sendall(head + payload)
 
-        who = [None, None]   # [user this socket is authenticated as (drive inputs), car id it wants lidar for]
+        who = [None, None]   # [unused, car id this viewer wants lidar for]
         threading.Thread(target=reader, daemon=True).start()
         last_ev = max(0, EV_ID[0] - 30)
         q = urlparse(self.path).query or ""
@@ -3474,18 +3451,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def ws_input(data, who):
-    """Client -> server over the live socket: {"auth": token} once, then {"d": [throttle, brake, steer, drs, pit]}."""
+    """Client -> server over the live socket: {"sel": car id or null}, the car whose lidar this viewer draws."""
     try:
         msg = json.loads(data)
     except Exception:
         return
-    if "sel" in msg:   # which car's lidar this viewer draws (None = lidar off)
+    if "sel" in msg:
         who[1] = int(msg["sel"]) if isinstance(msg["sel"], (int, float)) else None
-        return
-    if "auth" in msg:
-        with SESS_LOCK:
-            who[0] = SESSIONS.get(hashlib.sha256(str(msg["auth"]).encode()).hexdigest())
-        return
 
 
 # ---------------- compact live stream (v2) ----------------
@@ -3591,9 +3563,6 @@ ACCOUNTS = {}
 SESSIONS = {}
 LIVE = {}
 SLOTS = {}
-GRID_ID = [""]
-QUALI_ID = [""]
-DISTFIX_ID = [""]   # PITWALL_GRID_START value already applied (so a redeploy doesn't reset laps again)
 
 
 def parse_when(v):
@@ -3603,12 +3572,6 @@ def parse_when(v):
     except ValueError:
         import datetime
         return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
-
-
-def pending_grid_start(at):
-    """Apply a grid start once the cars have been loaded."""
-    time.sleep(4)
-    SIM.grid_start(at)
 
 
 def practice_main():
@@ -3656,9 +3619,6 @@ def main():
         save_json(SLOTS_FILE, SLOTS)
     live = load_json(LIVE_FILE, {})
     SIM.start_at = float(live.get("start_at", 0) or 0)
-    GRID_ID[0] = live.get("grid_id", "")
-    QUALI_ID[0] = live.get("quali_id", "")
-    DISTFIX_ID[0] = live.get("distfix_id", "")
     if live.get("phase") == "race":
         SIM.quali.update(live.get("quali") or {})
     if live.get("phase") == "quali":   # restarted mid-quali: keep the times set so far (admin can form the grid from them)
@@ -3709,41 +3669,6 @@ def main():
     threading.Thread(target=stats_saver, daemon=True).start()
     if v2 and PRACTICE_ON:
         threading.Thread(target=practice_supervisor, daemon=True).start()
-    want = os.environ.get("PITWALL_GRID_START", "").strip() if not v2 else ""
-    if want and want != GRID_ID[0]:
-        GRID_ID[0] = want
-        SIM.start_at = parse_when(want)    # hold everyone right away; laps reset once cars are loaded
-        threading.Thread(target=pending_grid_start, args=(SIM.start_at,), daemon=True).start()
-    fix = os.environ.get("PITWALL_DIST_FIX", "").strip() if not v2 else ""   # one-time standings correction (v1)
-    if fix and fix != DISTFIX_ID[0]:
-        DISTFIX_ID[0] = fix
-        def apply_fix():
-            time.sleep(5)
-            with SIM.lock:
-                for part in fix.split(","):
-                    name, _, m = part.partition(":")
-                    car = SIM.cars.get(name.strip())
-                    if car:
-                        car.dist += float(m)
-            event("info", "Race control: standings corrected for grid positions")
-        threading.Thread(target=apply_fix, daemon=True).start()
-    want = os.environ.get("PITWALL_QUALI", "").strip() if not v2 else ""
-    if want and want != QUALI_ID[0]:
-        q_at = os.environ.get("PITWALL_QUALI_AT", "").strip()
-        q_at = parse_when(q_at) if q_at else time.time() + 16
-        q_at = max(q_at, time.time() + 6)
-        seed = os.environ.get("PITWALL_QUALI_SEED", "").strip()   # "car:time,..." times already set this session
-        def go():
-            time.sleep(max(4.0, q_at - 120 - time.time()))   # race runs on until 2 min before; then boxes + countdown
-            QUALI_ID[0] = want
-            SIM.start_at = q_at
-            SIM.start_quali(q_at)
-            with SIM.lock:
-                for part in filter(None, seed.split(",")):
-                    n, _, t = part.partition(":")
-                    SIM.quali[n.strip()] = float(t)
-                    SIM.quali_tried.add(n.strip())
-        threading.Thread(target=go, daemon=True).start()
     host = os.environ.get("HOST", "127.0.0.1")
     srv = ThreadingHTTPServer((host, PORT), Handler)
     srv.daemon_threads = True

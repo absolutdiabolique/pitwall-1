@@ -1037,7 +1037,7 @@ function drawTag(m, c, isSel) {
   const x = m.lc.getContext("2d"), w = m.lc.width, h = m.lc.height;
   x.clearRect(0, 0, w, h);
   x.font = "700 34px 'Titillium Web', -apple-system, sans-serif";
-  const name = (c.human ? (c.owner || "") + " · LIVE" : multi() ? c.name : (c.owner || c.name) || "").toUpperCase(), pos = String(c.pos ?? "–");
+  const name = (multi() ? c.name : (c.owner || c.name) || "").toUpperCase(), pos = String(c.pos ?? "–");
   const tw = x.measureText(name).width, bw = Math.min(w - 4, tw + 92);
   const x0 = (w - bw) / 2;
   x.fillStyle = isSel ? "rgba(255,255,255,0.95)" : "rgba(12,14,19,0.82)";
@@ -1429,7 +1429,7 @@ const director = { until: 0, minUntil: 0, prio: 0, shot: "tv", recent: [], hold:
   prev: new Map(), events: [], pairs: new Map(), contacts: [] };
 v3.director = director;
 function curShot() { return v3.cam === "auto" ? director.shot : v3.cam; }
-const dname = (c) => (c.human ? (c.owner || "") + " LIVE" : multi() ? c.name : c.owner || c.name || "").toUpperCase();
+const dname = (c) => (multi() ? c.name : c.owner || c.name || "").toUpperCase();
 function detectEvents(cars, now) {
   const byPos = new Map(cars.map((c) => [c.pos, c]));
   for (const c of cars) {
@@ -1487,7 +1487,6 @@ function cutTo(car, kind, now, prio, text, cars) {
 function runDirector(cars, now) {
   if (!cars.length) return;
   detectEvents(cars, now);
-  if (S.driving) { select(S.driveId, "drive"); director.shot = "chase"; return; }
   if (v3.cam === "orbit" && now > director.manual) setCam("auto");
   if (v3.cam !== "auto") { if (S.selBy !== "user" && FIXED.includes(v3.cam)) { /* keep the car */ } return; }
   const byId = new Map(cars.map((c) => [c.id, c]));
@@ -1536,7 +1535,7 @@ function place(c, dt) {
   let fov = 60, want, target, lerpK = 1;
   const shot = c ? curShot() : "orbit";
   switch (shot) {
-    case "chase": want = pos.clone().addScaledVector(fwd, -10.5).add(tmp.set(0, 3.0, 0)); target = pos.clone().addScaledVector(fwd, 7).add(tmp.set(0, 1.1, 0)); fov = 56 + Math.min(10, (c.v || 0) / 9); lerpK = 1 - Math.exp(-dt * (S.driving ? 18 : 7)); break;
+    case "chase": want = pos.clone().addScaledVector(fwd, -10.5).add(tmp.set(0, 3.0, 0)); target = pos.clone().addScaledVector(fwd, 7).add(tmp.set(0, 1.1, 0)); fov = 56 + Math.min(10, (c.v || 0) / 9); lerpK = 1 - Math.exp(-dt * 7); break;
     case "cockpit": want = pos.clone().addScaledVector(fwd, -0.55).add(tmp.set(0, 0.98, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -0.6, 0)); fov = 74 + Math.min(8, (c.v || 0) / 12); break;
     case "tcam": want = pos.clone().addScaledVector(fwd, -1.05).add(tmp.set(0, 1.32, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -1.1, 0)); fov = 64; break;
     case "wheel": want = pos.clone().addScaledVector(fwd, -0.9).addScaledVector(side, 1.05).add(tmp.set(0, 0.42, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, 0.1, 0)); fov = 70; break;
@@ -1627,7 +1626,6 @@ function govern(dt, now) {
   else if (now - gov.at > 1500) gov.at = now - 1000;
 }
 v3.gov = gov;
-const dr = new WeakMap();
 function loop(now) {
   requestAnimationFrame(loop);
   const rawDt = (now - lastT) / 1000, dt = Math.min(0.1, rawDt); lastT = now;
@@ -1638,17 +1636,6 @@ function loop(now) {
   if (Math.abs(canvas.width - Math.round(r.width * renderer.getPixelRatio())) > 1) onResize();
   const simNow = now / 1000 * S.clock.rate + S.clock.offset;
   const cars = interpCars(simNow - NET_DELAY * Math.max(S.clock.rate, 0.0001));
-  // your own hand-driven car: no smoothing delay; dead-reckon from the newest snapshot to now
-  if (S.driving && S.snaps.length) {
-    const nb = S.snaps[S.snaps.length - 1], mine = nb.cars.find((c) => c.id === S.driveId), i = cars.findIndex((c) => c.id === S.driveId);
-    if (mine && i >= 0) {
-      const ahead = Math.max(0, Math.min(0.35, simNow - nb.t + 0.03)), m = dr.get(mine) || { h: mine.h };
-      const turn = (mine.str || 0) * Math.min(1, (mine.v || 0) / 30) * 0.9;   // rough yaw rate from steering
-      const h = mine.h + turn * ahead;
-      cars[i] = Object.assign({}, mine, { x: mine.x + Math.cos((mine.h + h) / 2) * mine.v * ahead, y: mine.y + Math.sin((mine.h + h) / 2) * mine.v * ahead, h });
-      dr.set(mine, m);
-    }
-  }
   runDirector(cars, now);
   syncCars(cars, dt);
   updateCrews(cars, dt, now);
