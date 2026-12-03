@@ -123,6 +123,7 @@ V2 = {
     "pit_throttle_accel": 8.0,   # v2 pit lane: your throttle/brake drive the car along the lane
     "pit_brake_accel": 25.0,
     "pit_queue_gap": 6.0,
+    "lane_stall_s": 3.0,         # stopped in the lane this long without a car in the way: the marshals push you
     "park_free_m": 0.5, "park_per_m_s": 0.6, "park_far_s": 2.5, "park_pushback_s": 6.0, "park_window_m": 4.0,
     "service_reaction_s": 0.3, "service_4_tyres_s": 2.4, "service_2_tyres_s": 1.7, "repair_per_damage_s": 6.0,
     "two_tyre_wear_keep": 0.55,
@@ -580,6 +581,8 @@ class Car:
         self.box_timer = 0.0
         self.ghost = True
         self.stuck = 0.0
+        self.lane_still = 0.0   # seconds stopped in the pit lane with nothing in the way
+        self.lane_push = False  # the marshals are pushing this car along the lane
         self.a_long = 0.0
         self.a_lat = 0.0
         self.collisions = 0
@@ -648,6 +651,7 @@ class Car:
         self.status = "boxed"
         self.pit_u = track.box_u(self.slot)
         self.pit_v = 0.0
+        self.lane_still, self.lane_push = 0.0, False
         self.pit_blend = 0.0
         self.box_timer = wait
         self.vx = self.vy = 0.0
@@ -867,12 +871,7 @@ class Car:
         your box mark (graded), the crew does what `service` asked, then you choose when to `release`."""
         bu = track.box_u(self.slot)
         if self.status == "pit_in":
-            a = V2["pit_throttle_accel"] * max(0.0, self.throttle) - V2["pit_brake_accel"] * self.brake
-            v = min(max(0.0, self.pit_v + a * dt), V2["pit_max_speed"])        # no limiter: your speed, your problem
-            ahead = SIM.lane_ahead(self)                                   # single file: no driving through cars
-            if ahead is not None:
-                v = min(v, max(0.0, (ahead - self.pit_u - V2["pit_queue_gap"]) / max(dt, 1e-3)))
-            self.pit_v = v
+            self.pit_v = v = self.lane_speed(dt, bu)
             err = self.pit_u - bu
             if err > 12.0:                                                 # drove straight past the box: no service
                 self.status = "pit_out"
@@ -897,14 +896,10 @@ class Car:
                 self.status = "pit_out"
             return
         elif self.status == "pit_out":
-            a = V2["pit_throttle_accel"] * max(0.0, self.throttle) - V2["pit_brake_accel"] * self.brake
-            v = min(max(0.0, self.pit_v + a * dt), V2["pit_max_speed"])
-            ahead = SIM.lane_ahead(self)
-            if ahead is not None:
-                v = min(v, max(0.0, (ahead - self.pit_u - V2["pit_queue_gap"]) / max(dt, 1e-3)))
-            self.pit_v = v
+            self.pit_v = self.lane_speed(dt, None)
             if self.pit_u >= track.pit_len - 0.5:
                 self.status = "track"
+                self.lane_still, self.lane_push = 0.0, False
                 x, y, hd = track.point_at(track.pit_s(track.pit_len), 0.0)
                 self.x, self.y, self.h = x, y, hd
                 self.vx, self.vy = math.cos(hd) * self.pit_v, math.sin(hd) * self.pit_v
@@ -913,6 +908,32 @@ class Car:
                 return
         self.check_pit_speed()
         self._move_on_rails(dt)
+
+    def lane_speed(self, dt, box):
+        """Speed along the pit lane: your throttle/brake (no limiter: your speed, your problem), single file
+        behind the car ahead. Sitting still for lane_stall_s with nothing in the way gets you pushed by the
+        marshals (to your box on the way in, to the exit on the way out), so one car can never block the lane."""
+        a = V2["pit_throttle_accel"] * max(0.0, self.throttle) - V2["pit_brake_accel"] * self.brake
+        v = min(max(0.0, self.pit_v + a * dt), V2["pit_max_speed"])
+        if self.lane_push:
+            if box is None:
+                v = 0.9 * PIT_SPEED
+            else:
+                rem = max(0.0, box - self.pit_u)
+                v = min(0.9 * PIT_SPEED, math.sqrt(8.0 * rem), rem / max(dt, 1e-3))
+        ahead = SIM.lane_ahead(self)
+        room = None if ahead is None else ahead - self.pit_u - V2["pit_queue_gap"]
+        if room is not None:
+            v = min(v, max(0.0, room / max(dt, 1e-3)))
+        if v < 0.1 and (room is None or room > 1.0) and (box is None or self.pit_u < box - V2["park_window_m"]):
+            self.lane_still += dt
+            if self.lane_still >= V2["lane_stall_s"] and not self.lane_push:
+                self.lane_push = True
+                event("pit", "%s stopped in the pit lane: the marshals push it %s" % (
+                    self.name, "to the pit exit" if box is None else "to its box"), car=self.id)
+        else:
+            self.lane_still = 0.0
+        return v
 
     def check_pit_speed(self):
         """Over the limit between the speed-limit lines = time penalty: +15 s, and +25 s more if > 10 km/h over."""
@@ -956,6 +977,7 @@ class Car:
         self._pose_from_pit()
         self.vx = self.vy = self.omega = 0.0
         self.status = "boxed"
+        self.lane_still, self.lane_push = 0.0, False
         self.service_left = t
         self.serviced = False
         self._plan = (tyres, comp, repair)

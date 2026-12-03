@@ -75,3 +75,13 @@ def test_pit_speeding_is_penalised_and_careful_bots_are_not():
     (careful,) = grid(S, [("v2_pitter", "c")])
     assert run_until(S, lambda: careful.pit_stops >= 1 and careful.status == "track", 400)
     assert careful.penalty == 0.0, [e["text"] for e in S.EVENTS if e["kind"] == "penalty"]
+
+
+def test_a_car_stopped_in_the_pit_lane_cannot_block_it():
+    """A bot that parks itself in the fast lane gets pushed by the marshals; the cars queued behind get out."""
+    blocker, a, b = grid(S, [("v2_lane_blocker", "x"), ("v2_template", "y"), ("v2_template", "z")])
+    blocker.box_timer = 0.0
+    assert run_until(S, lambda: all(c.status == "track" for c in (blocker, a, b)), 90), \
+        [(c.name, c.status, round(c.pit_u, 1), round(c.pit_v, 1)) for c in (blocker, a, b)]
+    assert any("marshals push" in e["text"] and e.get("car") == blocker.id for e in S.EVENTS)
+    assert run_until(S, lambda: a.laps >= 2 and b.laps >= 2, 300)
