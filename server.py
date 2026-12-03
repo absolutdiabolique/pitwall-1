@@ -2472,6 +2472,11 @@ def recorder():
             with SIM.lock:
                 if len(SIM.sparks) > 200:   # nobody watching: don't let unsent sparks pile up
                     del SIM.sparks[:-200]
+            d = SIM.director
+            if d is not None and d.phase in ("break", "overnight") and race_rec.rid is None:
+                with EV_LOCK:       # nothing is recorded between sessions: skip the 10 Hz frame
+                    del EV_LOG[:]
+                continue
             frame, idn = build_frame()
             if idn != ident:
                 with open(os.path.join(REPLAY_DIR, "cars.jsonl"), "a") as f:
