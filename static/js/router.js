@@ -2,9 +2,6 @@
 // mount(el, params) -> unmount(). Same-origin <a href="/..."> clicks navigate without a reload.
 const routes = [];
 let outlet = null, current = null, curPath = null;
-// /practice streams a different server feed than every other page: crossing between them is a full page load
-const isPractice = (p) => /^\/practice\/?$/.test(p);
-const bootPractice = isPractice(location.pathname);
 
 export function route(pattern, load, opts = {}) {
   const keys = [];
@@ -22,7 +19,6 @@ export function currentRoute() { return curPath; }
 
 async function render() {
   const path = location.pathname;
-  if (isPractice(path) !== bootPractice) { location.reload(); return; }
   let hit = null, params = {};
   for (const r of routes) {
     const m = r.re.exec(path);
@@ -51,7 +47,6 @@ export function startRouter(el) {
     if (!a || a.target || a.hasAttribute("download") || a.dataset.external != null) return;
     const url = new URL(a.href, location.href);
     if (url.origin !== location.origin || url.pathname.startsWith("/design") || /\.\w+$/.test(url.pathname)) return;
-    if (isPractice(url.pathname) !== bootPractice) return;   // let the browser load it
     e.preventDefault();
     navigate(url.pathname + url.search);
   });

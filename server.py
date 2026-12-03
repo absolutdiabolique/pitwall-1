@@ -61,6 +61,7 @@ PORT = int(os.environ.get("PORT", "8765"))
 # the race), runs the Classic track all day for anyone who switches it on. Viewers reach it through the race
 # server (/practice/api/...); scripts go to DATA_DIR/practice/bots/<user>.py, one car each.
 PRACTICE = os.environ.get("PITWALL_PRACTICE_MODE") == "1"     # this process is the practice server
+PRACTICE_ON = os.environ.get("PITWALL_PRACTICE", "0") == "1"   # off for now (Railway costs): no process, no endpoints
 PRACTICE_PORT = int(os.environ.get("PITWALL_PRACTICE_PORT", "18765"))
 PRACTICE_DIR = os.path.join(DATA_DIR, "practice")
 PRACTICE_BOTS = os.path.join(PRACTICE_DIR, "bots")
@@ -2687,6 +2688,8 @@ class Handler(BaseHTTPRequestHandler):
             path = "/index.html"
         if path == "/api/track":
             return self._send(200, GEOM)
+        if (path.startswith("/practice/api/") or path == "/api/practice/me") and not PRACTICE and not PRACTICE_ON:
+            return self._send(404, {"error": "practice is closed"})
         if path.startswith("/practice/api/") and not PRACTICE:   # the practice track's live feed, from the practice server
             sub = path[len("/practice"):]
             if sub == "/api/ws":
@@ -3102,6 +3105,8 @@ class Handler(BaseHTTPRequestHandler):
         user = session_user(self)
         if not user:
             return self._send(401, {"error": "log in first"})
+        if path.startswith("/api/practice/") and not PRACTICE_ON:
+            return self._send(404, {"error": "practice is closed"})
         if path == "/api/practice/bot":   # {code} (or nothing: run my race script): put my car on the practice track
             code = data.get("code")
             if code is None:
@@ -3595,7 +3600,7 @@ def main():
             with open(os.path.join(BOT_DIR, fn), "rb") as f:
                 archive_script(fn[:-3], f.read())
     threading.Thread(target=stats_saver, daemon=True).start()
-    if v2 and os.environ.get("PITWALL_PRACTICE", "1") == "1":
+    if v2 and PRACTICE_ON:
         threading.Thread(target=practice_supervisor, daemon=True).start()
     want = os.environ.get("PITWALL_GRID_START", "").strip() if not v2 else ""
     if want and want != GRID_ID[0]:

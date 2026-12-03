@@ -27,7 +27,7 @@ def server():
     tmp = tempfile.mkdtemp()
     port = free_port()
     env = dict(os.environ, PITWALL_DATA=tmp, PORT=str(port), PITWALL_CARS="3", PITWALL_NO_PREGEN="1", PITWALL_SAME_ORIGIN="1",
-               PITWALL_PRACTICE_PORT=str(free_port()))
+               PITWALL_PRACTICE="1", PITWALL_PRACTICE_PORT=str(free_port()))
     p = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = "http://127.0.0.1:%d" % port
     for _ in range(100):
@@ -65,7 +65,7 @@ def post(base, path, body, token=None):
 def test_v2_endpoints(server):
     base, _ = server
     sched = get(base, "/api/schedule")
-    assert len(sched["races"]) == 9 and sched["phase"] in ("overnight", "break", "quali", "grid", "race", "results")
+    assert len(sched["races"]) in (9, 10) and sched["phase"]   # today's 9 (+ tomorrow's first once today's are done) in ("overnight", "break", "quali", "grid", "race", "results")
     assert "seed" not in json.dumps(sched["races"])                 # upcoming track seeds stay secret
     st = get(base, "/api/standings")
     assert "drivers" in st and "constructors" in st

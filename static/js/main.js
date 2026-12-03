@@ -2,14 +2,13 @@
 import { S, on, phase, serverNow, myCars } from "./store.js";
 import { start, api } from "./net.js";
 import { route, startRouter, navigate } from "./router.js";
-import { refreshMe, openLogin, openScript, openSetup, openLivery, openBets, openPractice, logout } from "./ui/account.js";
+import { refreshMe, openLogin, openScript, openSetup, openLivery, openBets, logout } from "./ui/account.js";
 import { startDrive, stopDrive } from "./drive.js";
 import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
 
 route("/", () => import("./ui/broadcast.js"), { name: "live" });
-route("/practice", () => import("./ui/broadcast.js"), { name: "live" });   // same full-screen layout as the race
-if (/^\/practice\/?$/.test(location.pathname)) S.feed = "/practice";   // this page shows the practice track's feed
+if (/^\/practice\/?$/.test(location.pathname)) history.replaceState(null, "", "/");   // practice is closed
 route("/schedule", () => import("./ui/pages/schedule.js"), { name: "schedule" });
 route("/standings", () => import("./ui/pages/standings.js"), { name: "standings" });
 route("/team/:name", () => import("./ui/pages/team.js"), { name: "team" });
@@ -22,7 +21,7 @@ route("/404", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.notFoun
 
 // ---------------------------------------------------------------- top bar
 const bar = document.getElementById("topbar");
-const NAV = [["/", "Live"], ["/practice", "Practice"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
+const NAV = [["/", "Live"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
 bar.innerHTML = `<a class="wordmark" href="/" aria-label="PITWALL home">PIT<b>WALL</b></a>
   <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}">${n}</a>`).join("")}<a href="/bets" data-bets>Bets</a></div></nav>
   <div class="topbar__sp"></div>
@@ -91,7 +90,7 @@ function paintAcct() {
   const color = myCars()[0]?.color || "var(--text-2)";
   acct.innerHTML = `<div class="menu"><button class="acct glass" data-a="menu" aria-haspopup="true" aria-expanded="false"><i style="background:${esc(color)}"></i>${esc(S.auth.user)}${icon.chevronD}</button>
     <div class="menu__list glass" hidden role="menu">
-      <button role="menuitem" data-a="script">My script</button><button role="menuitem" data-a="practice">Practice</button><button role="menuitem" data-a="setup">Car setup</button><button role="menuitem" data-a="livery">Livery</button><button role="menuitem" data-a="bets">Bets</button>
+      <button role="menuitem" data-a="script">My script</button><button role="menuitem" data-a="setup">Car setup</button><button role="menuitem" data-a="livery">Livery</button><button role="menuitem" data-a="bets">Bets</button>
       <a role="menuitem" href="/team/${encodeURIComponent(S.auth.user)}">My team</a>
       ${S.auth.admin ? `<hr><button role="menuitem" data-a="pause">Pause / resume</button><button role="menuitem" data-a="speed">Sim speed…</button>` : ""}
       <hr><button role="menuitem" data-a="logout">Log out</button></div></div>`;
@@ -105,7 +104,6 @@ acct.addEventListener("click", async (e) => {
     case "signup": return openLogin(true);
     case "menu": list.hidden = !list.hidden; b.setAttribute("aria-expanded", String(!list.hidden)); return;
     case "script": close(); return openScript();
-    case "practice": close(); return openPractice();
     case "setup": close(); return openSetup();
     case "livery": close(); return openLivery();
     case "bets": close(); return openBets();
