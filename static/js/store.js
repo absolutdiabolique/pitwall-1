@@ -134,16 +134,17 @@ export function simNow(now = performance.now()) { return now / 1000 * S.clock.ra
 export function renderTime(now = performance.now()) { return simNow(now) - NET_DELAY * Math.max(S.clock.rate, 0.0001); }
 
 /** Cars at sim time rt, interpolated between buffered frames (cubic Hermite along each car's velocity). */
+const running = (c) => !(c.retired || c.st === "retired");   // retired cars leave the track (still listed as OUT)
 export function interpCars(rt) {
   const snaps = S.snaps;
   if (!snaps.length) return [];
   let a = snaps[0], b = snaps[snaps.length - 1];
-  if (rt <= a.t) return a.cars;
-  if (rt >= b.t) return b.cars;
+  if (rt <= a.t) return a.cars.filter(running);
+  if (rt >= b.t) return b.cars.filter(running);
   for (let i = snaps.length - 1; i > 0; i--) { if (snaps[i - 1].t <= rt) { a = snaps[i - 1]; b = snaps[i]; break; } }
   const u = b.t > a.t ? (rt - a.t) / (b.t - a.t) : 1;
   const prev = new Map(a.cars.map((c) => [c.id, c]));
-  return b.cars.map((cb) => {
+  return b.cars.filter(running).map((cb) => {
     const ca = prev.get(cb.id);
     if (!ca || Math.hypot(cb.x - ca.x, cb.y - ca.y) > 40) return cb;
     const dt = b.t - a.t;

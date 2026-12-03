@@ -1320,6 +1320,8 @@ def lidar_scan(car, cars):
         car.lidar_car = [owners[jl[r]] if kj[r] == 2 else None for r in range(LIDAR_RAYS)]
 
 
+WRECK_PENALTY_S = 30.0   # 100% damage: towed back to the box and rebuilt, plus this much on race time
+
 # ---------------- simulation ----------------
 class Sim:
     def __init__(self):
@@ -1581,6 +1583,13 @@ class Sim:
         a, gap, _, _ = nb.get(car.id, (None, None, None, None))
         return base * 1.2 if gap is not None and gap > 2.5 else base
 
+    def tow(self, car):
+        """Recovery truck: the car goes straight to its pit box; the crew fits fresh tyres and repairs it."""
+        car.put_in_box(wait=8.0)
+        if car.api == 2:   # v2 cars: the crew services a towed car (fresh tyres + repair)
+            comp = car.next_tyre if car.next_tyre in ALL_TYRES else car.compound
+            car.service_left, car._plan, car.serviced = 8.0, (4, comp, True), False
+
     def incident(self, why):
         if not SAFETY_CAR or self.rules != "race" or self.phase != "race" or self.sc_on:   # safety car is off in v2
             return
@@ -1747,10 +1756,7 @@ class Sim:
                         if car.stuck > 10:
                             car.stuck = 0
                             event("tow", "%s stuck — towed to the pits" % car.name, car=car.id)
-                            car.put_in_box(wait=8.0)
-                            if car.api == 2:   # v2 cars: the crew still services a towed car (fresh tyres + repair)
-                                comp = car.next_tyre if car.next_tyre in ALL_TYRES else car.compound
-                                car.service_left, car._plan, car.serviced = 8.0, (4, comp, True), False
+                            self.tow(car)
                     else:
                         car.stuck = 0
                 else:
@@ -1796,14 +1802,19 @@ class Sim:
                     self.sparks.append({"x": pos[0], "y": pos[1], "p": min(1, hit / 20)})
                     if hit > 10:
                         event("crash", "%s hit the wall (%.0f km/h)" % (c.name, hit * 3.6), car=c.id)
+            for c in cars:
+                if c.status == "track" and c.damage >= 1.0:   # wrecked: towed to its box and rebuilt, +30 s in a race
+                    self.tow(c)
+                    c.damage = 0.0
+                    if self.rules == "race":
+                        c.penalty += WRECK_PENALTY_S
+                        event("penalty", "%s wrecked — towed to the pits, +%.0f s" % (c.name, WRECK_PENALTY_S), car=c.id)
+                        self.incident("%s wrecked" % c.name)
+                    else:
+                        event("tow", "%s wrecked — towed to the pits" % c.name, car=c.id)
             if self.rules == "race":
                 for c in cars:
-                    if c.status == "track" and c.damage >= 1.0:      # too damaged to continue: out of the race
-                        c.status = "retired"
-                        c.vx = c.vy = c.omega = 0.0
-                        event("retire", "%s retires (damage)" % c.name, car=c.id)
-                        self.incident("%s retired" % c.name)
-                    elif c.status == "track" and c.sliding and abs(wrap_angle(c.h - track.hd[c.idx])) > 1.6:
+                    if c.status == "track" and c.sliding and abs(wrap_angle(c.h - track.hd[c.idx])) > 1.6:
                         if not self.spins or self.spins[-1][2] != c.id or self.t - self.spins[-1][0] > 5:
                             self.spins.append((self.t, c.s, c.id))
                             self.spins = [x for x in self.spins if self.t - x[0] < 60.0]

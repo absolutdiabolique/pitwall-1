@@ -70,13 +70,14 @@ export async function mount(el) {
     if (c.lapsDown >= 1) return fmtGap(0, c.lapsDown);
     return fmtGap(towerMode === "leader" ? c.lead : c.int);
   }
-  function battlePair(rows) {
+  const out = (c) => c.retired || c.st === "retired";
+  function battlePair(rows) {   // a fight for a place: cars within 3 s
     const sel = rows.find((c) => c.id === S.selected);
     if (!sel) return null;
     const i = rows.indexOf(sel);
     const ahead = rows[i - 1], behind = rows[i + 1];
-    if (ahead && sel.int != null && sel.int < 1.0 && !sel.lapsDown) return [sel, ahead];
-    if (behind && behind.int != null && behind.int < 1.0 && !behind.lapsDown) return [behind, sel];
+    if (ahead && sel.int != null && sel.int < 3.0 && !sel.lapsDown && !out(sel) && !out(ahead)) return [sel, ahead];
+    if (behind && behind.int != null && behind.int < 3.0 && !behind.lapsDown && !out(behind) && !out(sel)) return [behind, sel];
     return null;
   }
 
