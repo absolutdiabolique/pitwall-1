@@ -1366,6 +1366,7 @@ class Sim:
         return slot
 
     def _reset_car(self, c):
+        self.timing.forget(c.id)   # laps restart at 0: the old crossings would block its timing (no gaps, no DRS)
         c.laps = 0
         c.tyre_laps0 = 0
         c.last_lap = c.best_lap = None

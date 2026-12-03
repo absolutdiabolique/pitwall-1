@@ -240,3 +240,18 @@ def test_restart_during_quali_lets_the_teams_back_in():
     S.SIM.clock.t += 16
     d2.update()
     assert d2.phase == "quali" and {c.owner for c in S.SIM.cars.values()} == set(paths)
+
+
+def test_race_gaps_work_from_the_first_lap_after_qualifying():
+    """Qualifying laps must not leave stale timing behind: intervals (and DRS / gap sensors) work from lap 1."""
+    d, seen, _ = run_day([("v2_template", "a"), ("template", "b"), ("v2_template", "c")], laps=4, quali_s=240.0, until=("race",))
+    dt_ = 1.0 / S.PHYS_HZ
+    for _ in range(int(75 / dt_)):
+        S.SIM.step(dt_)
+        S.SIM.clock.t += dt_
+        d.update()
+    snap = S.SIM.snapshot()
+    ranked = sorted((c for c in snap["cars"] if c["st"] == "track" and c["pos"]), key=lambda c: c["pos"])
+    gaps = [c["int"] for c in ranked[1:]]
+    assert sum(g is not None for g in gaps) >= len(gaps) - 1, gaps
+    assert all(g is None or 0 <= g < 60 for g in gaps), gaps
