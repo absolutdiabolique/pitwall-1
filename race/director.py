@@ -111,7 +111,7 @@ class Director:
             elif self.phase == "break" and self.schedule.is_overnight(now) and not (self.slot and self.slot["quali_at"] > now
                                                                                     and now >= self.slot["reveal_at"]):
                 self.go_overnight()
-            if self.slot and now >= self.slot["quali_at"] and self.revealed == self.slot["race_id"]:
+            if self.slot and now >= max(self.slot["quali_at"], getattr(self, "requali_at", 0.0)) and self.revealed == self.slot["race_id"]:
                 self.start_quali()
         elif self.phase == "quali":
             if self.quali_end is None and now >= self.t_phase + self.quali_s:
@@ -492,10 +492,10 @@ class Director:
             self.S.event("info", "Race control: server restarted, the race continues")
             return
         if st.get("phase") in ("quali", "grid") and slot and down < 600:
-            self.slot = slot                     # quick restart before lights out: run qualifying again
-            self.reveal(slot)
-            self.start_quali()
-            self.S.event("info", "Race control: server restarted, qualifying restarts")
+            self.slot = slot                     # quick restart before lights out: run qualifying again,
+            self.reveal(slot)                    # once the teams have loaded (a short break, so they can join)
+            self.requali_at = now + 15.0
+            self.S.event("info", "Race control: server restarted, qualifying restarts in 15 seconds")
             return
         if st.get("phase") in ("quali", "grid", "race") and slot:
             rid = slot["race_id"]

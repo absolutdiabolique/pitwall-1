@@ -216,3 +216,24 @@ def test_restart_mid_race_lets_the_racing_teams_back_and_empty_checkpoint_abando
     S.SIM.director = d3
     d3.restore(dict(st, order=[]))
     assert d3.phase in ("break", "overnight")
+
+
+def test_restart_during_quali_lets_the_teams_back_in():
+    """A fresh process restarted mid-qualifying: teams load in a short break, then qualifying runs with them."""
+    d, seen, tmp = run_day([("template", "a"), ("v2_template", "b")], quali_s=120.0, until=("quali",))
+    d.save()
+    st = S.load_json(os.path.join(tmp, "director.json"), {})
+    paths = {c.owner: c.path for c in list(S.SIM.cars.values()) + list(d.garage.values())}
+    with S.SIM.lock:
+        S.SIM.cars.clear()                        # a fresh process: no cars yet
+    d2 = Director(S, tmp, laps_total=6, quali_s=120.0)
+    S.SIM.director = d2
+    S.SIM.clock.t += 30
+    d2.restore(st)
+    os.makedirs(os.path.dirname(S.SLOTS_FILE), exist_ok=True)
+    for owner, path in paths.items():             # what scan_bots does right after start-up
+        S.SIM.add_team(owner, path)
+    assert {c.owner for c in S.SIM.cars.values()} == set(paths) and not d2.pending
+    S.SIM.clock.t += 16
+    d2.update()
+    assert d2.phase == "quali" and {c.owner for c in S.SIM.cars.values()} == set(paths)
