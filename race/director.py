@@ -8,7 +8,6 @@ Everything is timed on SIM.clock() (wall time in production, a fake clock in tes
 can be simulated quickly. The director never changes physics; it moves cars between boxes, grid and track,
 holds and releases them, and turns race rules on.
 """
-import math
 import os
 
 from race import schedule as SCHED
@@ -337,7 +336,7 @@ class Director:
 
     def form_grid(self):
         """Team blocks in the order of each team's #1 car; teams with no time at the back, in box order."""
-        S, sim = self.S, self.S.SIM
+        sim = self.S.SIM
         with sim.lock:
             for name, c in self.garage.items():
                 sim.cars[name] = c

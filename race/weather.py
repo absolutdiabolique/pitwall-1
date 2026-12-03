@@ -7,7 +7,6 @@
   at w~0.78. Inters/wets overheat and wear fast on a dry track.
   forecast: one entry a minute for 20 minutes, noisier further ahead, the same for every bot.
 """
-import math
 import random
 
 W_PTS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)

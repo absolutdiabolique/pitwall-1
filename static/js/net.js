@@ -200,7 +200,7 @@ function connect() {
   if (ws && ws.readyState <= 1) return;
   const base = S.api || location.origin;
   let sock;
-  try { sock = new WebSocket(base.replace(/^http/, "ws") + S.feed + "/api/ws?v=" + version); } catch { return startPolling(); }
+  try { sock = new WebSocket(base.replace(/^http/, "ws") + "/api/ws?v=" + version); } catch { return startPolling(); }
   sock.binaryType = "arraybuffer";
   sock.pwSel = undefined;
   ws = sock;
@@ -241,7 +241,7 @@ async function startPolling() {
   for (;;) {
     if (!closedForIdle) {
       try {
-        const r = await fetch(S.api + S.feed + "/api/snapshot?since=" + lastEv, { cache: "no-store" });
+        const r = await fetch(S.api + "/api/snapshot?since=" + lastEv, { cache: "no-store" });
         const s = await r.json(); onFull(s); ingest(s); fails = 0; setConn("polling");
       } catch {
         if (++fails > 3) setConn("offline");
@@ -257,7 +257,7 @@ let trackLoading = null;
 async function loadTrack(id) {
   if (trackLoading) return trackLoading;
   trackLoading = (async () => {
-    const geom = S.sample ? await (await fetch("/fixtures/track.json")).json() : await api(S.feed + "/api/track");
+    const geom = S.sample ? await (await fetch("/fixtures/track.json")).json() : await api("/api/track");
     setTrack(geom, id);
   })().finally(() => { trackLoading = null; });
   return trackLoading;

@@ -78,46 +78,7 @@ export async function openScript() {
   });
 }
 
-/** Practice: one car on the Classic track, all day, separate from the races (its own server; nothing is scored).
- *  Saving here never touches your race script. */
-export async function openPractice() {
-  if (!S.auth.user) return openLogin(false);
-  let me, code;
-  try {
-    me = await api("/api/practice/me");
-    code = me.code ?? ((await api("/api/my/bot")).code || (await api("/api/template")).code);
-  } catch (e) { return toastErr(e); }
-  let car = me.car, running = me.running;
-  const stopBtn = `<button class="btn btn--ghost" data-stop ${running ? "" : "hidden"}>Stop</button>`;
-  const ed = scriptEditor({
-    title: `practice/${S.auth.user}.py`, code, label: "Practice script", deployLabel: (running ? "Restart" : "Run in practice") + " ⌘S",
-    note: `Practice runs on the Classic track all day, apart from the races: nothing here counts, and your race script isn't touched. Saving restarts your car with the new code. ${me.cars}/${me.max} cars on track; a car stops 24 h after its last save.`,
-    extra: stopBtn,
-    deploy: async (src) => {
-      await api("/api/practice/bot", { code: src });
-      running = true; ed.el.querySelector("[data-stop]").hidden = false; ed.setDeployLabel("Restart ⌘S");
-      if (!location.pathname.startsWith("/practice")) toast("Your car is on the practice track. Open Practice in the top bar to watch it.");
-      return "running";
-    },
-    log: () => {
-      if (!running) return { err: false, text: "Not running. Save to put your car on the practice track." };
-      if (!car) return { err: false, text: "Starting…" };
-      const head = `${car.status === "track" ? "On track" : car.status === "boxed" ? "In the pits" : cap1(car.status || "")} · lap ${car.laps + 1}${car.best ? " · best " + car.best.toFixed(3) + " s" : ""}${car.ms != null ? ` · drive() ${(+car.ms).toFixed(2)} ms` : ""}`;
-      return { err: !!car.err, text: car.err ? car.err : [head, ...(car.log || []).slice(-8)].join("\n") };
-    },
-  });
-  ed.el.querySelector("[data-stop]").addEventListener("click", async () => {
-    try { await api("/api/practice/stop", {}); running = false; car = null; ed.el.querySelector("[data-stop]").hidden = true; ed.setDeployLabel("Run in practice ⌘S"); ed.status("stopped"); toast("Your practice car is off the track"); }
-    catch (x) { toastErr(x); }
-  });
-  const iv = setInterval(async () => {
-    if (!document.body.contains(ed.el)) return clearInterval(iv);
-    try { const j = await api("/api/practice/me"); car = j.car; running = j.running; } catch {}
-  }, 2000);
-}
-const cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, " ");
-
-/** The code editor modal shared by the race script and the practice script. */
+/** The code editor modal for the race script. */
 function scriptEditor({ title, code, label, deployLabel, deploy, log, note = "", extra = "", setup = false }) {
   const color = myCars()[0]?.color || "#eef1f5";   // no car yet: a neutral button (team colour once you have one)
   const m = modal(`<div class="ed" style="${teamStyle(color)}">

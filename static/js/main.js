@@ -7,7 +7,6 @@ import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
 
 route("/", () => import("./ui/broadcast.js"), { name: "live" });
-if (/^\/practice\/?$/.test(location.pathname)) history.replaceState(null, "", "/");   // practice is closed
 route("/schedule", () => import("./ui/pages/schedule.js"), { name: "schedule" });
 route("/standings", () => import("./ui/pages/standings.js"), { name: "standings" });
 route("/team/:name", () => import("./ui/pages/team.js"), { name: "team" });
@@ -51,12 +50,6 @@ function paintRaceBar() {
   if (!s) { raceBar.hidden = S.conn !== "offline"; raceBar.innerHTML = S.conn === "offline" ? `<div><span class="dot dot--alert"></span>Server offline</div>` : ""; return; }
   const ph = phase(s), r = s.race || {}, now = serverNow();
   const parts = [];
-  if (S.feed) {   // the practice track
-    const html = `<div><span class="big">Practice</span></div><div class="hide-sm"><span class="muted">Classic ·</span>${s.cars.length} car${s.cars.length === 1 ? "" : "s"}<span class="muted">· not scored</span></div>`;
-    raceBar.hidden = false;
-    if (raceBar._h !== html) { raceBar.innerHTML = html; raceBar._h = html; }
-    return;
-  }
   if (ph === "race") parts.push(`<div><span class="label">Lap</span><span class="big">${r.lap ?? (Math.max(0, ...s.cars.map((c) => c.laps || 0)) + 1)}${r.laps_total ? `<span class="muted"> / ${r.laps_total}</span>` : ""}</span></div>`);
   else {
     const far = !r.next || r.next.quali_at - now > 2 * 3600;   // "Overnight" only when racing is hours away

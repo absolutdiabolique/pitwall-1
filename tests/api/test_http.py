@@ -26,8 +26,7 @@ def free_port():
 def server():
     tmp = tempfile.mkdtemp()
     port = free_port()
-    env = dict(os.environ, PITWALL_DATA=tmp, PORT=str(port), PITWALL_CARS="3", PITWALL_NO_PREGEN="1", PITWALL_SAME_ORIGIN="1",
-               PITWALL_PRACTICE="1", PITWALL_PRACTICE_PORT=str(free_port()))
+    env = dict(os.environ, PITWALL_DATA=tmp, PORT=str(port), PITWALL_CARS="3", PITWALL_NO_PREGEN="1", PITWALL_SAME_ORIGIN="1")
     p = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = "http://127.0.0.1:%d" % port
     for _ in range(100):
@@ -142,51 +141,6 @@ def test_livery_upload_serve_remove(server):
     assert code == 200 and r["livery"] is None
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(base + "/api/livery/painter.png", timeout=5)
-
-
-def test_practice_track(server):
-    """Practice: a script runs on its own server (Classic, one car), reachable only through the race server's
-    relay; it never shows up in the race, and stopping it takes the car off."""
-    base, tmp = server
-    st, j = post(base, "/api/signup", {"user": "practiser", "password": "practice-pass-1"})
-    assert st == 200, j
-    tok = j["token"]
-    st, j = post(base, "/api/practice/bot", {}, tok)
-    assert st == 400 and "race script" in j["error"]                 # no race script to copy yet
-    assert post(base, "/api/practice/bot", {"code": "def drive(:"}, tok)[0] == 400
-    with open(os.path.join(ROOT, "examples", "template.py")) as f:
-        code = f.read()
-    st, j = post(base, "/api/practice/bot", {"code": code}, tok)
-    assert st == 200, j
-    car = None
-    for _ in range(100):
-        try:
-            snap = get(base, "/practice/api/snapshot")
-            car = next((c for c in snap["cars"] if c["owner"] == "practiser"), None)
-            if car and car["v"] > 5:
-                break
-        except Exception:
-            pass
-        time.sleep(0.2)
-    assert car and car["v"] > 5, car                                    # it drives
-    assert snap["race"] is None and get(base, "/practice/api/track")["length"] > 4000
-    assert all(c["owner"] != "practiser" for c in get(base, "/api/snapshot")["cars"])   # not in the race
-    req = urllib.request.Request(base + "/api/practice/me", headers={"Authorization": "Bearer " + tok})
-    me = json.loads(urllib.request.urlopen(req, timeout=5).read())
-    assert me["running"] and me["car"] and me["car"]["alive"], me
-    for path in ("/practice/api/internal/status?user=practiser", "/practice/api/me"):
-        try:
-            urllib.request.urlopen(base + path, timeout=5)
-            assert False, path
-        except urllib.error.HTTPError as e:
-            assert e.code == 404
-    assert post(base, "/api/practice/stop", {}, tok)[0] == 200
-    for _ in range(50):
-        if not any(c["owner"] == "practiser" for c in get(base, "/practice/api/snapshot")["cars"]):
-            break
-        time.sleep(0.2)
-    else:
-        assert False, "practice car still on track after stop"
 
 
 def _ws_frames(base, ver, secs):
