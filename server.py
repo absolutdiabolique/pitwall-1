@@ -123,6 +123,7 @@ V2 = {
     "pit_speeding_penalty_s": 15.0, "pit_speeding_bad_kmh": 10.0, "pit_speeding_bad_penalty_s": 25.0, "pit_max_speed": 60.0,
     "legacy_pit_speed": 12.0, "legacy_stop_s": 9.0, "legacy_repair_per_damage_s": 8.0, "legacy_clear_s": 4.0,
 }
+BOX_QUEUE_M = 12.0   # one pit box per team: a car whose teammate is in the box waits this far short of it
 INERTIA = 1400.0
 LIDAR_RAYS = 36
 LIDAR_RANGE = 150.0
@@ -795,6 +796,17 @@ class Car:
     def held(self):
         return SIM.car_held(self)
 
+    def box_wait(self, bu):
+        """One pit box per team: is a teammate in it? (then this car waits short of it). Announced once a stop."""
+        mate = SIM.box_mate(self)
+        if mate is None:
+            self.box_waited = False
+            return False
+        if not getattr(self, "box_waited", False) and self.pit_u > bu - 60.0:
+            self.box_waited = True
+            event("pit", "%s waits: %s is in the team's box" % (self.name, mate.name), car=self.id)
+        return True
+
     def step_pit(self, dt):
         if self.api == 2:
             return self.step_pit_v2(dt)
@@ -802,15 +814,19 @@ class Car:
         bu = track.box_u(self.slot)
         lim = V2["legacy_pit_speed"] if legacy else PIT_SPEED
         if self.status == "pit_in":
-            # stop at the box
-            dist = bu - self.pit_u
+            # stop at the box (or short of it while the teammate is in it: one box per team)
+            taken = self.box_wait(bu)
+            dist = (bu - BOX_QUEUE_M if taken else bu) - self.pit_u
             v_stop = math.sqrt(max(0.0, 2 * 9.0 * max(dist, 0)))
             target = min(lim, v_stop)
             if self.pit_v > target:
                 self.pit_v = max(target, self.pit_v - 30.0 * dt)
             else:
                 self.pit_v = min(target, self.pit_v + 10.0 * dt)
-            if dist <= 0.05:
+            if taken:
+                if dist <= 0.05:
+                    self.pit_v = 0.0
+            elif dist <= 0.05:
                 self.pit_u = bu
                 self.pit_v = 0.0
                 self.status = "boxed"
@@ -864,7 +880,8 @@ class Car:
             if err > 12.0:                                                 # drove straight past the box: no service
                 self.status = "pit_out"
                 event("pit", "%s drove past their pit box" % self.name, car=self.id)
-            elif v < 0.1 and abs(err) <= V2["park_window_m"] or (v < 0.1 and err > V2["park_window_m"]):
+            elif (v < 0.1 and abs(err) <= V2["park_window_m"] or (v < 0.1 and err > V2["park_window_m"])) \
+                    and not self.box_wait(bu):
                 self.park(err)
                 return
         elif self.status == "boxed":
@@ -911,6 +928,9 @@ class Car:
                 v = min(0.9 * PIT_SPEED, math.sqrt(8.0 * rem), rem / max(dt, 1e-3))
         ahead = SIM.lane_ahead(self)
         room = None if ahead is None else ahead - self.pit_u - V2["pit_queue_gap"]
+        if box is not None and self.box_wait(box):         # one box per team: queue behind the teammate in it
+            wait = box - BOX_QUEUE_M - self.pit_u
+            room = wait if room is None else min(room, wait)
         if room is not None:
             v = min(v, max(0.0, room / max(dt, 1e-3)))
         if v < 0.1 and (room is None or room > 1.0) and (box is None or self.pit_u < box - V2["park_window_m"]):
@@ -1354,9 +1374,11 @@ class Sim:
         """A car's permanent pit box: the one in SLOTS if it's free, otherwise a random free box
         (not one reserved for another car), which then becomes its permanent box."""
         used = {c.slot for c in self.cars.values()}
+        if self.director is not None:
+            used |= {c.slot for c in self.director.garage.values()}
         if name and SLOTS.get(name) is not None and SLOTS[name] not in used and SLOTS[name] < track.max_boxes:
             return SLOTS[name]
-        reserved = {v for k, v in SLOTS.items() if k != name}
+        reserved = {v for k, v in SLOTS.items() if k != name and k.endswith("#1")}   # a team's box is its #1 car's
         free = [i for i in range(track.max_boxes) if i not in used and i not in reserved] or \
                [i for i in range(track.max_boxes) if i not in used]
         if not free:
@@ -1435,19 +1457,26 @@ class Sim:
                     with ACC_LOCK:
                         ACCOUNTS[owner]["color"] = color
                         save_json(ACCOUNTS_FILE, ACCOUNTS)
+            mates = self.team(owner) + ([c for c in self.director.garage.values() if c.owner == owner]
+                                        if self.director is not None else [])
+            team_box = mates[0].slot if mates else None     # one pit box per team: every car of the team uses it
             for num in range(1, CARS_PER_PLAYER + 1):
                 if num in have:
                     continue
                 name = "%s#%d" % (owner, num)
-                live = LIVE.get(name)
-                slot = SLOTS.get(name, live.get("slot") if live else None)
-                if slot is None or slot in {c.slot for c in self.cars.values()}:
-                    slot = self.free_slot(name)
-                elif name not in SLOTS:
-                    SLOTS[name] = slot
-                    save_json(SLOTS_FILE, SLOTS)
-                if slot is None:
-                    break
+                if team_box is not None:
+                    slot = team_box
+                else:
+                    live = LIVE.get(name)
+                    slot = SLOTS.get(name, live.get("slot") if live else None)
+                    if slot is None or slot in {c.slot for c in self.cars.values()}:
+                        slot = self.free_slot(name)
+                    elif name not in SLOTS:
+                        SLOTS[name] = slot
+                        save_json(SLOTS_FILE, SLOTS)
+                    if slot is None:
+                        break
+                    team_box = slot
                 car = Car(self.next_id, owner, num, path, slot, color)
                 self.next_id += 1
                 if car.status == "boxed" and name not in LIVE:
@@ -1501,7 +1530,8 @@ class Sim:
                             "speed_limit": PIT_SPEED, "limit_from_u": V2["pit_limit_from_u"],
                             "limit_to_u": track.pit_len - V2["pit_limit_to_end_m"], "lane_length": track.pit_len,
                             "service_left_s": (c.service_left if c.api == 2 else c.box_timer) if c.status == "boxed" else None,
-                            "serviced": c.serviced}
+                            "serviced": c.serviced,
+                            "box_busy": c.status == "pit_in" and self.box_mate(c) is not None}   # teammate in your box: wait
             ext[str(c.id)] = e
         d = self.director
         time_left = None
@@ -1656,12 +1686,21 @@ class Sim:
                 best = o.pit_u
         return best
 
+    def box_mate(self, car):
+        """The teammate sitting in `car`'s pit box (teams share one box), or None."""
+        for o in self.cars.values():
+            if o is not car and o.status == "boxed" and o.slot == car.slot and o.owner == car.owner:
+                return o
+        return None
+
     def lane_busy(self, car, secs, behind=60.0):
         """Would leaving the box now put `car` in front of a car arriving within `secs`? (unsafe / not clear)"""
         bu = track.box_u(car.slot)
         for o in self.cars.values():
             if o is car or o.status not in ("pit_in", "pit_out"):
                 continue
+            if o.status == "pit_in" and o.owner == car.owner and o.slot == car.slot and o.pit_u < bu:
+                continue        # the teammate queued for this box: it waits for us, it can't be hit
             gap = bu - o.pit_u
             if -6.0 <= gap <= behind and (gap <= 6.0 or gap / max(o.pit_v, 0.1) < secs):
                 return True
@@ -3089,7 +3128,7 @@ class Handler(BaseHTTPRequestHandler):
             with ACC_LOCK:
                 if user in ACCOUNTS:
                     return self._send(409, {"error": "that username is taken"})
-                cap = track.max_boxes // CARS_PER_PLAYER   # every car needs its own pit box
+                cap = track.max_boxes   # one pit box per team (qualifying decides who races)
                 if len(ACCOUNTS) >= cap:
                     return self._send(403, {"error": "the grid is full (%d players), ask sid" % cap})
                 ACCOUNTS[user] = {"admin": False, "color": None, "salt": salt, "hash": h, "created": round(now)}
@@ -3430,8 +3469,8 @@ def main():
         STATS.setdefault(k + "#1", STATS[k])
         del STATS[k]
     SLOTS.update(load_json(SLOTS_FILE, {}))
-    extra = [k for k in SLOTS if "#" in k and k.rsplit("#", 1)[1].isdigit() and int(k.rsplit("#", 1)[1]) > CARS_PER_PLAYER]
-    if extra:   # fewer cars per player now: free those boxes
+    extra = [k for k in SLOTS if "#" in k and k.rsplit("#", 1)[1].isdigit() and int(k.rsplit("#", 1)[1]) > 1]
+    if extra:   # one pit box per team now (the #1 car's): free the boxes the other cars had
         for k in extra:
             SLOTS.pop(k)
         save_json(SLOTS_FILE, SLOTS)

@@ -9,7 +9,8 @@ API = 2 unlocks everything v1 bots don't get:
     target_speed / line   the built-in driver, if you'd rather only do strategy
 New state (on top of everything in v1):
     state["me"]["ers"]      {soc (0..1), capacity_mj, deployed_lap_mj, deploy_left_mj}
-    state["me"]["pit"]      while in the pit lane: {state, u, box_u, error_m, service_left_s}
+    state["me"]["pit"]      while in the pit lane: {state, u, box_u, error_m, service_left_s, box_busy}
+                            (one box per team: box_busy = your teammate is in it, you wait 12 m short)
     state["me"]  gap_ahead / gap_behind (s, the car physically ahead/behind), tyre_age_laps, slot, setup
     state["cars"][i]  battery (0..1), tyre_age_laps, race_gap
     state["session"]  {type, lap, laps_total, time_left, flag, race_id}

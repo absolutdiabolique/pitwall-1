@@ -12,7 +12,7 @@ export function rules(el) {
   <p>All times are Pacific. Races run every 90 minutes from 08:00 to 20:00, nine a day; nothing runs overnight.</p>
   <table class="tbl tbl--compact"><tbody>
     <tr><td class="l"><b>T+0</b></td><td class="l">Qualifying, 15 minutes. Only each team's #1 car runs, and its time sets the grid for both of your cars.</td></tr>
-    <tr><td class="l"><b>T+15</b></td><td class="l">The grid forms in team blocks, ordered by qualifying time. Teams without a time start at the back.</td></tr>
+    <tr><td class="l"><b>T+15</b></td><td class="l">Only the top 11 teams race (22 cars); the rest sit this one out. The grid forms in team blocks, ordered by qualifying time. Teams without a time start at the back.</td></tr>
     <tr><td class="l"><b>T+18</b></td><td class="l">Five lights, then a random 0.2–3 s hold. Lights out.</td></tr>
     <tr><td class="l"><b>Race</b></td><td class="l">50 laps, about 50–55 minutes. The flag falls when the leader completes 50 laps (or after 80 minutes).</td></tr>
     <tr><td class="l"><b>Break</b></td><td class="l">Results, then the break: upload a new script and change your setup. The next track is revealed when the break starts. A script deployed during a session is queued and goes live as soon as it ends.</td></tr>
@@ -57,7 +57,7 @@ export function apiV2(el) {
     ["me.setup, me.mass", "dict, kg", "Your setup levels and current mass"], ["me.drs_available, me.drs_zone", "bool", "DRS allowed right now; on a DRS straight"],
     ["me.gap_ahead, me.gap_behind", "s", "Time gaps to the cars physically ahead / behind (car_ahead, car_behind = their ids)"],
     ["me.race_gap, me.leader_gap", "s", "Gap to the car ahead in the classification, and to the leader"],
-    ["me.slot, me.box_u, me.tyre_age_laps, me.penalty_s", "", "Your pit box, laps on this set, time penalties so far"],
+    ["me.slot, me.box_u, me.tyre_age_laps, me.penalty_s", "", "Your team's pit box (one per team: if your teammate is in it, you wait behind it; me.pit.box_busy), laps on this set, time penalties so far"],
     ["me.pit", "{state, u, box_u, error_m, speed, speed_limit, limit_from_u, limit_to_u, service_left_s, serviced}", "Only while in the pit lane"],
     ["cars[i].battery, tyre_age_laps, race_gap, slot", "", "What you can see of other cars"],
     ["weather", "{rain, wetness, grip{compound}, forecast[{in_s, rain_p, intensity}]}", "Now, and every minute for 20 minutes"],

@@ -1,7 +1,7 @@
 """Race director: runs the day.
 
     OVERNIGHT -> BREAK (track revealed, setups, uploads open) -> QUALI (15 min, each team's #1 car)
-    -> GRID (team blocks in quali order, lights) -> RACE (laps_total laps, chequered flag)
+    -> GRID (the top RACE_TEAMS teams, in team blocks in quali order; the rest sit out) -> RACE (laps_total laps, chequered flag)
     -> RESULTS (classification, points, standings) -> BREAK ... -> OVERNIGHT after the last race.
 
 Everything is timed on SIM.clock() (wall time in production, a fake clock in tests), so a whole race day
@@ -21,6 +21,7 @@ MAX_RACE_S = 80 * 60         # flag at the end of the leader's lap after this, w
 TRACK_LIMIT = 8.9            # |lateral offset| beyond this during a quali lap deletes the lap
 BOT_WAKE_S = 90.0            # parked bot processes restart this long before qualifying (setup(ctx) runs then)
 BOOT_PARK_S = 20.0           # after a (re)start in a break: park the bots the boot loaded, once they've all come up
+RACE_TEAMS = int(os.environ.get("PITWALL_RACE_TEAMS", "11"))   # the top this many teams in qualifying race; the rest sit out
 
 
 class Director:
@@ -214,6 +215,14 @@ class Director:
             h.dirty = False
         self.parked = True
 
+    def park_hosts(self, owners):
+        """Stop these teams' bot processes (they didn't qualify); wake_bots brings them back before the next quali."""
+        with self.S.HOSTS_LOCK:
+            hosts = [h for h in self.S.HOSTS.values() if h.owner in owners]
+        for h in hosts:
+            h.kill()
+            h.dirty = False
+
     def wake_bots(self):
         self.parked = False
         with self.S.HOSTS_LOCK:
@@ -355,7 +364,8 @@ class Director:
             v1 = sorted((c for c in sim.cars.values() if c.api != 2), key=lambda c: c.slot)
             self.release_at = {c.id: self.t_phase + 5.0 + 3.0 * i for i, c in enumerate(v1)}
             self.seen_laps = {c.id: c.laps for c in sim.cars.values()}
-        S.event("quali", "QUALIFYING %s: 15 minutes, each team's #1 car sets the grid for all three" % self.slot["race_id"])
+        S.event("quali", "QUALIFYING %s: 15 minutes, each team's #1 car sets its team's grid slot; the top %d teams race" % (
+            self.slot["race_id"], RACE_TEAMS))
         self.save()
 
     def apply_setup(self, c):
@@ -384,8 +394,13 @@ class Director:
             def key(owner):
                 lead = min(teams[owner], key=lambda c: c.num)
                 return (self.quali.get(lead.name, 1e9), lead.slot)
+            ranked = sorted(teams, key=key)
+            out = ranked[RACE_TEAMS:]          # didn't qualify: their cars sit the race out in the garage
+            for owner in out:
+                for c in teams[owner]:
+                    self.garage[c.name] = sim.cars.pop(c.name)
             order = []
-            for owner in sorted(teams, key=key):
+            for owner in ranked[:RACE_TEAMS]:
                 order += sorted(teams[owner], key=lambda c: c.num)
             sim.form_grid(order, order=order, times=self.quali)
             sim.start_at = sim.clock() + self.grid_s + LIGHTS_S + sim.rng.uniform(0.2, 3.0)
@@ -401,7 +416,11 @@ class Director:
             self.t_phase = sim.clock()
             self.store.save_race(self.slot["race_id"], "quali", {
                 "race_id": self.slot["race_id"], "times": self.quali,
-                "grid": [{"pos": i + 1, "car": c.name, "owner": c.owner} for i, c in enumerate(order)]})
+                "grid": [{"pos": i + 1, "car": c.name, "owner": c.owner} for i, c in enumerate(order)],
+                "dnq": out})
+        if out:
+            self.S.event("quali", "Only the top %d teams race: %s did not qualify" % (RACE_TEAMS, ", ".join(out)))
+            self.park_hosts(set(out))      # their bots have nothing to drive until the next qualifying
         self.save()
 
     def results(self):
