@@ -209,3 +209,32 @@ def test_upload_during_a_session_is_queued_then_goes_live(tmp_path, monkeypatch)
     assert S.apply_queued() == [] and not deployed                               # still racing
     d.phase = "break"
     assert S.apply_queued() == ["qtest"] and deployed == [("qtest", "def drive(s):\n    return {'throttle': 1}\n")]
+
+
+def test_markets_api(server):
+    base, tmp = server
+    lst = get(base, "/api/markets")
+    assert lst["start"] == 1000 and lst["reset_to"] == 100 and lst["wallet"] is None and "leaderboard" in lst
+    code, r = post(base, "/api/markets/trade", {"market": "x", "car": "a#1", "side": "buy", "coins": 10})
+    assert code == 401
+    code, r = post(base, "/api/signup", {"user": "trader", "password": "correct horse 42"})
+    tok = r["token"]
+    code, r = post(base, "/api/markets/trade", {"market": "nope", "car": "a#1", "side": "buy", "coins": 10}, tok)
+    assert code == 404, r
+    code, r = post(base, "/api/markets/trade", {"market": "nope", "car": "a#1", "side": "buy", "coins": "lots"}, tok)
+    assert code == 400, r
+    code, r = post(base, "/api/wallet/reset", {}, tok)
+    assert code == 409, r                                       # 1000 coins: nothing to reset
+    req = urllib.request.Request(base + "/api/portfolio", headers={"Authorization": "Bearer " + tok})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        port = json.loads(resp.read())
+    assert port["cash"] == 1000 and port["open"] == [] and not port["can_reset"]
+    live = [m for m in lst["markets"] if m["status"] == "open"]
+    if live:                                                    # a market is open right now: trade on it
+        m = live[0]
+        car = m["outcomes"][0]["car"]
+        code, r = post(base, "/api/markets/trade", {"market": m["id"], "car": car, "side": "buy", "coins": 25, "limit": 1.0}, tok)
+        assert code == 200 and r["wallet"]["cash"] == 975, r
+        assert get(base, "/api/markets/" + m["id"])["hist"]["t"]
+    with pytest.raises(urllib.error.HTTPError):
+        get(base, "/api/bets")                                  # the v1 pool is gone

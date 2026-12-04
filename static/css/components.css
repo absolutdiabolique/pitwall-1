@@ -362,11 +362,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .liv__view canvas { position: absolute; inset: 0; }
 
 /* bets window */
-.bets { display: contents; }
-.bets__teams { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--s-2); }
-.bets__t { justify-content: flex-start; gap: 8px; height: auto; padding: 8px 10px; }
-.bets__t i { width: 4px; height: 16px; border-radius: 2px; flex: none; }
-.bets__t span { margin-left: auto; font-size: 12px; }
 
 /* next-race card: the revealed track */
 .nextrace__trk { display: grid; grid-template-columns: 96px 1fr; gap: var(--s-3); align-items: center; }

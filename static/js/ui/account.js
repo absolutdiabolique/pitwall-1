@@ -237,33 +237,3 @@ export async function openLivery() {
     const iv = setInterval(() => { if (!document.body.contains(m.el)) { clearInterval(iv); view.dispose(); } }, 1000);
   } catch { const l = $(".liv__load"); if (l) l.textContent = "The 3D preview couldn't load here; uploads still work."; }
 }
-
-/** Betting: fake coins (1000 to start). Back a team to win the next race; winners split the whole pot. */
-export async function openBets() {
-  const m = modal(`<div class="bets"><div class="modal__h"><h2>Bets</h2><span class="muted" data-bal></span></div><div data-body><p class="muted">Loading…</p></div><p class="err" hidden></p>
-    <div class="modal__actions"><button class="btn" data-close>Close</button></div></div>`, { label: "Bets" });
-  const $ = (q) => m.el.querySelector(q), err = $(".err");
-  $("[data-close]").addEventListener("click", m.close);
-  const color = (t) => S.teamColors?.[t] || (S.latest?.cars || []).find((c) => c.owner === t)?.color || "#888";
-  const paint = (v) => {
-    $("[data-bal]").textContent = v.balance != null ? `${v.balance.toLocaleString()} coins` : "";
-    const odds = (t) => { const p = v.pool[t] || 0; return p ? `×${((v.pot) / p).toFixed(2)}` : "—"; };
-    $("[data-body]").innerHTML = `
-      <p class="muted" style="margin:0;font-size:13px">Pick the team that wins race <b>${esc(String(v.race_id || "").slice(-4).replace(/(\d\d)(\d\d)/, "$1:$2"))}</b>${v.type ? ` (${esc(v.type)})` : ""}. Winners split the whole pot by stake; if nobody backed the winner, everyone gets refunded. Everyone starts with ${v.start.toLocaleString()} fake coins.</p>
-      <p style="margin:0">Pot <b>${v.pot.toLocaleString()}</b> coins</p>
-      ${S.auth.user ? `<label class="field">Stake<input class="input" type="number" min="10" step="10" value="${Math.min(100, v.balance || 0)}" data-amt></label>` : `<p class="muted">Log in to bet.</p>`}
-      <div class="bets__teams">${v.teams.map((t) => `<button class="btn btn--ghost bets__t" data-team="${esc(t)}" ${S.auth.user ? "" : "disabled"}><i style="background:${esc(color(t))}"></i>${esc(t)}<span class="muted">${(v.pool[t] || 0).toLocaleString()} · ${odds(t)}</span></button>`).join("") || `<p class="muted">No teams racing yet.</p>`}</div>
-      ${v.my_bets.length ? `<h3 style="margin:8px 0 0;font-size:14px">Your bets</h3><table class="tbl" style="font-size:13px"><tbody>${v.my_bets.map((b) => `<tr><td class="l">${esc(b.race_id.slice(-4))}</td><td class="l">${esc(b.team)}</td><td>${b.amount}</td><td>${b.settled ? (b.paid ? `<b style="color:var(--good)">+${b.paid}</b>` : `<span class="muted">lost</span>`) : `<span class="muted">open</span>`}</td></tr>`).join("")}</tbody></table>` : ""}
-      <h3 style="margin:8px 0 0;font-size:14px">Richest</h3><table class="tbl" style="font-size:13px"><tbody>${v.leaderboard.map((r, i) => `<tr><td class="l">${i + 1}</td><td class="l">${esc(r.user)}</td><td>${r.coins.toLocaleString()}</td></tr>`).join("")}</tbody></table>`;
-  };
-  const load = async () => { try { paint(await api("/api/bets")); } catch (x) { err.hidden = false; err.textContent = x.status === 404 ? "Betting isn't on this server yet." : x.message; } };
-  m.el.addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-team]"); if (!b) return;
-    if (!S.auth.user) return openLogin(false);
-    err.hidden = true;
-    try { paint(await api("/api/bets", { team: b.dataset.team, amount: Number($("[data-amt]").value) })); toast(`Bet placed on ${b.dataset.team}`); }
-    catch (x) { err.hidden = false; err.textContent = x.message; }
-  });
-  await load();
-  const iv = setInterval(() => { if (!document.body.contains(m.el)) clearInterval(iv); else if (!m.el.contains(document.activeElement) || document.activeElement.tagName !== "INPUT") load(); }, 5000);
-}

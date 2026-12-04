@@ -5,6 +5,7 @@ RUN pip install --no-cache-dir numpy==2.2.5 tzdata \
 WORKDIR /app
 COPY server.py runner.py runner_core.py botview.py track.py manage.py ./
 COPY race ./race
+COPY markets ./markets
 COPY botapi ./botapi
 COPY trackgen ./trackgen
 COPY examples ./examples

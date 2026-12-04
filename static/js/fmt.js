@@ -17,6 +17,7 @@ export function lap(t) {
 export function gap(s, laps = 0) {
   if (laps >= 1) return `+${laps} LAP${laps > 1 ? "S" : ""}`;
   if (s == null || !isFinite(s)) return "";
+  s = Math.max(0, s);   // a car alongside can read a hair negative: show +0.0, not +-0.0
   return "+" + (s < 10 ? s.toFixed(1) : Math.round(s));
 }
 

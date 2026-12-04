@@ -2,7 +2,8 @@
 // timing tower, event banner, battle panel, selected-car card, camera picker, start lights / quali sheet,
 // and on phones the top-3 strip plus a bottom sheet.
 import { S, on, select, selectedCar, multiCar, phase, serverNow, myCars } from "../store.js";
-import { want } from "../net.js";
+import { want, api } from "../net.js";
+import { loadModels, marketProbs } from "../winprob.js";
 import * as C from "./components.js";
 import { esc, lap, gap as fmtGap, countdown, kmh, pct, tyreName, carParts, carLabel, hhmm, cap, inkFor, at, until } from "../fmt.js";
 import { v3ready } from "../three/boot.js";
@@ -36,6 +37,7 @@ export async function mount(el) {
     <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera">${CAMS.map(([k, n]) => `<button data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}</div>
     <div class="bc__credit">Car model: “F1 2022” by <a href="https://sketchfab.com/3d-models/f1-2022-freedownload-e3b0f2bfb00d42c98945385a5506141b" target="_blank" rel="noopener">timo74</a> · CC BY 4.0</div>
     <div class="bc__mtop glass" id="mtop"></div>
+    <a class="bc__odds glass" id="odds" href="/markets" aria-label="Win chances: open the markets"></a>
     <div class="sheet bc__sheet" id="sheet"><button class="sheet__handle" aria-label="Expand or collapse"></button>
       <div class="sheet__tabs" role="tablist"><button data-tab="car" role="tab">Car</button><button data-tab="standings" role="tab">Standings</button><button data-tab="rc" role="tab">Race control</button></div>
       <div class="sheet__body" id="sheetbody"></div></div>
@@ -308,12 +310,39 @@ export async function mount(el) {
     if (mtop._h !== html) { mtop.innerHTML = html; mtop._h = html; }
   }
 
+  // ---------------------------------------------------------------- win chance (the markets' model, run here)
+  const oddsEl = $("odds");
+  let mkts = [], models = null, tOdds = 0, lastPh = null;
+  const loadMk = () => api("/api/markets").then((r) => { mkts = r.markets || []; }).catch(() => {});
+  loadModels().then((m) => { models = m; });
+  loadMk();
+  const mkIv = setInterval(() => { if (!document.hidden) loadMk(); }, 60000);
+  function paintOdds() {
+    const s = S.latest, ph = phase(s), now = performance.now();
+    if (now - tOdds < 900) return; tOdds = now;
+    if (s && ph !== lastPh) { if (lastPh) setTimeout(loadMk, 4000); lastPh = ph; }   // markets open / close with the session
+    const open = mkts.filter((m) => m.status === "open");
+    const m = (ph === "quali" && open.find((x) => x.kind === "pole")) || open.find((x) => x.kind === "race");   // pole during quali
+    let html = "";
+    if (m && s && models) {
+      const entries = m.outcomes.map((o) => ({ name: o.car, owner: o.owner, api: o.api }));
+      const p = marketProbs(models, m.kind, ph, s, entries, m.info.ratings, m.info.L);
+      const color = Object.fromEntries(m.outcomes.map((o) => [o.car, o.color]));
+      const top = Object.entries(p).sort((a, b) => b[1] - a[1]).slice(0, 3);
+      if (top.length) html = `<div class="od__h"><span class="label">${m.kind === "pole" ? "Pole chance" : "Win chance"}</span><span class="chip chip--live">LIVE</span></div>`
+        + top.map(([car, v]) => { const [o, n] = carParts(car); const pc = v > 0 && v < 0.005 ? "<1" : Math.round(v * 100);
+          return `<div style="${C.teamStyle(color[car])}"><div class="od__r"><i class="tick"></i><span>${esc(o)}${multiCar() && n ? ` <span class="muted">${esc(n)}</span>` : ""}</span><b>${pc}%</b></div><div class="od__bar"><i style="width:${(v * 100).toFixed(1)}%"></i></div></div>`; }).join("")
+        + `<div class="od__f">Trade it on Markets →</div>`;
+    }
+    if (oddsEl._h !== html) { oddsEl.innerHTML = html; oddsEl._h = html; }
+  }
+
   // ---------------------------------------------------------------- tick
   let t1 = 0;
   const tick = () => {
     const now = performance.now();
     if (now - t1 < 120) return; t1 = now;
-    paint(); paintCenter(); paintMobileTop();
+    paint(); paintCenter(); paintMobileTop(); paintOdds();
     if (MOBILE.matches) { if (sheetTab !== "rc") paintSheet(); } else paintCard();
   };
   subs.push(on("snap", tick));
@@ -330,7 +359,7 @@ export async function mount(el) {
   tick(); paintSheet();
 
   return () => {
-    release(); subs.forEach((f) => f()); clearInterval(iv); banners.clear();
+    release(); subs.forEach((f) => f()); clearInterval(iv); clearInterval(mkIv); banners.clear();
     window.removeEventListener("keydown", onKey);
     if (v3) v3.set3d(false);
     setMap(false);

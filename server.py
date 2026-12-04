@@ -2116,94 +2116,168 @@ def clean_png(raw, sizes=LIVERY_SIZES):
     return PNG_SIG + b"".join(keep), None
 
 
-# ---------------- betting: fake coins (everyone starts with 1000), pool bets on which team wins a race.
-# Winners split the whole pot in proportion to their stakes; nobody on the winner (or a void race) = refunds.
-BETS_FILE = os.path.join(DATA_DIR, "bets.json")
-BET_LOCK = threading.Lock()
-BETS = {"bal": {}, "races": {}}
-START_COINS = 1000
+# ---------------- markets: prediction markets on fake coins, priced by the win-probability model
+# (markets/engine.py: trades, wallets, settlement; markets/winprob.py: the model, also run in the browser).
+# Per race: "Who wins?" (every car) opens at the track reveal and closes at the chequered flag; "Who takes
+# pole?" (each team's #1 car) opens at the reveal and closes when qualifying ends.
+from markets import engine as MKE, winprob as WP
+
+BETS_FILE = os.path.join(DATA_DIR, "bets.json")             # the v1 pool: archived on the first markets boot
+MODEL_FILE = os.path.join(ROOT, "static", "models", "winprob.json")
+MARKETS = MKE.Markets(os.path.join(DATA_DIR, "markets"), clock=time.time, save=lambda p, o: save_json(p, o))
+MK_STALE_S = 3 * 3600          # a closed market with no result this long after closing is void (refunds)
 
 
-def bets_load():
-    global BETS
-    try:
-        with open(BETS_FILE) as f:
-            BETS = json.load(f)
-    except Exception:
-        BETS = {"bal": {}, "races": {}}
-
-
-def bet_race():
-    """-> (race_id people can bet on now, its type). The race about to run, else the next one on the schedule."""
+def mk_ratings():
     d = SIM.director
-    if d is None:
-        return None, None
-    if d.phase in ("break", "quali", "grid") and d.slot:
-        return d.slot["race_id"], d.slot.get("type")
-    nxt = d.schedule.next_slot(SIM.clock())
-    return (nxt["race_id"], nxt.get("type")) if nxt else (None, None)
+    res = sorted(d.store.results(), key=lambda r: r["race_id"]) if d is not None else []
+    return WP.team_form(res)
 
 
-def bets_settle():
-    """Pay out every race that has a result (or refund it if void / stuck for 6 h)."""
+def mk_entries(pole):
+    """Cars in the race weekend right now (incl. #2/#3 cars waiting in the garage during qualifying)."""
+    d = SIM.director
+    with SIM.lock:
+        cars = list(SIM.cars.values()) + (list(d.garage.values()) if d is not None else [])
+    seen, out = set(), []
+    for c in sorted(cars, key=lambda c: (c.owner, c.num)):
+        if c.name in seen or (pole and c.num != 1):
+            continue
+        seen.add(c.name)
+        out.append({"car": c.name, "owner": c.owner, "color": c.color, "api": c.api})
+    return out
+
+
+def mk_probs(m, snap=None):
+    """The model's odds for market m from the sim as it is now."""
+    snap = snap if snap is not None else SIM.snapshot()
+    phase = (snap.get("race") or {}).get("phase")
+    entries = [{"name": o["car"], "owner": o["owner"], "api": o.get("api")} for o in m["outcomes"].values()]
+    return WP.market_probs(WP.load(MODEL_FILE), m["kind"], phase, snap, entries, m["info"].get("ratings"),
+                           m["info"].get("L") or L)
+
+
+def mk_tick():
+    """Open, price, close and settle markets as the race weekend moves on (every few seconds)."""
     d = SIM.director
     if d is None:
         return
-    with BET_LOCK:
-        changed = False
-        for rid, r in BETS["races"].items():
-            if r.get("settled") or not r["bets"]:
-                continue
-            res = d.store.load_race(rid, "results")
-            stale = time.time() - min(b[3] for b in r["bets"]) > 6 * 3600
-            if not res and not stale:
-                continue
-            win = None
-            if res and not res.get("void"):
-                top = [x for x in res.get("rows", []) if x.get("pos") == 1]
-                win = top[0]["owner"] if top else None
-            pot = sum(b[2] for b in r["bets"])
-            wpool = sum(b[2] for b in r["bets"] if b[1] == win)
-            for b in r["bets"]:
-                pay = (b[2] * pot // wpool if b[1] == win else 0) if wpool else b[2]
-                b.append(pay)
-                BETS["bal"][b[0]] = BETS["bal"].get(b[0], START_COINS) + pay
-            r.update(settled=True, winner=win, pot=pot)
-            changed = True
-            if wpool:
-                event("info", "Bets: %s won race %s, %d coins paid out to %d bet%s" % (win, rid[-4:], pot, sum(b[1] == win for b in r["bets"]), "" if sum(b[1] == win for b in r["bets"]) == 1 else "s"))
-        if changed:
-            save_json(BETS_FILE, BETS)
+    phase, slot = d.phase, d.slot
+    rid = slot["race_id"] if slot and d.revealed == slot["race_id"] else None
+    live = {"race": ("break", "quali", "grid", "race"), "pole": ("break", "quali")}
+    if rid and phase in live["race"]:
+        meta = d.next_meta if d.next_meta and d.next_meta.get("race_id") == rid else (d.store.load_race(rid, "meta") or {})
+        name = meta.get("name") or "the next race"
+        ratings = None
+        for kind, title in (("race", "Who wins %s?" % name), ("pole", "Who takes pole at %s?" % name)):
+            mid = "%s-%s" % (rid, "win" if kind == "race" else "pole")
+            if (mid not in MARKETS.markets and phase in live[kind] and not (kind == "race" and d.flag_t is not None)
+                    and d.store.load_race(rid, "results" if kind == "race" else "quali") is None):   # not already decided
+                ratings = ratings if ratings is not None else mk_ratings()
+                m = {"kind": kind, "outcomes": {o["car"]: o for o in mk_entries(kind == "pole")},
+                     "info": {"ratings": ratings, "L": L}}
+                MARKETS.open(mid, kind, rid, title, list(m["outcomes"].values()), mk_probs(m),
+                             info={"ratings": ratings, "L": L, "track": name, "type": slot.get("type"),
+                                   "laps": d.laps_total})
+                event("info", "MARKETS: \"%s\" is open" % title)
+    snap = None
+    for m in list(MARKETS.markets.values()):
+        mid = m["id"]
+        if m["status"] == "open":
+            if m["race_id"] == rid and phase in live[m["kind"]] and not (m["kind"] == "race" and d.flag_t is not None):
+                MARKETS.set_outcomes(mid, mk_entries(m["kind"] == "pole"))
+                m["info"]["L"] = L
+                snap = snap if snap is not None else SIM.snapshot()
+                MARKETS.update(mid, mk_probs(m, snap))
+            else:
+                MARKETS.close(mid)
+        if m["status"] == "closed":
+            stale = time.time() - (m["closed_at"] or m["opened_at"]) > MK_STALE_S
+            if m["kind"] == "pole":
+                q = d.store.load_race(m["race_id"], "quali")
+                if q and q.get("grid"):
+                    if q.get("times"):
+                        win = q["grid"][0]["owner"] + "#1"
+                        MARKETS.settle(mid, win)
+                        mk_announce(m, win)
+                    else:
+                        MARKETS.void(mid, "nobody set a qualifying time")
+                elif stale:
+                    MARKETS.void(mid, "qualifying didn't finish")
+            else:
+                res = d.store.load_race(m["race_id"], "results")
+                if res and (res.get("void") or res.get("abandoned")):
+                    MARKETS.void(mid, "the race was abandoned")
+                elif res and res.get("rows"):
+                    top = [r for r in res["rows"] if r.get("pos") == 1]
+                    if top:
+                        MARKETS.settle(mid, top[0]["car"])
+                        mk_announce(m, top[0]["car"])
+                    else:
+                        MARKETS.void(mid, "no winner")
+                elif stale:
+                    MARKETS.void(mid, "no result")
+    if MARKETS._dirty:
+        MARKETS.save()
 
 
-def bets_loop():
+def mk_announce(m, win):
+    pnl = m.get("pnl") or {}
+    winners = sorted(((u, v) for u, v in pnl.items() if v > 0), key=lambda x: -x[1])
+    if winners:
+        event("info", "MARKETS: %s %s. %s" % (win, "wins" if m["kind"] == "race" else "takes pole",
+                                               ", ".join("%s +%d" % (u, v) for u, v in winners[:5])))
+
+
+def mk_loop():
     while True:
-        time.sleep(15)
+        time.sleep(3)
         try:
-            bets_settle()
+            mk_tick()
         except Exception:
             traceback.print_exc()
 
 
-def bets_view(user):
-    rid, typ = bet_race()
+def mk_list(user):
+    """GET /api/markets: live and recent markets, your wallet, the leaderboard, recent trades."""
     d = SIM.director
-    teams = sorted({c.owner for c in SIM.cars.values()})
-    with BET_LOCK:
-        r = BETS["races"].get(rid) or {"bets": []}
-        pool = {}
-        for b in r["bets"]:
-            pool[b[1]] = pool.get(b[1], 0) + b[2]
-        mine = []
-        for k, rr in sorted(BETS["races"].items(), reverse=True):
-            for b in rr["bets"]:
-                if b[0] == user and len(mine) < 20:
-                    mine.append({"race_id": k, "team": b[1], "amount": b[2], "paid": b[4] if len(b) > 4 else None,
-                                 "winner": rr.get("winner"), "settled": bool(rr.get("settled"))})
-        bal = BETS["bal"].get(user, START_COINS) if user else None
-        board = sorted(({"user": u, "coins": BETS["bal"].get(u, START_COINS)} for u in ACCOUNTS), key=lambda x: -x["coins"])[:15]
-    return {"race_id": rid, "type": typ, "open": rid is not None and d is not None, "teams": teams, "pool": pool,
-            "pot": sum(pool.values()), "balance": bal, "my_bets": mine, "leaderboard": board, "start": START_COINS}
+    with MARKETS.lock:
+        ms = sorted(MARKETS.markets.values(), key=lambda m: m["kind"] != "race")        # newest race first, "who wins" on top
+        ms = sorted(ms, key=lambda m: m["race_id"], reverse=True)
+        live = [MARKETS.public(m, user) for m in ms if m["status"] in ("open", "closed")]
+        done = [MARKETS.public(m, user) for m in ms if m["status"] in ("settled", "void")][:6]
+        recent = list(reversed(MARKETS.recent[-25:]))
+    nxt = d.schedule.next_slot(SIM.clock()) if d is not None else None
+    meta = d.next_meta if d is not None and d.next_meta and nxt and d.next_meta.get("race_id") == nxt["race_id"] else {}
+    return {"markets": live, "settled": done, "recent": recent,
+            "wallet": MARKETS.portfolio(user) if user else None,
+            "leaderboard": MARKETS.leaderboard(sorted(set(ACCOUNTS) | set(MARKETS.wallets))),
+            "next": {"race_id": nxt["race_id"], "quali_at": nxt["quali_at"], "reveal_at": nxt.get("reveal_at"),
+                     "type": nxt.get("type"), "name": (meta or {}).get("name")} if nxt else None,
+            "phase": d.phase if d is not None else None, "now": SIM.clock(),
+            "start": MKE.START, "reset_to": MKE.RESET_TO, "spread": MKE.SPREAD}
+
+
+def mk_trade(user, data):
+    mid = str(data.get("market", ""))
+    car = str(data.get("car", ""))
+    side = str(data.get("side", ""))
+    num = lambda k: (lambda v: None if v in (None, "") else (v if v == "all" else float(v)))(data.get(k))  # noqa: E731
+    try:
+        coins, shares, limit = num("coins"), num("shares"), num("limit")
+    except (TypeError, ValueError):
+        raise MKE.TradeError("amounts must be numbers")
+    with MARKETS.lock:
+        m = MARKETS.markets.get(mid)
+        if not m:
+            raise MKE.TradeError("no such market", 404)
+        p = 0.0
+        if m["status"] == "open":
+            probs = mk_probs(m)
+            MARKETS.update(mid, probs)
+            p = probs.get(car, 0.0)
+        rec = MARKETS.trade(user, mid, car, side, p, coins=coins, shares=shares, limit=limit)
+    return rec
 
 
 def set_livery(user, png):
@@ -2367,6 +2441,8 @@ def build_frame():
                          round(c.soc / c.ers_cap, 3) if c.ers_cap else None, round(c.ers_now / 1e3), c.penalty])
         frame = {"w": round(time.time(), 2), "t": round(SIM.t, 2), "ph": SIM.phase,
                  "paused": SIM.paused, "speed": SIM.speed, "c": rows}
+        if SIM.weather is not None:     # [rain, track wetness], as the live state has them (the market models' inputs)
+            frame["wx"] = [round(SIM.weather.rain(SIM.weather.t), 2), round(SIM.weather.w, 3)]
     return frame, idn
 
 
@@ -2725,8 +2801,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"user": user, "admin": bool(user and ACCOUNTS.get(user, {}).get("admin")),
                                     "has_bot": bool(user and os.path.exists(bot_path(user))),
                                     "livery": (ACCOUNTS.get(user) or {}).get("livery") if user else None})
-        if path == "/api/bets":
-            return self._send(200, bets_view(session_user(self)))
+        if path == "/api/markets":
+            return self._send(200, mk_list(session_user(self)))
+        if path.startswith("/api/markets/"):
+            m = MARKETS.markets.get(path[len("/api/markets/"):])
+            if not m:
+                return self._send(404, {"error": "no such market"})
+            user = session_user(self)
+            with MARKETS.lock:
+                out = MARKETS.public(m, user, hist=True)
+                out["recent"] = [t for t in reversed(MARKETS.recent) if t["market"] == m["id"]][:25]
+            return self._send(200, out)
+        if path == "/api/portfolio":
+            user = session_user(self)
+            if not user:
+                return self._send(401, {"error": "log in first"})
+            return self._send(200, MARKETS.portfolio(user))
         if path.startswith("/api/livery/"):   # /api/livery/<user>.png?v=<version>: the version makes it cacheable forever
             m = re.match(r"^/api/livery/([a-z][a-z0-9_]{2,15})\.png$", path)
             fp = livery_path(m.group(1)) if m else None
@@ -2982,25 +3072,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "queued": True})
             deploy_script(user, code)
             return self._send(200, {"ok": True})
-        if path == "/api/bets":   # {team, amount}: bet fake coins on a team winning the next race
-            rid, _ = bet_race()
-            team = str(data.get("team", "")).strip().lower()
+        if path == "/api/markets/trade":   # {market, car, side: buy|sell, coins | shares, limit}
             try:
-                amt = int(data.get("amount", 0))
-            except (TypeError, ValueError):
-                amt = 0
-            if not rid:
-                return self._send(409, {"error": "no race to bet on right now"})
-            if team not in {c.owner for c in SIM.cars.values()}:
-                return self._send(400, {"error": "pick a team that's racing"})
-            with BET_LOCK:
-                bal = BETS["bal"].get(user, START_COINS)
-                if amt < 10 or amt > bal:
-                    return self._send(400, {"error": "bet between 10 and your balance (%d)" % bal})
-                BETS["bal"][user] = bal - amt
-                BETS["races"].setdefault(rid, {"bets": []})["bets"].append([user, team, amt, time.time()])
-                save_json(BETS_FILE, BETS)
-            return self._send(200, bets_view(user))
+                rec = mk_trade(user, data)
+            except MKE.TradeError as e:
+                return self._send(e.status, {"error": str(e)})
+            return self._send(200, {"ok": True, "trade": rec, "wallet": MARKETS.portfolio(user)})
+        if path == "/api/wallet/reset":    # back to 100 coins when you're under 100
+            try:
+                MARKETS.reset(user)
+            except MKE.TradeError as e:
+                return self._send(e.status, {"error": str(e)})
+            return self._send(200, {"ok": True, "wallet": MARKETS.portfolio(user)})
         if path == "/api/my/livery/remove":
             set_livery(user, None)
             return self._send(200, {"ok": True, "livery": None})
@@ -3327,8 +3410,8 @@ def main():
         print("No accounts yet. Run:  python3 manage.py init", flush=True)
     SESSIONS.update({k: v for k, v in load_json(SESSIONS_FILE, {}).items() if v in ACCOUNTS})
     threading.Thread(target=SIM.run, daemon=True).start()
-    bets_load()
-    threading.Thread(target=bets_loop, daemon=True).start()
+    MARKETS.load(users=list(ACCOUNTS), legacy_bets=BETS_FILE)
+    threading.Thread(target=mk_loop, daemon=True).start()
     threading.Thread(target=scan_bots, daemon=True).start()
     threading.Thread(target=recorder, daemon=True).start()
     threading.Thread(target=housekeeping, daemon=True).start()
