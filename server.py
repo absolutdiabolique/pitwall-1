@@ -3111,6 +3111,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "no such player"})
             kick_player(who)
             return self._send(200, {"ok": True, "removed": who})
+        if path == "/api/admin/flag":   # end the race now: the flag falls and the next director tick classifies it
+            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
+            got = self.headers.get("Authorization", "")[7:].strip()
+            if not want or not hmac.compare_digest(got.encode(), want.encode()):
+                return self._send(403, {"error": "forbidden"})
+            dd = SIM.director
+            if dd is None or dd.phase != "race" or dd.race_t0 is None:
+                return self._send(409, {"error": "no race is running"})
+            from race.director import RACE_RUNOFF_S
+            with SIM.lock:
+                dd.flag_t = SIM.t - RACE_RUNOFF_S - 1   # past the run-off already: results on the next tick, in road order
+            event("flag", "CHEQUERED FLAG: race control has ended the race")
+            return self._send(200, {"ok": True, "race_id": (dd.slot or {}).get("race_id")})
         if path == "/api/signup":
             user = str(data.get("user", "")).strip().lower()
             pw = str(data.get("password", ""))
