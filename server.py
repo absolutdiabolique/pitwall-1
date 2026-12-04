@@ -2000,7 +2000,8 @@ def save_json(path, obj):
 
 
 LIVE_FIELDS = ("x", "y", "h", "vx", "vy", "status", "pit_u", "pit_v", "pit_blend", "box_timer", "s", "idx", "lat",
-               "wear", "compound", "next_tyre", "damage", "ghost", "slot", "cp", "drs", "dist")
+               "wear", "compound", "next_tyre", "damage", "ghost", "slot", "cp", "drs", "dist",
+               "setup", "mass", "k_down_m", "k_drag_m", "wear_m", "ers_cap", "soc", "deploy_lap")   # v2 setup + battery
 
 
 FROZEN = threading.Event()   # set while an import replaces the data files; nothing may overwrite them

@@ -117,6 +117,10 @@ class Director:
         nxt = self.schedule.next_slot(now)
         if nxt and now >= nxt["reveal_at"] and self.announced != nxt["race_id"]:
             self.announce(nxt)              # published on time, even while the race before it is running
+        if self.phase in ("quali", "grid", "race"):   # a v2 car with no battery: its bot loaded late (after a restart,
+            for c in list(sim.cars.values()):          # or a quick quali start): give it its setup and a full battery
+                if c.ers_cap <= 0.0 and c.api == 2:
+                    self.apply_setup(c)
         if self.phase in ("overnight", "break"):
             if getattr(self, "quali_now", False):   # race control (POST /api/admin/quali): this slot's quali, now
                 self.quali_now = False
