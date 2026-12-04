@@ -39,3 +39,37 @@ def test_bots_parked_in_the_break_and_woken_before_quali():
         assert d.phase == "quali"
     finally:
         S.HOSTS.pop(("zz", "/x.py"), None)
+
+
+
+def test_bots_a_restart_loads_in_the_break_are_parked_too():
+    """Deploys restart the server in a break: every team's bot comes back up, and must be parked again."""
+    d, seen, _ = run_day([("template", "a")], laps=2, quali_s=120.0, until=("results",))
+    clock = S.SIM.clock
+    while d.phase == "results":
+        clock.t += 1.0
+        d.update()
+    host = FakeHost()
+    S.HOSTS[("zz", "/x.py")] = host
+    try:
+        d.parked, d.boot_park_at = False, None                # as after a restart: bots running, not parked
+        d.update()
+        assert host.alive and not d.parked                    # the boot loads the teams first
+        clock.t += D.BOOT_PARK_S + 1
+        d.update()
+        assert d.parked and not host.alive
+        while d.slot is None:
+            clock.t = max(clock.t + 1.0, d.next_event_at())
+            d.update()
+        clock.t = d.slot["quali_at"] - D.BOT_WAKE_S + 1
+        d.update()
+        assert not d.parked and host.dirty                    # woken before qualifying as usual
+        host.alive = True
+        d.parked, d.boot_park_at = False, None                # a restart this close to qualifying leaves them running
+        d.update()
+        clock.t += D.BOOT_PARK_S + 1
+        d.update()
+        assert not d.parked and host.alive
+    finally:
+        S.HOSTS.pop(("zz", "/x.py"), None)
+

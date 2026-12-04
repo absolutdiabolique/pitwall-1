@@ -20,6 +20,7 @@ RACE_RUNOFF_S = 180.0        # after the leader finishes, the others get this lo
 MAX_RACE_S = 80 * 60         # flag at the end of the leader's lap after this, whatever the lap count
 TRACK_LIMIT = 8.9            # |lateral offset| beyond this during a quali lap deletes the lap
 BOT_WAKE_S = 90.0            # parked bot processes restart this long before qualifying (setup(ctx) runs then)
+BOOT_PARK_S = 20.0           # after a (re)start in a break: park the bots the boot loaded, once they've all come up
 
 
 class Director:
@@ -53,6 +54,7 @@ class Director:
         self.weather_cells = weather_cells   # tests: force a rain script [(start_s, dur_s, peak)]
         self.rain_chance = rain_chance
         self.parked = False         # bot processes stopped for the break (nothing runs on track)
+        self.boot_park_at = None    # when to park the bots a (re)start loaded, if it's a break (see update)
 
     # ---------------- queries used by the server ----------------
     def idle(self):
@@ -96,6 +98,13 @@ class Director:
     def update(self):
         S, sim = self.S, self.S.SIM
         now = sim.clock()
+        if self.boot_park_at is None:          # a restart (deploys happen in breaks) loads every team's bot again;
+            self.boot_park_at = now + BOOT_PARK_S   # only the end of a race parks them, so do it here too
+        elif self.boot_park_at and now >= self.boot_park_at:
+            self.boot_park_at = 0.0
+            if self.phase in ("overnight", "break") and not self.parked and not (
+                    self.slot and now >= self.slot["quali_at"] - BOT_WAKE_S):
+                self.park_bots()
         if self.idle() and self.phase != "results":   # nothing runs: every car sits in its box (e.g. after a restart)
             out = [c for c in sim.cars.values() if c.status != "boxed"]
             if out:
