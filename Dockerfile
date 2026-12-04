@@ -3,7 +3,7 @@ FROM python:3.13-slim
 RUN pip install --no-cache-dir numpy==2.2.5 tzdata \
  && useradd --system --no-create-home --shell /usr/sbin/nologin bot
 WORKDIR /app
-COPY server.py runner.py runner_core.py botview.py track.py manage.py ./
+COPY server.py runner.py runner_core.py botview.py track.py manage.py analytics.py ./
 COPY race ./race
 COPY markets ./markets
 COPY botapi ./botapi

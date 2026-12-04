@@ -9,6 +9,7 @@ import { esc, lap, gap as fmtGap, countdown, kmh, pct, tyreName, carParts, carLa
 import { v3ready } from "../three/boot.js";
 import { setMap } from "../map2d.js";
 import { openScript, openLogin } from "./account.js";
+import { act } from "../track.js";
 
 const MOBILE = matchMedia("(max-width: 760px)");
 const CAMS = [["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["cockpit", "Onboard"], ["heli", "Heli"], ["map", "Map"]];
@@ -21,6 +22,7 @@ export async function mount(el) {
   document.getElementById("stage").hidden = false;
   let cam = "auto";
   const setCamMode = (k) => {
+    if (k !== cam) act("cam", { mode: k });
     cam = k;
     if (k === "map") { v3 && v3.set3d(false); setMap(true); }
     else { setMap(false); if (v3) { v3.set3d(true); v3.setCam(k); } }

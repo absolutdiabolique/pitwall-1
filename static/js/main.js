@@ -5,6 +5,7 @@ import { route, startRouter, navigate } from "./router.js";
 import { refreshMe, openLogin, openScript, openSetup, openLivery, logout } from "./ui/account.js";
 import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
+import "./track.js";   // site analytics (what people click and watch), see analytics.py
 
 route("/", () => import("./ui/broadcast.js"), { name: "live" });
 route("/schedule", () => import("./ui/pages/schedule.js"), { name: "schedule" });

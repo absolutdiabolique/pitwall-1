@@ -2121,6 +2121,8 @@ def clean_png(raw, sizes=LIVERY_SIZES):
 # Per race: "Who wins?" (every car) opens at the track reveal and closes at the chequered flag; "Who takes
 # pole?" (each team's #1 car) opens at the reveal and closes when qualifying ends.
 from markets import engine as MKE, winprob as WP
+import analytics as ANL
+ANALYTICS = ANL.Analytics(os.path.join(DATA_DIR, "analytics"))   # what people do on the site (static/js/track.js)
 
 BETS_FILE = os.path.join(DATA_DIR, "bets.json")             # the v1 pool: archived on the first markets boot
 MODEL_FILE = os.path.join(ROOT, "static", "models", "winprob.json")
@@ -2575,6 +2577,7 @@ def housekeeping():
         try:
             if k % 36 == 0:
                 prune_replays()
+                ANALYTICS.prune()
             evict_file_cache()
         except Exception:
             traceback.print_exc()
@@ -2683,6 +2686,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self._cors()
+        self.send_header("Access-Control-Max-Age", "7200")   # one preflight per 2 h, not one per request
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -2761,6 +2765,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"results": d.store.load_race(rid, "results"), "quali": d.store.load_race(rid, "quali")})
         if path == "/api/admin/export":
             return self._export()
+        if path == "/api/admin/analytics":   # ?day=YYYY-MM-DD[&off=<bytes you have>]: that day's events; no day: the days
+            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
+            if not want or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + want):
+                return self._send(404, {"error": "not found"})
+            q = parse_qs(urlparse(self.path).query)
+            day = q.get("day", [""])[0]
+            if not day:
+                return self._send(200, {"days": ANALYTICS.days()})
+            try:
+                data, nxt = ANALYTICS.read(day, int(num(q.get("off", ["0"])[0])))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
+            return self._send(200, {"day": day, "next": nxt, "events": data.decode("utf-8", "replace")})
         if path == "/api/admin/events":   # Discord poster: only the events it hasn't seen (?off=<bytes it has>)
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             if not want or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + want):
@@ -2890,6 +2907,27 @@ class Handler(BaseHTTPRequestHandler):
         finally:   # don't keep what we just read as (billed) page cache
             threading.Thread(target=evict_file_cache, daemon=True).start()
 
+    def _analytics(self):
+        """POST /api/t: a batch of site analytics events (analytics.py). The login token, if sent, only names
+        the user; it isn't stored."""
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        if n <= 0 or n > ANL.MAX_BODY:
+            return self._send(413, {"error": "batch too large"})
+        try:
+            body = json.loads(self.rfile.read(n).decode("utf-8", "replace"))
+            tok = body.get("tok") if isinstance(body, dict) else None
+            user = None
+            if isinstance(tok, str) and tok:
+                with SESS_LOCK:
+                    user = SESSIONS.get(hashlib.sha256(tok.encode()).hexdigest())
+            ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+            kept = ANALYTICS.ingest(body, user=user, ip=ip, ua=self.headers.get("User-Agent", ""))
+        except PermissionError:
+            return self._send(429, {"error": "slow down"})
+        except ValueError:      # bad JSON / not a batch
+            return self._send(400, {"error": "bad batch"})
+        return self._send(200, {"ok": kept})
+
     def _import(self):
         """One-time move of a whole PITWALL data folder onto this server (e.g. Mac -> Railway).
         Only works when PITWALL_IMPORT_TOKEN is set in this server's environment."""
@@ -2950,6 +2988,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._import()
         if path == "/api/my/livery":
             return self._livery()
+        if path == "/api/t":
+            return self._analytics()
         try:
             data = self._json()
         except Exception as e:

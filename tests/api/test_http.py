@@ -238,3 +238,24 @@ def test_markets_api(server):
         assert get(base, "/api/markets/" + m["id"])["hist"]["t"]
     with pytest.raises(urllib.error.HTTPError):
         get(base, "/api/bets")                                  # the v1 pool is gone
+
+
+def test_site_analytics_intake(server):
+    base, tmp = server
+    code, r = post(base, "/api/signup", {"user": "watcher", "password": "correct horse 42"})
+    tok = r["token"]
+    body = {"tok": tok, "sid": "tab0000001", "vid": "browser001",
+            "ev": [{"k": "start", "t": 1, "p": "/"}, {"k": "click", "t": 2, "p": "/", "el": "button", "txt": "Chase"}]}
+    req = urllib.request.Request(base + "/api/t", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "text/plain", "User-Agent": "pytest-agent"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert json.loads(resp.read())["ok"] == 2
+    day = [f for f in os.listdir(os.path.join(tmp, "analytics")) if f.endswith(".jsonl")]
+    rows = [json.loads(x) for x in open(os.path.join(tmp, "analytics", day[0]))]
+    assert [r["u"] for r in rows] == ["watcher", "watcher"] and rows[0]["ua"] == "pytest-agent" and rows[1]["txt"] == "Chase"
+    assert tok not in open(os.path.join(tmp, "analytics", day[0])).read()
+    code, r = post(base, "/api/t", {"ev": "x"})
+    assert code == 400
+    with pytest.raises(urllib.error.HTTPError):
+        get(base, "/api/admin/analytics")                         # no export token: nothing to see
+
