@@ -86,7 +86,7 @@ function pick(e) {   // click a car to follow it
     const range = m.g.position.distanceTo(camera.position);
     if (d < Math.max(2.5, range * 0.02) && range < bd) { bd = range; best = id; }
   }
-  if (best != null) { select(best, "user"); director.hold = performance.now() + 15000; director.until = 0; }
+  if (best != null) { select(best, "user"); director.until = 0; }   // locks the camera on it (see runDirector)
 }
 
 // ---------------------------------------------------------- textures (procedural, cached)
@@ -1425,9 +1425,10 @@ v3.crews = crews;
 // ---------------------------------------------------------- director: watches the race and cuts to the action
 // Events (overtakes, contact, slides, off-tracks, pit stops) outrank the idle rotation (battles, leader).
 const multi = () => ((S.latest && S.latest.cars_per_player) || 1) > 1;
-const director = { until: 0, minUntil: 0, prio: 0, shot: "tv", recent: [], hold: 0, manual: 0, pan: null,
+const director = { until: 0, minUntil: 0, prio: 0, shot: "tv", recent: [], manual: 0, pan: null,
   prev: new Map(), events: [], pairs: new Map(), contacts: [] };
 v3.director = director;
+on("lock", () => { director.until = 0; });   // locked: cut to the car now; unlocked: the director picks the action now
 function curShot() { return v3.cam === "auto" ? director.shot : v3.cam; }
 const dname = (c) => (multi() ? c.name : c.owner || c.name || "").toUpperCase();
 function detectEvents(cars, now) {
@@ -1490,10 +1491,12 @@ function runDirector(cars, now) {
   if (v3.cam === "orbit" && now > director.manual) setCam("auto");
   if (v3.cam !== "auto") { if (S.selBy !== "user" && FIXED.includes(v3.cam)) { /* keep the car */ } return; }
   const byId = new Map(cars.map((c) => [c.id, c]));
-  if (now < director.hold) {   // the viewer picked a car: keep it, just vary the shot
-    if (now > director.until) { const c = byId.get(S.selected); if (c) cutTo(c, "solo", now, 1, "", cars); }
+  const locked = S.locked != null ? byId.get(S.locked) : null;
+  if (locked) {   // the viewer locked onto a car: stay on it whatever happens elsewhere, just vary the shot
+    if (S.selected !== locked.id || now > director.until) cutTo(locked, "solo", now, 1, "", cars);
     return;
-  }
+  }               // (a locked car that isn't out, e.g. a #2 car in the garage during qualifying: the director covers
+                  // the session and cuts back to it when it's out again)
   const phase = S.race.phase;
   // the most important fresh event wins if it outranks what we're on (or the current shot has run its minimum)
   let ev = null;

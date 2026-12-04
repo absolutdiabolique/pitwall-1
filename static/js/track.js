@@ -129,7 +129,7 @@ document.addEventListener("click", (e) => {
   if (!(e.target instanceof Element)) return;
   track("click", { ...describe(e.target), x: Math.round(e.clientX), y: Math.round(e.clientY), sy: Math.round(scrollY), vw: innerWidth, vh: innerHeight });
 }, { capture: true, passive: true });
-const KEYS = new Set(["1", "2", "3", "4", "5", "m", "t", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "]);
+const KEYS = new Set(["1", "2", "3", "4", "5", "m", "t", "l", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "]);
 document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (!KEYS.has(e.key) || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
@@ -141,6 +141,7 @@ document.addEventListener("keydown", (e) => {
 const carName = (id) => { const c = S.latest && S.latest.cars.find((x) => x.id === id); return c ? c.name : id; };
 on("select", ({ id, by }) => { if (by === "user") track("act", { a: "select", car: carName(id) }); });
 on("auth", (a) => track("act", { a: "auth", user: a.user || null }));
+on("lock", (id) => track("act", { a: id == null ? "unlock" : "lock", car: id == null ? null : carName(id) }));
 on("conn", (c) => track("conn", { c }));
 export const act = (a, data) => track("act", { a, ...data });
 

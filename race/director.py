@@ -293,11 +293,14 @@ class Director:
         from trackgen import pregen
         p = pregen.path_for(self.store.dir, slot["race_id"])
         try:
+            from trackgen import generate, track_name
             if os.path.exists(p):
-                return pregen.load(p)           # generated + drive-checked overnight
-            from trackgen import generate
-            t = generate(slot)                  # not pre-generated: geometry checks only (fast)
-            pregen.save(t, p)
+                t = pregen.load(p)              # generated + drive-checked overnight
+            else:
+                t = generate(slot)              # not pre-generated: geometry checks only (fast)
+                pregen.save(t, p)
+            if t.meta.get("name") not in (None, "Classic"):
+                t.meta["name"] = track_name(slot["race_id"])   # the current name, also for tracks saved before
             return t
         except Exception:
             self.S.traceback.print_exc()

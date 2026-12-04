@@ -385,3 +385,14 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
   .bc__odds .od__r { padding: 0 10px; font-size: var(--fs-13); height: 22px; }
   .bc__odds .od__bar, .bc__odds .od__f { display: none; }
 }
+
+/* camera lock: in the camera bar (desktop), on the car card, and on the phone's top strip */
+.bc__lock { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; border-right: 1px solid var(--hair); }
+.bc__lock[hidden] { display: none; }
+.bc__lock .ic { width: 15px; height: 15px; }
+.bc__lock b { font-weight: var(--fw-semi); }
+.bc__lock[aria-pressed="true"], .cc__lock[aria-pressed="true"] { color: var(--text); background: color-mix(in srgb, var(--brand) 24%, transparent); }
+.cc__lock { flex: none; }
+.bc__mlock { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; border: 0; font: inherit; color: var(--text);
+  background: color-mix(in srgb, var(--brand) 28%, transparent); }
+.bc__mlock .ic { width: 13px; height: 13px; }

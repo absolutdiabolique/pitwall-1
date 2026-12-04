@@ -1,7 +1,7 @@
 // "/" : the live broadcast. The 3D view fills the screen; these are the thin overlays on top:
 // timing tower, event banner, battle panel, selected-car card, camera picker, start lights / quali sheet,
 // and on phones the top-3 strip plus a bottom sheet.
-import { S, on, select, selectedCar, multiCar, phase, serverNow, myCars } from "../store.js";
+import { S, on, select, unlock, selectedCar, multiCar, phase, serverNow, myCars } from "../store.js";
 import { want, api } from "../net.js";
 import { loadModels, marketProbs } from "../winprob.js";
 import * as C from "./components.js";
@@ -36,7 +36,7 @@ export async function mount(el) {
     <div class="bc__center" id="center"></div>
     <div class="bc__battle glass" id="battle" hidden></div>
     <div class="bc__card glass" id="card" hidden></div>
-    <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera">${CAMS.map(([k, n]) => `<button data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}</div>
+    <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera"><button class="bc__lock" data-lock hidden></button>${CAMS.map(([k, n]) => `<button data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}</div>
     <div class="bc__credit">Car model: “F1 2022” by <a href="https://sketchfab.com/3d-models/f1-2022-freedownload-e3b0f2bfb00d42c98945385a5506141b" target="_blank" rel="noopener">timo74</a> · CC BY 4.0</div>
     <div class="bc__mtop glass" id="mtop"></div>
     <a class="bc__odds glass" id="odds" href="/markets" aria-label="Win chances: open the markets"></a>
@@ -46,7 +46,32 @@ export async function mount(el) {
   </div>`;
   const $ = (id) => el.querySelector("#" + id);
   const camBar = $("cam");
-  camBar.addEventListener("click", (e) => { const b = e.target.closest("[data-cam]"); if (b) setCamMode(b.dataset.cam); });
+  camBar.addEventListener("click", (e) => {
+    if (e.target.closest("[data-lock]")) return toggleLock();
+    const b = e.target.closest("[data-cam]"); if (b) setCamMode(b.dataset.cam);
+  });
+  // camera lock: picking a car locks onto it (the director varies the shot but never leaves it); one click unlocks,
+  // or locks onto whatever car is on screen
+  const lockBtn = camBar.querySelector("[data-lock]");
+  function toggleLock() {
+    if (S.locked != null) unlock();
+    else if (S.selected != null) select(S.selected, "user");
+    paintLock();
+  }
+  const shortName = (c) => { const [o, n] = carParts(c); return esc(o) + (multiCar() && n ? " " + esc(n) : ""); };
+  function lockHTML(compact) {
+    const lk = carById(S.locked), sel = carById(S.selected);
+    if (lk) return `${C.icon.lock}<span>${compact ? "" : "Locked on "}<b>${shortName(lk)}</b></span>${compact ? C.icon.close : '<span class="muted">Unlock</span>'}`;
+    return sel ? `${C.icon.unlock}<span>Lock on <b>${shortName(sel)}</b></span>` : "";
+  }
+  function paintLock() {
+    const html = lockHTML(false);
+    lockBtn.hidden = !html;
+    lockBtn.setAttribute("aria-pressed", String(S.locked != null));
+    lockBtn.title = S.locked != null ? "The camera stays on this car. Click (or press L) to let the director choose." : "Keep the camera on this car (L)";
+    if (lockBtn._h !== html) { lockBtn.innerHTML = html; lockBtn._h = html; }
+  }
+  subs.push(on("lock", paintLock), on("select", paintLock));
   setCamMode(v3 ? "auto" : "map");
 
   // ---------------------------------------------------------------- tower
@@ -62,7 +87,7 @@ export async function mount(el) {
     const r = e.target.closest(".trow[data-id]");
     if (r) pick(+r.dataset.id);
   });
-  function pick(id) { select(id, "user"); if (v3 && v3.director) { v3.director.hold = performance.now() + 15000; v3.director.until = 0; } }
+  function pick(id) { select(id, "user"); if (v3 && v3.director) v3.director.until = 0; }   // locks the camera on it
   subs.push(on("flash", ({ id, dir }) => flashes.set(id, { dir, at: performance.now() })));
 
   function gapHTML(c, i, rows, inQ) {
@@ -180,7 +205,7 @@ export async function mount(el) {
     const SU = [["downforce", "DF"], ["drag", "DRAG"], ["battery", "BATT"], ["tyres", "TYRE"], ["weight", "WGT"]];
     const mine = S.auth.user && c.owner === S.auth.user;
     cardEl.style.cssText = C.teamStyle(c.color);
-    cardEl.innerHTML = `<div class="cc__h"><div class="cc__p">${c.pos ?? "–"}</div>${C.tick(c.color, true)}<div class="cc__nm">${esc(o)} ${multiCar() ? esc(n) : ""}<small>${esc(c.owner)} · API v${c.api || 1}</small></div><span class="muted cc__gap">${ahead}</span></div>
+    cardEl.innerHTML = `<div class="cc__h"><div class="cc__p">${c.pos ?? "–"}</div>${C.tick(c.color, true)}<div class="cc__nm">${esc(o)} ${multiCar() ? esc(n) : ""}<small>${esc(c.owner)} · API v${c.api || 1}</small></div><span class="muted cc__gap">${ahead}</span><button class="btn btn--icon btn--sm cc__lock" data-lock aria-pressed="${S.locked === c.id}" title="${S.locked === c.id ? "Camera locked on this car: click to unlock (L)" : "Lock the camera on this car (L)"}" aria-label="${S.locked === c.id ? "Unlock camera" : "Lock camera on this car"}">${S.locked === c.id ? C.icon.lock : C.icon.unlock}</button></div>
       <div class="cc__bd">
         <div class="cc__spd"><div><div class="cc__v">${kmh(c.v)}</div><div class="label">KM/H</div></div>
           <div class="cc__gear">${kmh(c.v) < 5 ? "N" : Math.min(8, 1 + Math.floor(kmh(c.v) / 44))}</div>
@@ -200,6 +225,8 @@ export async function mount(el) {
       </div>`;
   }
   cardEl.addEventListener("click", (e) => { if (e.target.closest('[data-act="script"]')) openScript(); });
+  // the card is redrawn several times a second, so a click can land on a replaced button: act on the press
+  cardEl.addEventListener("pointerdown", (e) => { if (e.button === 0 && e.target.closest("[data-lock]")) { e.preventDefault(); toggleLock(); paintCard(); } });
 
   // ---------------------------------------------------------------- banners
   const banners = new C.BannerStack($("banner"));
@@ -283,6 +310,7 @@ export async function mount(el) {
     const r = e.target.closest(".trow[data-id]");
     if (r) { pick(+r.dataset.id); sheetTab = "car"; paintSheet(); }
   });
+  sheet.addEventListener("pointerdown", (e) => { if (e.button === 0 && e.target.closest("[data-lock]")) { e.preventDefault(); toggleLock(); paintSheet(); } });
   function paintSheet() {
     sheet.classList.toggle("is-open", sheetOpen);
     sheet.querySelectorAll("[data-tab]").forEach((b) => { b.classList.toggle("on", b.dataset.tab === sheetTab); b.setAttribute("aria-selected", String(b.dataset.tab === sheetTab)); });
@@ -304,11 +332,13 @@ export async function mount(el) {
     if (sheetBody._h !== html) { sheetBody.innerHTML = html; sheetBody._h = html; }
   }
   const mtop = $("mtop");
+  mtop.addEventListener("click", (e) => { if (e.target.closest("[data-lock]")) { toggleLock(); paintMobileTop(); } });
   function paintMobileTop() {
     const s = S.latest;
     if (!s || !MOBILE.matches) { mtop.innerHTML = ""; return; }
     const lapTxt = s.race && s.race.lap ? `L${s.race.lap}<span class="muted">/${s.race.laps_total || 50}</span>` : esc(cap(phase(s)));
-    const html = `<span>${lapTxt}</span><span class="flag${s.sc && s.sc.on ? " flag--sc" : ""}"></span><span class="muted">${s.weather && s.weather.rain > 0.1 ? "Rain" : "Dry"}</span>`;
+    const lk = S.locked != null ? `<button class="bc__mlock" data-lock aria-label="Unlock the camera">${lockHTML(true)}</button>` : "";
+    const html = `<span>${lapTxt}</span><span class="flag${s.sc && s.sc.on ? " flag--sc" : ""}"></span><span class="muted">${s.weather && s.weather.rain > 0.1 ? "Rain" : "Dry"}</span>${lk}`;
     if (mtop._h !== html) { mtop.innerHTML = html; mtop._h = html; }
   }
 
@@ -344,7 +374,7 @@ export async function mount(el) {
   const tick = () => {
     const now = performance.now();
     if (now - t1 < 120) return; t1 = now;
-    paint(); paintCenter(); paintMobileTop(); paintOdds();
+    paint(); paintCenter(); paintMobileTop(); paintOdds(); paintLock();
     if (MOBILE.matches) { if (sheetTab !== "rc") paintSheet(); } else paintCard();
   };
   subs.push(on("snap", tick));
@@ -356,6 +386,7 @@ export async function mount(el) {
     const k = { "1": "auto", "2": "chase", "3": "tv", "4": "cockpit", "5": "heli", "m": "map" }[e.key];
     if (k) setCamMode(k);
     if (e.key === "t") { collapsed = !collapsed; paint(); }
+    if (e.key === "l") toggleLock();
   };
   window.addEventListener("keydown", onKey);
   tick(); paintSheet();

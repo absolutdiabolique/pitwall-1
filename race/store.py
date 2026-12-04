@@ -65,6 +65,34 @@ class Store:
     def alltime(self):
         return _read(os.path.join(self.dir, "history", "alltime.json"), {"races": 0, "drivers": [], "constructors": []})
 
+    def rename_tracks(self, name_for):
+        """Give every generated track its current name (trackgen.track_name) in its race's files and saved track.
+        Cheap when there's nothing to do (meta.json is written last, so a crash midway is redone). -> races renamed."""
+        n = 0
+        for d in sorted(glob.glob(os.path.join(self.dir, "races", "*"))):
+            rid = os.path.basename(d)
+            meta = self.load_race(rid, "meta")
+            if not isinstance(meta, dict) or meta.get("type") == "classic" or meta.get("name") in (None, "Classic"):
+                continue
+            new = name_for(rid)
+            if not new or meta["name"] == new:
+                continue
+            for f in ("track", "results", "quali"):
+                obj = self.load_race(rid, f)
+                if isinstance(obj, dict) and isinstance(obj.get("name"), str) and obj["name"] not in (new, "Classic"):
+                    obj["name"] = new
+                    self.save_race(rid, f, obj)
+            p = os.path.join(self.dir, "tracks", rid + ".json")
+            saved = _read(p)
+            if isinstance(saved, dict) and isinstance(saved.get("meta"), dict) and saved["meta"].get("name") not in (None, "Classic", new):
+                saved["meta"]["name"] = new
+                _write(p, saved)
+            meta["old_name"] = meta.get("old_name") or meta["name"]
+            meta["name"] = new
+            self.save_race(rid, "meta", meta)
+            n += 1
+        return n
+
     def race_ids(self, limit=50):
         ids = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(self.dir, "races", "*", "results.json")))
         return ids[-limit:]

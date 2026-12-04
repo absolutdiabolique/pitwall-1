@@ -8,8 +8,10 @@ length, minimum radius, curvature change, clearance between parts of the track, 
 section around the line, at least two DRS straights, enough corners (some right-handers), and a lap-time
 model in a sane band. A track that fails is regenerated from a derived seed; after 60 tries -> Classic.
 """
+import datetime
 import math
 import random
+import re
 
 import numpy as np
 
@@ -24,8 +26,29 @@ TYPES = {
     "mixed":     ((12, 16), 0.30, (4.2, 5.2), (1, 2), 30.0, 2),
 }
 STRAIGHT_M = 1180.0      # main straight: the pit lane (420 m before the line, 270 after) + grid fit inside it
-NAMES = ("Harbour", "Canyon", "Lakeside", "Summit", "Riverside", "Old Town", "Desert", "Forest", "Coastal", "Valley",
-         "Airfield", "Marina", "Highland", "Dockyard", "Vineyard", "Glacier", "Sunset", "Orchard", "Quarry", "Lagoon")
+# Venues: invented places, named the way real circuits are (Monza, Suzuka, Interlagos): just the place, no
+# "Speedway" / "Ring" / "Street Circuit". By race slot the names go round the whole list (16 races a day: no repeat
+# within a day, each name back every 4 days).
+VENUES = ("Valdoro", "Kessling", "Port Lazen", "Haruno", "Ashcombe", "Montessa", "Nordvik", "Sierra Calma",
+          "Belrieux", "Altenbruck", "Kaimana", "Thornleigh", "Castelmora", "Skarholm", "Teramonte", "Glenmarra",
+          "Vallonne", "Takamine", "Brackwater", "San Varo", "Wolfsried", "Fjellby", "Coravel", "Lindmoor",
+          "Brenzano", "Mirovsk", "Bayhaven", "Saint-Avel", "Shirasagi", "Albaterra", "Hohenfeld", "Copper Flats",
+          "Invercairn", "Sorvano", "Ravnby", "Duvallon", "Karvala", "Kingsmere", "Alcarra", "Ostwalde",
+          "Riva Alta", "Pine Hollow", "Marenstein", "Zelvara", "Fairholm", "Le Mesnard", "Belovar", "Harrowfield",
+          "Esperanza", "Montaval", "Silverpine", "Costa Arena", "Kaltenbach", "Stonebridge", "Vilanova", "Halvik",
+          "Ridgeway", "Puerto Lindo", "Lucanne", "Tarvella", "Greywater", "Aldermoor", "Lochvale", "Saltmarsh")
+_RID = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})$")
+
+
+def track_name(race_id=None, seed=0):
+    """A race's venue. By race slot (YYYY-MM-DD-HHMM, 10-minute steps) so one day never repeats a name;
+    a bare seed picks one at random."""
+    m = _RID.match(race_id or "")
+    if m:
+        y, mo, d, hh, mm = map(int, m.groups())
+        k = datetime.date(y, mo, d).toordinal() * 144 + hh * 6 + mm // 10   # 90-min races: 9 apart, coprime with 64
+        return VENUES[k % len(VENUES)]
+    return VENUES[seed % len(VENUES)]
 
 
 def _shape(rng, ttype, target):
@@ -167,8 +190,7 @@ def candidate(seed, ttype):
         f = target / t.length
         dense, start = [(x * f, y * f) for x, y in dense], (start[0] * f, start[1] * f)
     meta = {"id": "gen-%d" % (seed % 10 ** 12), "type": ttype, "seed": seed % 10 ** 12,
-            "name": "%s %s" % (NAMES[seed % len(NAMES)], {"power": "Speedway", "technical": "Ring", "flowing": "Circuit",
-                                                         "street": "Street Circuit", "mixed": "Raceway"}[ttype]),
+            "name": track_name(seed=seed),
             "scenery_seed": (seed // 7) % 10 ** 9}
     return Track(dense, start, meta, dense=True)
 
@@ -191,5 +213,7 @@ def generate(slot_or_seed, ttype=None, tries=300, drive_check=None):
         ok, why, stats = check(t, ttype)
         if ok and (drive_check is None or drive_check(t)):
             t.meta["stats"] = stats
+            if isinstance(slot_or_seed, dict):
+                t.meta["name"] = track_name(slot_or_seed["race_id"])
             return t
     return Track()

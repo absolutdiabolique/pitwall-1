@@ -2159,6 +2159,22 @@ def mk_probs(m, snap=None):
                            m["info"].get("L") or L)
 
 
+def mk_rename(store):
+    """Markets keep their track's current name (the venue names changed on 2026-12-03)."""
+    changed = False
+    with MARKETS.lock:
+        for m in MARKETS.markets.values():
+            meta = store.load_race(m.get("race_id", ""), "meta") or {}
+            name, info = meta.get("name"), m.get("info") or {}
+            if name and name != "Classic" and info.get("track") != name:
+                info["track"] = name
+                m["info"] = info
+                m["title"] = ("Who wins %s?" if m["kind"] == "race" else "Who takes pole at %s?") % name
+                changed = True
+    if changed:
+        MARKETS.save()
+
+
 def mk_tick():
     """Open, price, close and settle markets as the race weekend moves on (every few seconds)."""
     d = SIM.director
@@ -3441,6 +3457,10 @@ def main():
                                               if os.environ.get("PITWALL_LAUNCH_AT") else None),
                                 weather_cells=[(20.0, 6000.0, float(os.environ["PITWALL_DEMO_RAIN"]))]
                                 if demo and os.environ.get("PITWALL_DEMO_RAIN") else None)
+        from trackgen import track_name
+        renamed = SIM.director.store.rename_tracks(track_name)   # venue names changed 2026-12-03: past races too
+        if renamed:
+            print("tracks: %d past races renamed" % renamed, flush=True)
         if not demo:
             SIM.director.restore(load_json(os.path.join(DATA_DIR, "director.json"), {}))
         today = SCHED.local_date(time.time())
@@ -3451,6 +3471,8 @@ def main():
     SESSIONS.update({k: v for k, v in load_json(SESSIONS_FILE, {}).items() if v in ACCOUNTS})
     threading.Thread(target=SIM.run, daemon=True).start()
     MARKETS.load(users=list(ACCOUNTS), legacy_bets=BETS_FILE)
+    if SIM.director is not None:
+        mk_rename(SIM.director.store)
     threading.Thread(target=mk_loop, daemon=True).start()
     threading.Thread(target=scan_bots, daemon=True).start()
     threading.Thread(target=recorder, daemon=True).start()

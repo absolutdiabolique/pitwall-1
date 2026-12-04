@@ -7,6 +7,7 @@
 //   "select"   the selected car changed {id, by}
 //   "director" the 3D director noticed something {kind, id, other, text}
 //   "auth"     login state changed
+//   "lock"     the camera lock changed (car id or null)
 //   "conn"     connection status changed (S.conn)
 import { lerp, lerpAngle } from "./fmt.js";
 
@@ -20,6 +21,7 @@ export const S = {
   snaps: [],                     // buffer of recent frames for interpolation
   latest: null,                  // newest frame (full state merged with positions)
   selected: null, selBy: null,   // car id, and who picked it ("user" | "director" | "drive")
+  locked: null,                  // car id the camera stays on (the viewer picked it); null = the director chooses
   opts: { lidar: true, hitbox: false, labels: false },
   clock: { offset: 0, rate: 1, init: false },
   race: { at: 0, skew: 0, phase: "race", quali: {}, names: [] },
@@ -49,10 +51,17 @@ S.auth.token = local.get("pw_token");
 
 // ---------------------------------------------------------------- selection
 export function select(id, by = "user") {
+  if (by === "user" && S.locked !== id) { S.locked = id; emit("lock", id); }   // picking a car locks the camera on it
   if (id === S.selected && by === S.selBy) return;
   const changed = id !== S.selected;
   S.selected = id; S.selBy = by;
   if (changed) emit("select", { id, by });
+}
+/** Let the director choose the cars again. */
+export function unlock() {
+  if (S.locked == null) return;
+  S.locked = null;
+  emit("lock", null);
 }
 export const selectedCar = () => (S.latest && S.selected != null ? S.latest.cars.find((c) => c.id === S.selected) : null) || null;
 export const myCars = () => (S.latest && S.auth.user ? S.latest.cars.filter((c) => c.owner === S.auth.user) : []);
