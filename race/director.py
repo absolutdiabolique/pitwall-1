@@ -20,6 +20,7 @@ RACE_RUNOFF_S = 180.0        # after the leader finishes, the others get this lo
 MAX_RACE_S = 80 * 60         # flag at the end of the leader's lap after this, whatever the lap count
 TRACK_LIMIT = 8.9            # |lateral offset| beyond this during a quali lap deletes the lap
 BOT_WAKE_S = 90.0            # parked bot processes restart this long before qualifying (setup(ctx) runs then)
+QUALI_NOW_S = 60             # race control starting qualifying early: the bots get this long to come back
 BOOT_PARK_S = 20.0           # after a (re)start in a break: park the bots the boot loaded, once they've all come up
 RACE_TEAMS = int(os.environ.get("PITWALL_RACE_TEAMS", "11"))   # the top this many teams in qualifying race; the rest sit out
 
@@ -117,6 +118,16 @@ class Director:
         if nxt and now >= nxt["reveal_at"] and self.announced != nxt["race_id"]:
             self.announce(nxt)              # published on time, even while the race before it is running
         if self.phase in ("overnight", "break"):
+            if getattr(self, "quali_now", False):   # race control (POST /api/admin/quali): this slot's quali, now
+                self.quali_now = False
+                tgt = self.slot if self.slot and self.revealed == self.slot["race_id"] and self.slot["quali_at"] > now else nxt
+                if tgt:
+                    if self.revealed != tgt["race_id"]:
+                        self.reveal(tgt)
+                    self.slot = dict(self.slot, quali_at=min(self.slot["quali_at"], now + QUALI_NOW_S),
+                                     reveal_at=min(self.slot["reveal_at"], now))
+                    S.event("info", "Race control: qualifying starts in %d seconds" % QUALI_NOW_S)
+                    self.save()
             if nxt and now >= nxt["reveal_at"] and self.revealed != nxt["race_id"]:
                 self.reveal(nxt)
             elif self.phase == "break" and self.schedule.is_overnight(now) and not (self.slot and self.slot["quali_at"] > now

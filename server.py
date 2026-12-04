@@ -3111,6 +3111,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "no such player"})
             kick_player(who)
             return self._send(200, {"ok": True, "removed": who})
+        if path == "/api/admin/quali":   # skip the rest of the break: the next race's qualifying starts in a minute
+            want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
+            got = self.headers.get("Authorization", "")[7:].strip()
+            if not want or not hmac.compare_digest(got.encode(), want.encode()):
+                return self._send(403, {"error": "forbidden"})
+            dd = SIM.director
+            if dd is None or dd.phase not in ("break", "overnight"):
+                return self._send(409, {"error": "only in a break"})
+            dd.quali_now = True                     # the director's own loop acts on it (race/director.py update)
+            return self._send(200, {"ok": True})
         if path == "/api/admin/flag":   # end the race now: the flag falls and the next director tick classifies it
             want = os.environ.get("PITWALL_EXPORT_TOKEN", "")
             got = self.headers.get("Authorization", "")[7:].strip()

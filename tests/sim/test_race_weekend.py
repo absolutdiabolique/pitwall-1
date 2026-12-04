@@ -255,3 +255,38 @@ def test_race_gaps_work_from_the_first_lap_after_qualifying():
     gaps = [c["int"] for c in ranked[1:]]
     assert sum(g is not None for g in gaps) >= len(gaps) - 1, gaps
     assert all(g is None or 0 <= g < 60 for g in gaps), gaps
+
+
+def test_race_control_can_start_qualifying_early():
+    """POST /api/admin/quali in a break: the next slot's qualifying starts a minute later, not at its scheduled time,
+    and the race weekend carries on from there as usual."""
+    S.set_world()
+    S.SIM.__init__()
+    S.EVENTS.clear()
+    S.EV_LOG.clear()
+    start = dt.datetime(2026, 12, 1, 7, 0, tzinfo=SC.TZ).timestamp()
+    clock = FakeClock(start)
+    S.SIM.clock = clock
+    S.SIM.rng.seed(7)
+    d = Director(S, tempfile.mkdtemp(), laps_total=2, quali_s=60.0, grid_s=10.0, results_s=30.0)
+    S.SIM.director = d
+    build_teams([("template", "a"), ("v2_template", "b")])
+    d.update()
+    assert d.phase in ("overnight", "break")
+    sched = next(s for s in SC.day(dt.date(2026, 12, 1)) if s["race_id"] == "2026-12-01-0800")
+    d.quali_now = True
+    d.update()
+    assert d.phase == "break" and d.revealed == "2026-12-01-0800" and d.slot["quali_at"] == start + 60
+    seen, dt_ = [d.phase], 1.0 / S.PHYS_HZ
+    while clock.t < start + 1800 and "results" not in seen:
+        d.update()
+        if seen[-1] != d.phase:
+            seen.append(d.phase)
+        if d.idle():
+            clock.t = max(clock.t + 0.05, d.next_event_at())
+            continue
+        S.SIM.step(dt_)
+        clock.t += dt_
+    assert seen[:5] == ["break", "quali", "grid", "race", "results"], seen
+    assert clock.t < sched["quali_at"]          # all done before its scheduled qualifying would even have started
+    assert d.store.load_race("2026-12-01-0800", "results")["rows"]
