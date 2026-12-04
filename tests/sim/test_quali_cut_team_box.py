@@ -66,7 +66,7 @@ def test_only_the_top_teams_race_and_the_rest_sit_out():
     assert any("did not qualify" in e["text"] for e in S.EVENTS)
 
 
-def run_stop(api):
+def run_stop(api, release="auto"):
     fresh()
     team_cars(1, api)
     S.SIM.rules, S.SIM.phase = "race", "race"
@@ -74,7 +74,7 @@ def run_stop(api):
     a, b = S.SIM.cars["t00#1"], S.SIM.cars["t00#2"]
     bu = S.track.box_u(0)
     a.status, a.pit_u, a.pit_v, a.box_timer, a.service_left = "boxed", bu, 0.0, 15.0, 15.0   # being serviced
-    a.release = "auto"
+    a.release = release
     b.status, b.pit_u, b.pit_v = "pit_in", bu - 80.0, 15.0
     b.throttle, b.brake = 0.3, 0.0
     dt = 1.0 / S.PHYS_HZ
@@ -109,3 +109,11 @@ def test_v2_teammate_waits_for_the_box():
 
 def test_signup_cap_is_one_box_per_team():
     assert S.track.max_boxes == 42
+
+
+def test_a_car_that_never_leaves_the_box_cannot_block_its_teammate():
+    """A bot that holds release off (or dies in the box) is sent out by the crew once its service is done: the
+    teammate queued for the shared box gets its stop, and the lane behind it moves again."""
+    a, b, waited = run_stop(2, release=False)
+    assert waited and a.status in ("pit_out", "track") and b.status == "boxed" and b.pit_stops == 1
+    assert any("crew sends it out" in e["text"] for e in S.EVENTS)

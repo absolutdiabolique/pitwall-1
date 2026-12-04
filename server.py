@@ -117,6 +117,8 @@ V2 = {
     "service_reaction_s": 0.3, "service_4_tyres_s": 2.4, "service_2_tyres_s": 1.7, "repair_per_damage_s": 6.0,
     "two_tyre_wear_keep": 0.55,
     "unsafe_release_penalty_s": 10.0, "auto_release_gap_s": 3.5,
+    "box_hold_mate_s": 1.0,      # service done and the teammate is queued for the (shared) box: the crew sends you out
+    "box_hold_max_s": 8.0,       # service done, still not released after this: the crew sends you out anyway
     # adults are adults: no limiter for v2 drivers. Over 80 km/h between the speed-limit lines = +15 s, and +25 s
     # more if over by > 10 km/h (once per tier per visit). Brutal on purpose.
     "pit_limit_from_u": 90.0, "pit_limit_to_end_m": 40.0, "pit_speed_tolerance": 0.3,
@@ -894,7 +896,13 @@ class Car:
                     self.finish_service()
                 return
             rel = self.release
-            if rel is True or (rel == "auto" and not SIM.lane_busy(self, V2["auto_release_gap_s"])):
+            self.box_idle = getattr(self, "box_idle", 0.0) + dt
+            limit = V2["box_hold_mate_s"] if SIM.mate_queued(self) else V2["box_hold_max_s"]
+            forced = rel is not True and self.box_idle >= limit   # a car can't sit in the box and block the lane
+            if forced:
+                event("pit", "%s: the crew sends it out of the box" % self.name, car=self.id)
+            if forced or rel is True or (rel == "auto" and not SIM.lane_busy(self, V2["auto_release_gap_s"])):
+                self.box_idle = 0.0
                 if rel is True and SIM.lane_busy(self, 1.5, behind=30.0):
                     self.penalty += V2["unsafe_release_penalty_s"]
                     event("penalty", "%s: unsafe release, +%.0f s" % (self.name, V2["unsafe_release_penalty_s"]), car=self.id)
@@ -986,6 +994,7 @@ class Car:
         self.vx = self.vy = self.omega = 0.0
         self.status = "boxed"
         self.lane_still, self.lane_push = 0.0, False
+        self.box_idle = 0.0
         self.service_left = t
         self.serviced = False
         self._plan = (tyres, comp, repair)
@@ -1692,6 +1701,11 @@ class Sim:
             if o is not car and o.status == "boxed" and o.slot == car.slot and o.owner == car.owner:
                 return o
         return None
+
+    def mate_queued(self, car):
+        """Is a teammate in the lane waiting for `car`'s box (teams share one)?"""
+        return any(o is not car and o.status == "pit_in" and o.owner == car.owner and o.slot == car.slot
+                   for o in self.cars.values())
 
     def lane_busy(self, car, secs, behind=60.0):
         """Would leaving the box now put `car` in front of a car arriving within `secs`? (unsafe / not clear)"""
