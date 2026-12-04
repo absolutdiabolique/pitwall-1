@@ -136,9 +136,9 @@ class Track:
         self.pit_exit_s = 250.0
         self.pit_ramp = 95.0
         self.pit_len = (L - self.pit_entry_s) + self.pit_exit_s
-        self.box_spacing = 12.5
+        self.box_spacing = 10.0     # garages (9.8 m) side by side, like one pit building
         self.box_start_u = 120.0   # pit-path distance of first box
-        self.max_boxes = 33         # 11 players x 3 cars
+        self.max_boxes = 42         # last box at u=530: its pull-in (+-22 m) ends before the exit ramp (u=555)
 
     # ---- helpers ----
     def wrap(self, s):
