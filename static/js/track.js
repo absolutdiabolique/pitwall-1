@@ -129,7 +129,7 @@ document.addEventListener("click", (e) => {
   if (!(e.target instanceof Element)) return;
   track("click", { ...describe(e.target), x: Math.round(e.clientX), y: Math.round(e.clientY), sy: Math.round(scrollY), vw: innerWidth, vh: innerHeight });
 }, { capture: true, passive: true });
-const KEYS = new Set(["1", "2", "3", "4", "5", "m", "t", "l", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "]);
+const KEYS = new Set(["1", "2", "3", "4", "5", "m", "t", "l", "s", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "]);
 document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (!KEYS.has(e.key) || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;

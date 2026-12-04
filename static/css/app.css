@@ -396,3 +396,25 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
 .bc__mlock { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; border: 0; font: inherit; color: var(--text);
   background: color-mix(in srgb, var(--brand) 28%, transparent); }
 .bc__mlock .ic { width: 13px; height: 13px; }
+
+/* ---------------------------------------------------------------- sound: the button and its mixer (js/sound/panel.js) */
+.bc__snd { display: inline-flex; align-items: center; justify-content: center; position: relative; margin-left: 4px; border-left: 1px solid var(--hair); }
+.bc__snd .ic, .bc__msnd .ic { width: 16px; height: 16px; }
+.bc__msnd { display: inline-flex; align-items: center; justify-content: center; position: relative; width: 28px; height: 28px; margin-right: -4px;
+  border: 0; border-radius: 999px; background: none; color: var(--text); padding: 0; }
+.bc__snd.is-waiting::after, .bc__msnd.is-waiting::after { content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--brand); animation: snd-pulse 1.4s ease-in-out infinite; }
+@keyframes snd-pulse { 50% { opacity: .25; transform: scale(.7); } }
+.snd { position: fixed; z-index: var(--z-modal); padding: var(--s-3) var(--s-4) var(--s-2); border-radius: var(--r-4); display: grid; gap: var(--s-2); }
+.snd__h { display: flex; align-items: center; justify-content: space-between; }
+.snd__st { margin: -4px 0 2px; font-size: var(--fs-13); }
+.snd__row { --team: var(--brand); grid-template-columns: 64px minmax(0, 1fr) 28px; }
+.snd.is-off .snd__row { opacity: .45; }
+.snd__hint { margin: 2px 0 0; font-size: var(--fs-12); line-height: 1.4; }
+.snd__sw { position: relative; width: 38px; height: 22px; cursor: pointer; }
+.snd__sw input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.snd__sw i { position: absolute; inset: 0; border-radius: 999px; background: var(--line-2); transition: background .15s; pointer-events: none; }
+.snd__sw i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--text); transition: transform .15s; }
+.snd__sw input:checked + i { background: var(--brand); }
+.snd__sw input:checked + i::after { transform: translateX(16px); }
+.snd__sw input:focus-visible + i { outline: 2px solid var(--text); outline-offset: 2px; }

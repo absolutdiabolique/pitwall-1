@@ -10,6 +10,8 @@ import { v3ready } from "../three/boot.js";
 import { setMap } from "../map2d.js";
 import { openScript, openLogin } from "./account.js";
 import { act } from "../track.js";
+import { attachSound, toggleSound, onSound, soundState } from "../sound/index.js";
+import { paintSoundBtn, toggleSoundPanel, closeSoundPanel } from "../sound/panel.js";
 
 const MOBILE = matchMedia("(max-width: 760px)");
 const CAMS = [["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["cockpit", "Onboard"], ["heli", "Heli"], ["map", "Map"]];
@@ -26,7 +28,7 @@ export async function mount(el) {
     cam = k;
     if (k === "map") { v3 && v3.set3d(false); setMap(true); }
     else { setMap(false); if (v3) { v3.set3d(true); v3.setCam(k); } }
-    camBar.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cam === k)));
+    camBar.querySelectorAll("[data-cam]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cam === k)));
   };
 
   el.innerHTML = `<div class="bc">
@@ -36,7 +38,7 @@ export async function mount(el) {
     <div class="bc__center" id="center"></div>
     <div class="bc__battle glass" id="battle" hidden></div>
     <div class="bc__card glass" id="card" hidden></div>
-    <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera"><button class="bc__lock" data-lock hidden></button>${CAMS.map(([k, n]) => `<button data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}</div>
+    <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera"><button class="bc__lock" data-lock hidden></button>${CAMS.map(([k, n]) => `<button data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}<button class="bc__snd" data-snd aria-haspopup="dialog" aria-expanded="false"></button></div>
     <div class="bc__credit">Car model: “F1 2022” by <a href="https://sketchfab.com/3d-models/f1-2022-freedownload-e3b0f2bfb00d42c98945385a5506141b" target="_blank" rel="noopener">timo74</a> · CC BY 4.0</div>
     <div class="bc__mtop glass" id="mtop"></div>
     <a class="bc__odds glass" id="odds" href="/markets" aria-label="Win chances: open the markets"></a>
@@ -48,8 +50,13 @@ export async function mount(el) {
   const camBar = $("cam");
   camBar.addEventListener("click", (e) => {
     if (e.target.closest("[data-lock]")) return toggleLock();
+    if (e.target.closest("[data-snd]")) return toggleSoundPanel(sndBtn, el);
     const b = e.target.closest("[data-cam]"); if (b) setCamMode(b.dataset.cam);
   });
+  // sound (js/sound): engines, battery, effects and music while this page is open; the button opens its mixer
+  const sndBtn = camBar.querySelector("[data-snd]");
+  const detachSound = attachSound(v3);
+  paintSoundBtn(sndBtn);
   // camera lock: picking a car locks onto it (the director varies the shot but never leaves it); one click unlocks,
   // or locks onto whatever car is on screen
   const lockBtn = camBar.querySelector("[data-lock]");
@@ -332,14 +339,19 @@ export async function mount(el) {
     if (sheetBody._h !== html) { sheetBody.innerHTML = html; sheetBody._h = html; }
   }
   const mtop = $("mtop");
-  mtop.addEventListener("click", (e) => { if (e.target.closest("[data-lock]")) { toggleLock(); paintMobileTop(); } });
+  mtop.addEventListener("click", (e) => {
+    if (e.target.closest("[data-lock]")) { toggleLock(); paintMobileTop(); }
+    const sb = e.target.closest("[data-snd]"); if (sb) toggleSoundPanel(sb, el);
+  });
   function paintMobileTop() {
     const s = S.latest;
     if (!s || !MOBILE.matches) { mtop.innerHTML = ""; return; }
     const lapTxt = s.race && s.race.lap ? `L${s.race.lap}<span class="muted">/${s.race.laps_total || 50}</span>` : esc(cap(phase(s)));
     const lk = S.locked != null ? `<button class="bc__mlock" data-lock aria-label="Unlock the camera">${lockHTML(true)}</button>` : "";
-    const html = `<span>${lapTxt}</span><span class="flag${s.sc && s.sc.on ? " flag--sc" : ""}"></span><span class="muted">${s.weather && s.weather.rain > 0.1 ? "Rain" : "Dry"}</span>${lk}`;
+    const snd = `<button class="bc__msnd" data-snd aria-haspopup="dialog"></button>`;   // painted in place: re-rendering it mid-tap would eat the tap
+    const html = `<span>${lapTxt}</span><span class="flag${s.sc && s.sc.on ? " flag--sc" : ""}"></span><span class="muted">${s.weather && s.weather.rain > 0.1 ? "Rain" : "Dry"}</span>${lk}${snd}`;
     if (mtop._h !== html) { mtop.innerHTML = html; mtop._h = html; }
+    paintSoundBtn(mtop.querySelector("[data-snd]"));
   }
 
   // ---------------------------------------------------------------- win chance (the markets' model, run here)
@@ -387,13 +399,16 @@ export async function mount(el) {
     if (k) setCamMode(k);
     if (e.key === "t") { collapsed = !collapsed; paint(); }
     if (e.key === "l") toggleLock();
+    if (e.key === "s" && !e.ctrlKey && !e.metaKey && !e.altKey) { toggleSound(); act("sound", { on: soundState().on, key: true }); }
   };
   window.addEventListener("keydown", onKey);
+  subs.push(onSound(() => { paintSoundBtn(sndBtn); paintMobileTop(); }));
   tick(); paintSheet();
 
   return () => {
     release(); subs.forEach((f) => f()); clearInterval(iv); clearInterval(mkIv); banners.clear();
     window.removeEventListener("keydown", onKey);
+    detachSound(); closeSoundPanel();
     if (v3) v3.set3d(false);
     setMap(false);
     document.getElementById("stage").hidden = true;

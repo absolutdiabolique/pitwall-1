@@ -186,6 +186,7 @@ function build() {
   renderer.toneMappingExposure = 0.66;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(60, 1, 0.1, 9000);
+  v3.camera = camera;   // the sound's listener (js/sound/index.js)
 
   // sky + sun (late afternoon), image-based lighting from the same sky
   sky = new Sky(); sky.scale.setScalar(8000);
