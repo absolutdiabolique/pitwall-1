@@ -1,11 +1,13 @@
-// Sound for the live broadcast: the engines of the cars near the camera (gears, Doppler, turbo, the hybrid battery's
-// whine), tyres, contact, wheel guns, DRS, battery cues for the car on screen, start beeps and lights out, the crowd,
+// Sound for the live broadcast: every car's engine, physically modelled on the audio thread (fleet.js →
+// engine-worklet.js: firing pulses through exhaust pipes, turbo, the hybrid motor, gearbox, tyres, real Doppler and
+// distance), with the older oscillator voices (engine.js) as the fallback where AudioWorklet is missing; tyres, contact, wheel guns, DRS, battery cues for the car on screen, start beeps and lights out, the crowd,
 // rain, race-control stings and a generative score that follows the session. All synthesized with Web Audio.
 // js/ui/broadcast.js attaches it while the live page is open; panel.js is the sound button's mixer.
 // Browsers only allow sound after a tap or key press, so the audio graph is built on the first one.
 import { S, on, local, phase, serverNow, renderTime, interpCars } from "../store.js";
 import { pickVoices, musicLevel, lightsLit } from "./model.js";
 import { EngineVoice } from "./engine.js";
+import { createFleet } from "./fleet.js";
 import { makeShared, SFX, Ambience, placeAt, gainN } from "./synth.js";
 import { Score } from "./music.js";
 
@@ -42,7 +44,7 @@ function mix() {
   if (!A) return;
   const t = A.ctx.currentTime, b = A.buses;
   A.master.gain.setTargetAtTime(prefs.on && live ? prefs.master : 0, t, 0.08);
-  b.engines.gain.setTargetAtTime(prefs.engines * 0.42, t, 0.05);   // onboard at full throttle ~0.3 RMS
+  b.engines.gain.setTargetAtTime(prefs.engines * (A.fleet ? 0.55 : 0.42), t, 0.05);   // onboard at full throttle ~0.3 RMS
   b.fx.gain.setTargetAtTime(prefs.fx * 0.9, t, 0.05);
   b.music.gain.setTargetAtTime(prefs.music * 1.25, t, 0.05);        // ~0.06 RMS racing: under the engines, still heard
   if (!prefs.on || !live) setTimeout(() => { if (A && (!prefs.on || !live) && A.ctx.state === "running") A.ctx.suspend().then(notify); }, 400);
@@ -67,7 +69,12 @@ function build() {
   const verb = gainN(ctx, 1), verbOut = gainN(ctx, 0.5);
   verb.connect(conv); conv.connect(verbOut); verbOut.connect(master);
   A = { ctx, sh, master, buses, verb };
-  A.voices = Array.from({ length: MOBILE ? 3 : 6 }, () => new EngineVoice(A, !MOBILE));
+  A.voices = []; A.fleet = null;
+  const fallback = () => { if (!A.voices.length) A.voices = Array.from({ length: MOBILE ? 3 : 6 }, () => new EngineVoice(A, !MOBILE)); };
+  // phones: 3 cars in full detail and 10 in all; desktop: 8 and 24 (the rest of the field is too far to hear)
+  createFleet(A, MOBILE ? { full: 3, total: 10 } : { full: 8, total: 24 })
+    .then((f) => { if (f) { A.fleet = f; mix(); } else fallback(); })
+    .catch((e) => { console.warn("engine worklet unavailable, using simple engines", e); fallback(); });
   A.amb = new Ambience(A);
   A.score = new Score(A);
   ctx.onstatechange = notify;
@@ -98,7 +105,7 @@ export function attachSound(v3) {
     for (const ev of ["pointerdown", "keydown", "touchend"]) window.removeEventListener(ev, gesture, true);
     document.removeEventListener("visibilitychange", vis);
     live = null;
-    if (A) { const t = A.ctx.currentTime; A.voices.forEach((v) => v.id != null && v.release(t)); mix(); }
+    if (A) { const t = A.ctx.currentTime; A.voices.forEach((v) => v.id != null && v.release(t)); if (A.fleet) A.fleet.silence(); mix(); }
     notify();
   };
 }
@@ -120,6 +127,7 @@ function frame(now) {
   const s = S.latest, ph = phase(s);
   const session = ph === "quali" || ph === "grid" || ph === "race";
   const running = cars.filter((c) => session || (ph === "results" && (c.v || 0) > 1));
+  if (A.fleet) A.fleet.update(running, L, dt, now / 1000, S.selected);
   const byId = new Map(running.map((c) => [c.id, c]));
   const ids = pickVoices(running, L.sx, L.sy, L.y, S.selected, A.voices.length);
   const want = new Set(ids);
