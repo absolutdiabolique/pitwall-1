@@ -49,6 +49,8 @@ MAKER_CUT, BURN_CUT = 0.75, 0.25     # how each fee coin is shared: to the maker
 
 # the house: maker of last resort
 HOUSE = "house"
+HOUSE_QUOTES = False    # the house model doesn't make markets: every price is a player maker's offer. The model is
+                        # still run, to know which cars are out and as an input makers can use (state["house"]).
 HOUSE_TAKE = 0.05
 HOUSE_ESCROW = 2000.0   # most the house can lose in one market
 HOUSE_DAY_CAP = 10000.0     # most the house can lose (plus have at risk) in one UTC day
@@ -81,7 +83,8 @@ class TradeError(Exception):
 
 
 class Markets:
-    def __init__(self, folder, clock=time.time, save=_save_json):
+    def __init__(self, folder, clock=time.time, save=_save_json, house_quotes=None):
+        self.house_quotes = HOUSE_QUOTES if house_quotes is None else house_quotes
         self.dir = folder
         os.makedirs(folder, exist_ok=True)
         self.clock = clock
@@ -356,14 +359,13 @@ class Markets:
                  "info": info or {}, "books": {}, "out": []}
             self.markets[mid] = m
             self.set_outcomes(mid, outcomes)
-            m["books"][HOUSE] = {"maker": HOUSE, "p": {}, "q": {}, "cash": 0.0, "escrow": round(self._house_room(), 2),
-                                 "take": HOUSE_TAKE, "b": DEPTH, "closed": [], "live": True, "t": now, "paid": {},
-                                 "fees": 0.0}
+            if self.house_quotes:
+                m["books"][HOUSE] = {"maker": HOUSE, "p": {}, "q": {}, "cash": 0.0,
+                                     "escrow": round(self._house_room(), 2), "take": HOUSE_TAKE, "b": DEPTH,
+                                     "closed": [], "live": True, "t": now, "paid": {}, "fees": 0.0}
             for user in list(self.makers):
                 self._attach(m, user)
             self.update(mid, probs, force_hist=True)
-            for o in m["outcomes"].values():
-                o["p0"] = o["p"]
             self.save()
             return m
 
@@ -412,8 +414,8 @@ class Markets:
             if force_hist or not h["t"] or now - h["t"][-1] >= HIST_EVERY:
                 n = len(h["t"])
                 h["t"].append(round(now, 1))
-                for car, o in m["outcomes"].items():
-                    h["p"].setdefault(car, [None] * n).append(round(o["p"], 4))
+                for car, o in m["outcomes"].items():      # None = nobody was offering a price for it
+                    h["p"].setdefault(car, [None] * n).append(round(o["p"], 4) if o.get("offered") or o["out"] else None)
                 self._dirty = True
 
     def quote(self, mid, user, probs, depth=None):
@@ -452,15 +454,19 @@ class Markets:
                 self._refresh(m)
 
     def _refresh(self, m):
-        """Each outcome's displayed price = the best book's marginal price (pre-fee)."""
+        """Each outcome's displayed price = the best price a maker is offering (pre-fee); offered = someone is.
+        No offers = no price: the house model is never shown as odds."""
         live = set(self.live_cars(m))
         for car, o in m["outcomes"].items():
             o["out"] = car not in live
             if car not in live:
-                o["p"] = 0.0
+                o["p"], o["offered"] = 0.0, False
                 continue
             v = self.quote_view(m, car)
             o["p"] = round(v["mid"], 6)
+            o["offered"] = v["ask"] > 0
+            if o["offered"] and o.get("p0") is None:
+                o["p0"] = o["p"]
 
     def _books(self, m, car, side):
         """Books that can trade car right now."""
@@ -489,10 +495,6 @@ class Markets:
                     mids.append(pi)
                 else:
                     bids.append(pi * (1 - bk["take"]))
-        if not mids:
-            hb = m["books"].get(HOUSE)
-            if hb and hb.get("p"):
-                mids.append(B.prices(hb, live).get(car, 0.0))
         return {"ask": min(1.0, min(asks)) if asks else 0.0, "bid": max(bids) if bids else 0.0,
                 "mid": min(mids) if mids else 0.0}
 

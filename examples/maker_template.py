@@ -1,7 +1,7 @@
 """PITWALL market maker: a starting point.
 
 Upload this on /markets (Maker tab), bond at least 5,000 coins, and set your take. From then on your book quotes
-every market alongside the house and any other makers; each bet fills at whoever offers the best price after fees.
+every market alongside any other makers (the house doesn't quote); each bet fills at whoever offers the best price after fees.
 
 quote(state) returns your chance for each car. state has:
   market, kind ("race" | "pole"), phase ("break" | "quali" | "grid" | "race"), now

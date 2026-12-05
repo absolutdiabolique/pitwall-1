@@ -23,7 +23,7 @@ def test_markets_follow_the_race_day(monkeypatch):
     tmp = tempfile.mkdtemp()
     d = Director(S, tmp, laps_total=3, quali_s=240.0, grid_s=10.0, results_s=30.0)
     S.SIM.director = d
-    mk = MKE.Markets(tmp + "/markets")
+    mk = MKE.Markets(tmp + "/markets", house_quotes=True)     # the house quotes here so there's someone to trade with
     mk.load(users=["sid", "will"])
     monkeypatch.setattr(S, "MARKETS", mk)
     build_teams([("v2_template", "fast"), ("template", "slow"), ("v2_template", "mid")])

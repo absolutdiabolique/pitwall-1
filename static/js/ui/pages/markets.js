@@ -41,8 +41,10 @@ export async function mount(el) {
     render();
   }
 
-  /** Each car's price: the best book's (before its take), as the server last sent it. */
-  const probs = (m) => Object.fromEntries(m.outcomes.map((o) => [o.car, o.p]));
+  /** Each car's price: the best maker's offer (before its take), as the server last sent it. No offer = no price:
+   *  the house model is never shown as odds. */
+  const probs = (m) => Object.fromEntries(m.outcomes.map((o) => [o.car, o.offered || m.status !== "open" ? o.p : null]));
+  const quoted = (m) => m.status !== "open" || m.outcomes.some((o) => o.offered);
 
   // ---------------------------------------------------------------- render (whole page; live() repaints the moving parts)
   function render() {
@@ -75,7 +77,7 @@ export async function mount(el) {
 
   const how = () => `<section class="card mk-how"><ol>
       <li><b>Pick a car.</b> Its price is its chance of winning: 34¢ means 34%. Each share pays 1 coin if that car wins, nothing if it doesn't. Sell any time before the market closes.</li>
-      <li><b>Prices come from market makers.</b> Players run pricing models, lock up coins to back them, and charge a take. Your bet fills at whoever offers the best price after their take. The house quotes too, at ${pct(d.house_take || 0.05)}, but it only backs a little.</li>
+      <li><b>Prices come from market makers, nothing else.</b> Players run pricing models, lock up coins to back them, and charge a take. Your bet fills at whoever offers the best price after their take. No maker on a car = no odds and no bets on it.</li>
       <li><b>Big bets move the price</b> as they fill, and a bet only fills as far as the makers' locked-up coins cover it. A quarter of every take is burned.</li>
     </ol><p class="muted">Everyone started with ${fmtC(d.start)} coins. Under ${fmtC(d.reset_to)}? Reset to ${fmtC(d.reset_to)} whenever you like. Think you can price better? <a href="#" data-a="maker">Become a market maker</a>.</p></section>`;
 
@@ -117,7 +119,8 @@ export async function mount(el) {
 
   function card(m) {
     const kind = m.kind === "race" ? `Race · ${m.info.laps || 50} laps${m.info.type ? " · " + esc(m.info.type) : ""}` : "Qualifying · each team's #1 car";
-    const note = m.status === "closed" ? (m.kind === "race" ? "Trading's closed. Waiting for the result." : "Trading's closed. The grid decides it.") : "";
+    const note = m.status === "closed" ? (m.kind === "race" ? "Trading's closed. Waiting for the result." : "Trading's closed. The grid decides it.")
+      : !quoted(m) ? "No odds yet: nobody is making this market. Bond coins and upload a model to set the prices." : "";
     return `<section class="card mk-card" data-m="${esc(m.id)}">
       <header class="mk-card__h">${status(m)}<h2>${esc(m.title)}</h2><span class="sp"></span><span class="muted mk-vol">${fmtC(m.volume)} coins traded</span></header>
       <div class="mk-card__meta muted">${kind}${note ? ` · <b>${note}</b>` : ""}</div>
@@ -140,7 +143,7 @@ export async function mount(el) {
       if (h && m.status === "open" && (!h.t.length || now - h.t[h.t.length - 1] >= 5)) {   // extend the chart with live points
         const n = h.t.length;
         h.t.push(now);
-        for (const o of m.outcomes) (h.p[o.car] ||= Array(n).fill(null)).push(p[o.car]);
+        for (const o of m.outcomes) (h.p[o.car] ||= Array(n).fill(null)).push(p[o.car] ?? null);
         if (h.t.length > 600) { h.t.shift(); for (const k in h.p) h.p[k].shift(); }
       }
       paintRows(box.querySelector("[data-rows]"), m, p);
@@ -175,13 +178,14 @@ export async function mount(el) {
       const delta = o.p0 != null ? Math.round((pp - o.p0) * 100) : 0;
       const won = m.winner === o.car;
       const series = h && h.p[o.car] ? h.p[o.car].filter((v) => v != null).slice(-80) : [];
-      const out = open && pp <= 0;
+      const none = open && !o.offered && !o.out;
+      const out = open && o.out;
       return `<div class="mk-row${won ? " mk-row--won" : ""}${out ? " mk-row--out" : ""}" style="${C.teamStyle(o.color)}">
         <i class="tick"></i>
         <div class="mk-row__n"><b>${label(o.car)}</b>${mine ? `<small>You: ${mine.sh.toFixed(1)} shares</small>` : out ? `<small>Out of the race</small>` : ""}</div>
         <div class="mk-row__spark">${C.sparkline(series, { w: 72, h: 22, min: 0, area: false })}</div>
-        <div class="mk-row__p"><b>${won ? "Won" : m.status === "settled" ? "—" : chance(pp) + "%"}</b>${delta && m.status !== "settled" ? `<small class="${delta > 0 ? "good" : "bad"}">${delta > 0 ? "▲" : "▼"}${Math.abs(delta)}</small>` : ""}</div>
-        ${open ? `<button class="btn btn--sm mk-buy" data-buy="${esc(o.car)}" data-mid="${esc(m.id)}" ${out ? "disabled" : ""}>Buy ${cents(o.ask || pp)}¢</button>`
+        <div class="mk-row__p"><b>${won ? "Won" : m.status === "settled" || none ? "—" : chance(pp) + "%"}</b>${delta && m.status !== "settled" ? `<small class="${delta > 0 ? "good" : "bad"}">${delta > 0 ? "▲" : "▼"}${Math.abs(delta)}</small>` : ""}</div>
+        ${open ? `<button class="btn btn--sm mk-buy" data-buy="${esc(o.car)}" data-mid="${esc(m.id)}" ${out || none ? "disabled" : ""}>${none ? "No offers" : `Buy ${cents(o.ask || pp)}¢`}</button>`
           : `<span class="mk-row__end">${won ? `<span class="chip chip--good">WINNER</span>` : ""}</span>`}
       </div>`;
     }).join("") + (rows.length > ROWS + 2 ? `<button class="mk-more" data-more="${esc(m.id)}">${all ? "Show fewer" : `Show all ${rows.length} cars`}</button>` : "");

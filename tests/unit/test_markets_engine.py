@@ -23,7 +23,7 @@ P = {"a#1": 0.5, "b#1": 0.3, "c#1": 0.2}
 
 @pytest.fixture
 def mk(tmp_path):
-    m = E.Markets(str(tmp_path / "markets"), clock=Clock())
+    m = E.Markets(str(tmp_path / "markets"), clock=Clock(), house_quotes=True)
     m.load(users=["sid", "will"])
     for u in ("sid", "will"):           # the tests below are written around 1,000-coin wallets
         m.wallet(u)["cash"] = 1000.0
@@ -106,7 +106,7 @@ def test_validation(mk):
 def test_dec_4_replay_house_loses_at_most_its_escrow(tmp_path):
     """Dec 4, 18:00: the model had logan's cars at ~6%; theman put 60k on each and logan#1 won. Then that printed
     ~900k coins. Now the house's book fills until its escrow is at risk and refuses the rest."""
-    m = E.Markets(str(tmp_path / "m"), clock=Clock())
+    m = E.Markets(str(tmp_path / "m"), clock=Clock(), house_quotes=True)
     m.load(users=["theman"])
     m.wallet("theman")["cash"] = 120000
     cars = [{"car": "logan#1", "owner": "logan"}, {"car": "logan#2", "owner": "logan"}] + \
@@ -126,7 +126,7 @@ def test_dec_4_replay_house_loses_at_most_its_escrow(tmp_path):
 
 
 def test_house_daily_cap(tmp_path):
-    m = E.Markets(str(tmp_path / "m"), clock=Clock())
+    m = E.Markets(str(tmp_path / "m"), clock=Clock(), house_quotes=True)
     m.load(users=["sid"])
     escrows = []
     for i in range(8):
@@ -138,6 +138,28 @@ def test_house_daily_cap(tmp_path):
 
 
 # ---------------------------------------------------------------- makers
+def test_by_default_only_makers_set_prices(tmp_path):
+    """The house model is never shown as odds and never takes bets: no maker quoting = no price."""
+    m = E.Markets(str(tmp_path / "m"), clock=Clock())
+    m.load(users=["sid"])
+    m.open("r-win", "race", "r", "?", CARS, P)
+    mk = m.markets["r-win"]
+    assert "house" not in mk["books"]
+    assert all(o["p"] == 0 and not o["offered"] for o in mk["outcomes"].values())
+    assert all(v == [None] for v in mk["hist"]["p"].values())
+    with pytest.raises(E.TradeError, match="no maker"):
+        m.trade("sid", "r-win", "a#1", "buy", coins=10)
+    make_maker(m, "logan", take=0.02)
+    m.attach_makers("r-win")
+    m.quote("r-win", "logan", {"a#1": 0.2, "b#1": 0.5, "c#1": 0.3})
+    o = mk["outcomes"]
+    assert o["b#1"]["p"] == pytest.approx(0.5) and o["b#1"]["offered"] and o["b#1"]["p0"] == pytest.approx(0.5)
+    rec = m.trade("sid", "r-win", "b#1", "buy", coins=10)
+    assert rec["makers"] == {"logan": 10}
+    pub = m.public(mk)
+    assert [b["maker"] for b in pub["books"]] == ["logan"]
+
+
 def test_makers_compete_on_price_and_take(mk):
     make_maker(mk, "logan", take=0.01)
     make_maker(mk, "dxu", take=0.10)

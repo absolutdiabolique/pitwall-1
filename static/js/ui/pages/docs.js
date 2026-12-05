@@ -82,7 +82,7 @@ export function maker(el) {
     <li><b>Your take.</b> Up to 20%, added to your price on every bet (and taken off when a player sells back to you). Three quarters of it is yours; a quarter is burned. Changes apply to the next market.</li>
     <li><b>Prices move with size.</b> Your book is an LMSR anchored on your model: price = your chance, skewed by what you've already sold, with depth <code>b</code> (default 2,000). Bigger depth = prices move less per coin, so you take more risk per bet.</li>
     <li><b>Settlement.</b> When the market settles, winners are paid from the books that sold the shares, and what's left of each escrow plus takings goes back to that maker's bond. A void race refunds bettors from the same books.</li>
-    <li><b>The house</b> quotes every market too, at a 5% take, but it backs at most 2,000 coins a market and 10,000 a day. Beyond that, only makers can take the bet.</li>
+    <li><b>No house odds.</b> Every price on the site is a maker's offer. If nobody is making a market, it shows no odds and takes no bets. The house model's chances are still handed to your script as <code>state["house"]</code>, to use or ignore.</li>
   </ul>
   <h2>Conflicts of interest</h2>
   <ul>

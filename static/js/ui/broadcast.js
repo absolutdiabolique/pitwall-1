@@ -3,7 +3,6 @@
 // and on phones the top-3 strip plus a bottom sheet.
 import { S, on, select, unlock, selectedCar, multiCar, phase, serverNow, myCars } from "../store.js";
 import { want, api } from "../net.js";
-import { loadModels, marketProbs } from "../winprob.js";
 import * as C from "./components.js";
 import { esc, lap, gap as fmtGap, countdown, kmh, pct, tyreName, carParts, carLabel, hhmm, cap, inkFor, at, until } from "../fmt.js";
 import { v3ready } from "../three/boot.js";
@@ -354,13 +353,13 @@ export async function mount(el) {
     paintSoundBtn(mtop.querySelector("[data-snd]"));
   }
 
-  // ---------------------------------------------------------------- win chance (the markets' model, run here)
+  // ---------------------------------------------------------------- win chance: what the market makers are offering
   const oddsEl = $("odds");
-  let mkts = [], models = null, tOdds = 0, lastPh = null;
+  let mkts = [], tOdds = 0, lastPh = null;
   const loadMk = () => api("/api/markets").then((r) => { mkts = r.markets || []; }).catch(() => {});
-  loadModels().then((m) => { models = m; });
   loadMk();
-  const mkIv = setInterval(() => { if (!document.hidden) loadMk(); }, 60000);
+  const mkIv = setInterval(() => { if (!document.hidden && mkts.some((m) => m.status === "open")) loadMk(); }, 5000);
+  const slowIv = setInterval(() => { if (!document.hidden) loadMk(); }, 60000);
   function paintOdds() {
     const s = S.latest, ph = phase(s), now = performance.now();
     if (now - tOdds < 900) return; tOdds = now;
@@ -368,9 +367,8 @@ export async function mount(el) {
     const open = mkts.filter((m) => m.status === "open");
     const m = (ph === "quali" && open.find((x) => x.kind === "pole")) || open.find((x) => x.kind === "race");   // pole during quali
     let html = "";
-    if (m && s && models) {
-      const entries = m.outcomes.map((o) => ({ name: o.car, owner: o.owner, api: o.api }));
-      const p = marketProbs(models, m.kind, ph, s, entries, m.info.ratings, m.info.L);
+    if (m && s) {
+      const p = Object.fromEntries(m.outcomes.filter((o) => o.offered).map((o) => [o.car, o.p]));   // offers only, never the model
       const color = Object.fromEntries(m.outcomes.map((o) => [o.car, o.color]));
       const top = Object.entries(p).sort((a, b) => b[1] - a[1]).slice(0, 3);
       if (top.length) html = `<div class="od__h"><span class="label">${m.kind === "pole" ? "Pole chance" : "Win chance"}</span><span class="chip chip--live">LIVE</span></div>`
@@ -406,7 +404,7 @@ export async function mount(el) {
   tick(); paintSheet();
 
   return () => {
-    release(); subs.forEach((f) => f()); clearInterval(iv); clearInterval(mkIv); banners.clear();
+    release(); subs.forEach((f) => f()); clearInterval(iv); clearInterval(mkIv); clearInterval(slowIv); banners.clear();
     window.removeEventListener("keydown", onKey);
     detachSound(); closeSoundPanel();
     if (v3) v3.set3d(false);
