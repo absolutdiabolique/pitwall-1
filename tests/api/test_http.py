@@ -240,6 +240,34 @@ def test_markets_api(server):
         get(base, "/api/bets")                                  # the v1 pool is gone
 
 
+def test_maker_api(server):
+    base, tmp = server
+    book = get(base, "/api/book")
+    assert book["rules"]["min_bond"] == 5000 and book["makers"] == [] and book["me"] is None
+    code, r = post(base, "/api/maker/bond", {"coins": 10})
+    assert code == 401
+    code, r = post(base, "/api/signup", {"user": "bookie", "password": "correct horse 42"})
+    tok = r["token"]
+    code, r = post(base, "/api/maker/bond", {"coins": 5000}, tok)
+    assert code == 400 and "only have" in r["error"]                # 1000 coins: can't reach the minimum
+    code, r = post(base, "/api/maker/bond", {"coins": 400}, tok)
+    assert code == 200 and r["maker"]["bond"] == 400 and r["wallet"]["cash"] == 600 and r["wallet"]["worth"] == 1000
+    code, r = post(base, "/api/maker/settings", {"take": 0.5}, tok)
+    assert code == 400
+    code, r = post(base, "/api/maker/settings", {"take": 0.03, "depth": 1500}, tok)
+    assert code == 200 and r["maker"]["take"] == 0.03 and not r["maker"]["active"]
+    code, r = post(base, "/api/maker/script", {"code": "def quote(s):\n  return {"}, tok)
+    assert code == 400 and "SyntaxError" in r["error"]
+    req = urllib.request.Request(base + "/api/maker/script", headers={"Authorization": "Bearer " + tok})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        tmpl = json.loads(resp.read())
+    assert tmpl["template"] and "def quote" in tmpl["code"]
+    code, r = post(base, "/api/maker/script", {"code": tmpl["code"]}, tok)
+    assert code == 200 and r["maker"]["script"]
+    code, r = post(base, "/api/maker/unbond", {"coins": "all"}, tok)
+    assert code == 200 and r["maker"]["bond"] == 0 and r["maker"]["unbonding"] == 400
+
+
 def test_site_analytics_intake(server):
     base, tmp = server
     code, r = post(base, "/api/signup", {"user": "watcher", "password": "correct horse 42"})

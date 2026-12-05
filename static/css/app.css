@@ -418,3 +418,16 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
 .snd__sw input:checked + i { background: var(--brand); }
 .snd__sw input:checked + i::after { transform: translateX(16px); }
 .snd__sw input:focus-visible + i { outline: 2px solid var(--text); outline-offset: 2px; }
+/* the Book: makers on each market card, and the maker panel */
+.mk-books { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; font-size: var(--fs-13); padding: 0 var(--s-5) var(--s-2); }
+.mk-books .chip small { margin-left: 4px; }
+.mk-note { font-size: var(--fs-13); margin: 0; padding: var(--s-2) var(--s-4); }
+.mk-maker__cta { padding: 0 var(--s-4) var(--s-4); }
+.mk-maker { display: flex; flex-direction: column; gap: var(--s-3); padding: 0 var(--s-4) var(--s-4); }
+.mk-maker .mk-note { padding: 0; }
+.mk-stats--flat { padding: var(--s-3) 0; background: none; border: 0; gap: var(--s-6); }
+.mk-maker .row { display: flex; gap: var(--s-2); align-items: end; flex-wrap: wrap; }
+.mk-maker .row .input { width: 96px; }
+.mk-maker label.mk-note { display: flex; flex-direction: column; gap: 4px; }
+.mk-code { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; width: 100%; height: 240px; padding: var(--s-2); resize: vertical; white-space: pre; }
+.mk-log { font-size: 11px; max-height: 120px; overflow: auto; white-space: pre-wrap; margin: 0; }

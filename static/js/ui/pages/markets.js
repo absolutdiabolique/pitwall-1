@@ -1,12 +1,12 @@
-// /markets : prediction markets on fake coins. Every car has a live chance of winning (the win model, run
-// right here in the browser on the live state: winprob.js). A share pays 1 coin if its car wins; you buy at
-// the chance + 1¢ and sell at the chance − 1¢ any time until the market closes.
-import { S, on, phase } from "../../store.js";
+// /markets : prediction markets on fake coins, priced by the Book: an open exchange of player market makers (and
+// the house as maker of last resort). A share pays 1 coin if its car wins. Every bet fills at the best price any
+// maker offers after its take; big bets move the price as they fill. Makers upload a quote(state) script, bond
+// coins and can never lose more than the escrow they lock into a market (markets/engine.py).
+import { S, on } from "../../store.js";
 import { api, want } from "../../net.js";
 import * as C from "../components.js";
 import { esc, carParts, at, until } from "../../fmt.js";
 import { page } from "./common.js";
-import { loadModels, marketProbs } from "../../winprob.js";
 import { openLogin } from "../account.js";
 
 const MOBILE = matchMedia("(max-width: 760px)");
@@ -18,22 +18,21 @@ const chance = (p) => (p >= 0.995 && p < 1 ? ">99" : p > 0 && p < 0.005 ? "<1" :
 const label = (car) => { const [o, n] = carParts(car); return `${esc(o)}${n ? ` <span class="muted">${esc(n)}</span>` : ""}`; };
 const plain = (car) => { const [o, n] = carParts(car); return `${o}${n ? " " + n : ""}`; };
 const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago"; };
-const ask = (p, d) => Math.min(1, p + d.spread);
 const r1 = (x) => Math.round(x * 10) / 10;
-const bid = (p, d) => Math.max(0, p - d.spread);
+const pct = (x) => (Math.round(x * 1000) / 10) + "%";
+const outc = (m, car) => m.outcomes.find((o) => o.car === car) || {};
 
 export async function mount(el) {
-  const release = want();               // the live state: the odds are computed from it, here, every second
+  const release = want();               // the live state (the race moves on; prices come from the server's books)
   const main = page(el, `<div class="empty"><div class="skeleton" style="height:16px;width:200px;margin:0 auto"></div></div>`);
-  let d = null, models = null, slip = null, howOpen = localStorage.getItem("pw_mk_how") !== "seen";
+  let d = null, book = null, slip = null, makerOpen = false, howOpen = localStorage.getItem("pw_mk_how") !== "seen";
   const hist = new Map();               // market id -> {t: [], p: {car: []}} (server history + live points)
   const showAll = new Set();
   const subs = [];
-  loadModels().then((m) => { models = m; live(); });
 
   // ---------------------------------------------------------------- data
   async function load() {
-    try { d = await api("/api/markets"); }
+    try { [d, book] = await Promise.all([api("/api/markets"), api("/api/book").catch(() => book)]); }
     catch (e) { if (!d) main.innerHTML = `<div class="empty">Couldn't load the markets: ${esc(e.message)}</div>`; return; }
     await Promise.all(d.markets.filter((m) => !hist.has(m.id)).map(async (m) => {
       try { const full = await api("/api/markets/" + encodeURIComponent(m.id)); hist.set(m.id, full.hist || { t: [], p: {} }); }
@@ -42,22 +41,14 @@ export async function mount(el) {
     render();
   }
 
-  /** Live odds for a market: the model on the live state (same maths as the server), else the server's last price. */
-  function probs(m) {
-    const s = S.latest;
-    if (m.status === "open" && models && s && s.race) {
-      try {
-        const entries = m.outcomes.map((o) => ({ name: o.car, owner: o.owner, api: o.api }));
-        const p = marketProbs(models, m.kind, phase(s), s, entries, m.info.ratings, m.info.L);
-        if (Object.keys(p).length) return Object.fromEntries(m.outcomes.map((o) => [o.car, p[o.car] || 0]));
-      } catch (e) { console.error(e); }
-    }
-    return Object.fromEntries(m.outcomes.map((o) => [o.car, o.p]));
-  }
+  /** Each car's price: the best book's (before its take), as the server last sent it. */
+  const probs = (m) => Object.fromEntries(m.outcomes.map((o) => [o.car, o.p]));
 
   // ---------------------------------------------------------------- render (whole page; live() repaints the moving parts)
   function render() {
     if (!d) return;
+    const keep = main.querySelector("[data-mkr-code]");
+    const code = keep ? keep.value : null;
     const me = S.auth.user, w = d.wallet;
     const rank = me ? d.leaderboard.findIndex((r) => r.user === me) + 1 : 0;
     main.innerHTML = `
@@ -70,19 +61,22 @@ export async function mount(el) {
         <aside class="stack mk-side">
           ${me ? `<section class="card"><h2 class="card__h">Your bets<small>${w && w.open.length ? w.open.length + " open" : ""}</small></h2><div data-mine>${mine()}</div></section>` : ""}
           <section class="card"><h2 class="card__h">Leaderboard<small>net worth</small></h2>${board()}</section>
+          <section class="card" data-makers>${makers()}</section>
           <section class="card"><h2 class="card__h">Latest trades</h2>${trades()}</section>
           ${d.settled.length ? `<section class="card"><h2 class="card__h">Results</h2>${results()}</section>` : ""}
         </aside>
       </div>`;
     live();
     if (slip) paintSlip(!!host.querySelector("[data-sum]"));
+    const ta = main.querySelector("[data-mkr-code]");
+    if (ta) { if (code) ta.value = code; else fillCode(); }
   }
 
   const how = () => `<section class="card mk-how"><ol>
-      <li><b>Pick a car.</b> Its price is the model's live chance of winning: 34¢ means 34%.</li>
-      <li><b>Each share pays 1 coin if that car wins</b>, nothing if it doesn't. Buy at the chance + 1¢, sell any time at the chance − 1¢.</li>
-      <li><b>The odds move with the race</b>: places, gaps, pace, tyres, pit stops, damage, penalties. "Who wins" closes at the chequered flag, pole when qualifying ends.</li>
-    </ol><p class="muted">Everyone started with ${fmtC(d.start)} coins. Under ${fmtC(d.reset_to)}? Reset to ${fmtC(d.reset_to)} whenever you like. Fake coins, real bragging rights.</p></section>`;
+      <li><b>Pick a car.</b> Its price is its chance of winning: 34¢ means 34%. Each share pays 1 coin if that car wins, nothing if it doesn't. Sell any time before the market closes.</li>
+      <li><b>Prices come from market makers.</b> Players run pricing models, lock up coins to back them, and charge a take. Your bet fills at whoever offers the best price after their take. The house quotes too, at ${pct(d.house_take || 0.05)}, but it only backs a little.</li>
+      <li><b>Big bets move the price</b> as they fill, and a bet only fills as far as the makers' locked-up coins cover it. A quarter of every take is burned.</li>
+    </ol><p class="muted">Everyone started with ${fmtC(d.start)} coins. Under ${fmtC(d.reset_to)}? Reset to ${fmtC(d.reset_to)} whenever you like. Think you can price better? <a href="#" data-a="maker">Become a market maker</a>.</p></section>`;
 
   function wallet(w, rank) {
     if (!S.auth.user) return `<div class="card mk-cta"><div><b>Everyone starts with ${fmtC(d.start)} coins.</b><span class="muted">Log in or enter a bot to trade.</span></div>
@@ -104,6 +98,15 @@ export async function mount(el) {
       <span class="muted">${nx ? `${nx.name ? esc(nx.name) : "The next race"}'s markets open ${opens ? `at ${at(opens)} (${until(opens - now)})` : "when its track is revealed"}, ahead of qualifying at ${at(nx.quali_at)}.` : "Racing's done for today. Markets open with tomorrow's first track."}</span></section>`;
   }
 
+  function books(m) {
+    const bs = (m.books || []).filter((b) => b.live || b.maker === "house");
+    if (!bs.length || m.status === "settled" || m.status === "void") {
+      const mp = m.maker_pnl ? Object.entries(m.maker_pnl) : [];
+      return mp.length ? `<div class="mk-books muted">Makers: ${mp.map(([u, v]) => `${esc(u)} <b class="${v >= 0 ? "good" : "bad"}">${v >= 0 ? "+" : "−"}${fmtC(Math.abs(v))}</b>`).join(" · ")}</div>` : "";
+    }
+    return `<div class="mk-books"><span class="muted">Book:</span> ${bs.map((b) => `<span class="chip chip--ghost" title="take ${pct(b.take)} · ${fmtC(b.escrow)} locked · ${fmtC(b.at_risk)} at risk">${b.maker === "house" ? "house" : esc(b.maker)} ${pct(b.take)} <small class="muted">${fmtC(Math.max(0, b.escrow - b.at_risk))} left</small></span>`).join(" ")}</div>`;
+  }
+
   function status(m) {
     if (m.status === "open") return `<span class="chip chip--live">LIVE</span>`;
     if (m.status === "closed") return `<span class="chip chip--ghost">CLOSED</span>`;
@@ -117,6 +120,7 @@ export async function mount(el) {
     return `<section class="card mk-card" data-m="${esc(m.id)}">
       <header class="mk-card__h">${status(m)}<h2>${esc(m.title)}</h2><span class="sp"></span><span class="muted mk-vol">${fmtC(m.volume)} coins traded</span></header>
       <div class="mk-card__meta muted">${kind}${note ? ` · <b>${note}</b>` : ""}</div>
+      ${books(m)}
       <div class="mk-chart" data-chart></div>
       <div class="mk-rows" data-rows></div>
     </section>`;
@@ -147,7 +151,7 @@ export async function mount(el) {
       for (const o of w.open) {
         const m = d.markets.find((x) => x.id === o.market);
         const p = m && m._p ? m._p[o.car] ?? o.p : o.p;
-        o._value = o.shares * (m && m.status === "open" ? bid(p, d) : bid(o.p, d));
+        o._value = m && m.status === "open" ? o.shares * (outc(m, o.car).bid || 0) : o.value;
         o._p = p;
         val += o._value;
       }
@@ -176,7 +180,7 @@ export async function mount(el) {
         <div class="mk-row__n"><b>${label(o.car)}</b>${mine ? `<small>You: ${mine.sh.toFixed(1)} shares</small>` : out ? `<small>Out of the race</small>` : ""}</div>
         <div class="mk-row__spark">${C.sparkline(series, { w: 72, h: 22, min: 0, area: false })}</div>
         <div class="mk-row__p"><b>${won ? "Won" : m.status === "settled" ? "—" : chance(pp) + "%"}</b>${delta && m.status !== "settled" ? `<small class="${delta > 0 ? "good" : "bad"}">${delta > 0 ? "▲" : "▼"}${Math.abs(delta)}</small>` : ""}</div>
-        ${open ? `<button class="btn btn--sm mk-buy" data-buy="${esc(o.car)}" data-mid="${esc(m.id)}" ${out ? "disabled" : ""}>Buy ${cents(ask(pp, d))}¢</button>`
+        ${open ? `<button class="btn btn--sm mk-buy" data-buy="${esc(o.car)}" data-mid="${esc(m.id)}" ${out ? "disabled" : ""}>Buy ${cents(o.ask || pp)}¢</button>`
           : `<span class="mk-row__end">${won ? `<span class="chip chip--good">WINNER</span>` : ""}</span>`}
       </div>`;
     }).join("") + (rows.length > ROWS + 2 ? `<button class="mk-more" data-more="${esc(m.id)}">${all ? "Show fewer" : `Show all ${rows.length} cars`}</button>` : "");
@@ -232,6 +236,68 @@ export async function mount(el) {
     : `<div class="empty mk-small">No trades yet. Be the first.</div>`;
   const results = () => `<ul class="mk-feed">${d.settled.map((m) => `<li>${esc(m.title)}<small>${m.status === "void" ? "void: everyone refunded" : `${esc(plain(m.winner || ""))} ${m.kind === "pole" ? "took pole" : "won"}`}${m.my_pnl != null ? ` · you ${m.my_pnl >= 0 ? "+" : "−"}${fmtC(Math.abs(m.my_pnl))}` : ""}</small></li>`).join("")}</ul>`;
 
+  // ---------------------------------------------------------------- market makers
+  function makers() {
+    if (!book) return `<h2 class="card__h">Market makers</h2><div class="empty mk-small">Loading…</div>`;
+    const r = book.rules, me = book.me, h = book.house;
+    const rows = book.makers.length ? `<ol class="mk-board">${book.makers.slice(0, 8).map((x, i) => `<li class="${x.user === S.auth.user ? "own" : ""}"><span class="mk-board__r">${i + 1}</span><span>${esc(x.user)} <small class="muted">${pct(x.take)}${x.active ? "" : " · off"}</small></span><b class="${x.pnl >= 0 ? "good" : "bad"}">${x.pnl >= 0 ? "+" : "−"}${fmtC(Math.abs(x.pnl))}</b></li>`).join("")}</ol>`
+      : `<div class="empty mk-small">No player makers yet. The house prices every market until someone beats it.</div>`;
+    const house = `<p class="muted mk-note">House: ${h.pnl >= 0 ? "+" : "−"}${fmtC(Math.abs(h.pnl))} so far · ${fmtC(h.burned)} coins burned from takes.</p>`;
+    return `<h2 class="card__h">Market makers<small>profit</small></h2>${rows}${house}
+      ${S.auth.user ? `<div class="mk-maker__cta"><button class="btn btn--sm btn--block" data-a="maker">${me && me.script ? "Your book" : "Become a market maker"}</button></div>` : ""}
+      ${makerOpen && S.auth.user ? makerPanel(me, r) : ""}`;
+  }
+
+  function makerPanel(me, r) {
+    const st = me && me.host;
+    const status = !me || !me.script ? "No model uploaded yet."
+      : st && st.error ? `<span class="bad">Your model is pulled: ${esc(st.error.split("\n").filter(Boolean).pop() || st.error)}</span>`
+      : me.active ? `<span class="good">Quoting${st && st.ms != null ? ` · ${st.ms} ms` : ""}</span>`
+      : me.paused ? "Paused." : `Bond at least ${fmtC(r.min_bond)} coins to start quoting.`;
+    return `<div class="mk-maker">
+      <p class="mk-note">Upload a <code>quote(state)</code> script that returns each car's chance, bond at least <b>${fmtC(r.min_bond)}</b> coins, and set your take (up to ${pct(r.take_cap)}). Each market locks ${pct(r.escrow_share)} of your free bond; you can never lose more than that, and you never quote your own team's cars. <a href="/docs/maker">Maker docs</a></p>
+      <div class="mk-stats mk-stats--flat">
+        <div class="stat"><small>Bonded</small><b>${fmtC(me ? me.bond : 0)}</b></div>
+        <div class="stat"><small>In markets</small><b>${fmtC(me ? me.locked : 0)}</b></div>
+        <div class="stat"><small>Profit</small><b>${fmtC(me ? me.pnl : 0)}</b></div>
+      </div>
+      <p class="mk-note">${status}${me && me.unbonding ? ` · ${fmtC(me.unbonding)} coming back ${at(me.unbond_at)}` : ""}</p>
+      <div class="row"><input class="input" type="number" min="1" placeholder="coins" data-mkr-coins>
+        <button class="btn btn--sm" data-a="bond">Bond</button><button class="btn btn--sm btn--ghost" data-a="unbond">Unbond</button></div>
+      <div class="row"><label class="mk-note">Take % <input class="input" type="number" step="0.5" min="0" max="${r.take_cap * 100}" value="${me ? Math.round(me.take * 1000) / 10 : r.take_cap * 100}" data-mkr-take></label>
+        <label class="mk-note">Depth <input class="input" type="number" step="100" min="200" value="${me ? me.b : r.depth}" data-mkr-depth></label>
+        <button class="btn btn--sm" data-a="mkset">Save</button></div>
+      <textarea class="input mk-code" rows="10" spellcheck="false" data-mkr-code placeholder="Loading your script…"></textarea>
+      <button class="btn btn--primary btn--sm" data-a="mkup">Upload model</button>
+      ${st && st.log && st.log.length ? `<pre class="mk-log">${esc(st.log.slice(-6).join("\n"))}</pre>` : ""}
+    </div>`;
+  }
+
+  async function makerAct(what) {
+    const val = (sel) => { const e = main.querySelector(sel); return e ? e.value : ""; };
+    try {
+      if (what === "bond" || what === "unbond") {
+        const c = val("[data-mkr-coins]");
+        if (!c && what === "bond") throw new Error("Enter how many coins to bond");
+        await api("/api/maker/" + what, { coins: c ? Number(c) : "all" });
+        C.toast(what === "bond" ? `Bonded ${fmtC(Number(c))} coins` : "Unbonding: your coins come back in 24 h");
+      } else if (what === "mkset") {
+        await api("/api/maker/settings", { take: Number(val("[data-mkr-take]")) / 100, depth: Number(val("[data-mkr-depth]")) });
+        C.toast("Saved. New settings apply from the next market.");
+      } else if (what === "mkup") {
+        await api("/api/maker/script", { code: val("[data-mkr-code]") });
+        C.toast("Model uploaded: it starts quoting in a second");
+      }
+      await load();
+    } catch (x) { C.toastErr(x); }
+  }
+
+  async function fillCode() {
+    const ta = main.querySelector("[data-mkr-code]");
+    if (!ta || ta.value) return;
+    try { const r = await api("/api/maker/script"); ta.value = r.code; } catch (x) { ta.placeholder = "Couldn't load: " + x.message; }
+  }
+
   // ---------------------------------------------------------------- bet slip
   const host = document.createElement("div");
   host.className = "mk-slip glass";
@@ -261,15 +327,16 @@ export async function mount(el) {
     const who = plain(slip.car), what = m.kind === "pole" ? "takes pole" : "wins";
     let sum, cta, ok;
     if (slip.side === "buy") {
-      const pr = ask(p, d), sh = pr > 0 ? a / pr : 0;
+      const pr = o.ask || p, sh = pr > 0 ? a / pr : 0;
       ok = a >= 1 && a <= cash + 1e-9 && p > 0 && m.status === "open";
       sum = `<div class="mk-sum__line"><span>Price</span><b>${cents(pr)}¢ a share</b></div>
         <div class="mk-sum__line"><span>You get</span><b>${sh.toFixed(1)} shares</b></div>
         <div class="mk-sum__big">If ${esc(who)} ${what}: <b class="good">${fmtC(sh)} coins</b>${a > 0 ? ` <span class="good">(+${fmtC(sh - a)})</span>` : ""}</div>
-        <div class="mk-sum__line muted"><span>If not</span><span>you lose ${fmtC(a)}</span></div>`;
+        <div class="mk-sum__line muted"><span>If not</span><span>you lose ${fmtC(a)}</span></div>
+        <div class="mk-sum__line muted"><span>Big bets</span><span>pay more per share as they fill</span></div>`;
       cta = a > 0 ? `Buy ${esc(who)} for ${fmtC(a)} coin${a === 1 ? "" : "s"}` : "Enter an amount";
     } else {
-      const pr = bid(p, d), sh = a >= held - 0.05 ? held : Math.min(a, held), get = sh * pr, basis = held ? cost * sh / held : 0;
+      const pr = o.bid || 0, sh = a >= held - 0.05 ? held : Math.min(a, held), get = sh * pr, basis = held ? cost * sh / held : 0;
       ok = sh > 0 && m.status === "open";
       sum = `<div class="mk-sum__line"><span>Price</span><b>${cents(pr)}¢ a share</b></div>
         <div class="mk-sum__big">You get <b>${fmtC(get)} coins</b> now <span class="${get - basis >= 0 ? "good" : "bad"}">(${get - basis >= 0 ? "+" : "−"}${fmtC(Math.abs(get - basis))} on what you paid)</span></div>`;
@@ -294,23 +361,23 @@ export async function mount(el) {
       <div class="mk-sum" data-sum>${sum}</div>
       ${slip.err ? `<p class="err">${esc(slip.err)}</p>` : ""}
       <button class="btn btn--primary btn--block mk-go" data-go ${ok && !slip.busy ? "" : "disabled"}>${slip.busy ? "…" : cta}</button>
-      <p class="mk-slip__foot muted">Prices follow the model's live chance (±1¢) and update every second.</p>`;
+      <p class="mk-slip__foot muted">The best price after each maker's take. Shown for a small bet: you'll see your average price when it fills.</p>`;
   }
 
   async function submit() {
     const m = d.markets.find((x) => x.id === slip.mid);
-    const p = (m._p || {})[slip.car] ?? 0;
     const body = { market: slip.mid, car: slip.car, side: slip.side };
-    if (slip.side === "buy") Object.assign(body, { coins: Number(slip.amount), limit: Math.min(1, ask(p, d) + 0.03) });
+    if (slip.side === "buy") Object.assign(body, { coins: Number(slip.amount) });
     else {
       const held = m.mine && m.mine[slip.car] ? m.mine[slip.car].sh : 0;
-      Object.assign(body, { shares: Number(slip.amount) >= held - 0.05 ? "all" : Number(slip.amount), limit: Math.max(0, bid(p, d) - 0.03) });
+      Object.assign(body, { shares: Number(slip.amount) >= held - 0.05 ? "all" : Number(slip.amount) });
     }
     slip.busy = true; slip.err = ""; paintSlip(true);
     try {
       const r = await api("/api/markets/trade", body);
       const t = r.trade;
-      C.toast(t.side === "buy" ? `Bought ${t.shares.toFixed(1)} shares of ${plain(t.car)} at ${cents(t.price)}¢` : `Sold for ${fmtC(t.coins)} coins`);
+      const part = t.side === "buy" && t.coins < Number(slip.amount) - 0.5 ? ` (only ${fmtC(t.coins)} filled: the makers' books are full)` : "";
+      C.toast(t.side === "buy" ? `Bought ${t.shares.toFixed(1)} shares of ${plain(t.car)} at ${cents(t.price)}¢${part}` : `Sold ${t.shares.toFixed(1)} shares for ${fmtC(t.coins)} coins`);
       closeSlip();
       await load();
     } catch (e) {
@@ -340,6 +407,15 @@ export async function mount(el) {
     if (more) { showAll.has(more.dataset.more) ? showAll.delete(more.dataset.more) : showAll.add(more.dataset.more); return live(); }
     const a = e.target.closest("[data-a]"); if (!a) return;
     if (a.dataset.a === "how") { howOpen = !howOpen; localStorage.setItem("pw_mk_how", "seen"); return render(); }
+    if (a.dataset.a === "maker") {
+      e.preventDefault();
+      if (!S.auth.user) return openLogin(false);
+      makerOpen = !makerOpen;
+      const box = main.querySelector("[data-makers]");
+      if (box) { box.innerHTML = makers(); if (makerOpen) { fillCode(); box.scrollIntoView({ block: "nearest" }); } }
+      return;
+    }
+    if (["bond", "unbond", "mkset", "mkup"].includes(a.dataset.a)) return makerAct(a.dataset.a);
     if (a.dataset.a === "login") return openLogin(false);
     if (a.dataset.a === "signup") return openLogin(true);
     if (a.dataset.a === "reset") {
@@ -350,7 +426,14 @@ export async function mount(el) {
   let t1 = 0;
   subs.push(on("state", () => { const n = performance.now(); if (n - t1 > 900) { t1 = n; live(); } }));
   subs.push(on("auth", () => load()));
-  const iv = setInterval(() => { if (!document.hidden && !(slip && slip.busy)) load(); }, 15000);
+  let lastLoad = 0;
+  const iv = setInterval(() => {     // prices come from the server: every 3 s while a market is open
+    const typing = document.activeElement && main.contains(document.activeElement) && document.activeElement.matches("input, textarea");
+    const every = d && d.markets.some((m) => m.status === "open") ? 3000 : 15000;
+    if (document.hidden || (slip && slip.busy) || typing || performance.now() - lastLoad < every) return;
+    lastLoad = performance.now();
+    load();
+  }, 1000);
   await load();
   return () => { release(); subs.forEach((f) => f()); clearInterval(iv); host.remove(); };
 }

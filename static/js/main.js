@@ -17,6 +17,7 @@ route("/rules", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.rules
 route("/docs/api", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.apiV2 })), { name: "docs" });
 route("/docs/api/v2", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.apiV2 })), { name: "docs" });
 route("/docs/api/v1", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.apiV1 })), { name: "docs" });
+route("/docs/maker", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.maker })), { name: "docs" });
 route("/404", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.notFound })), { name: "404", notFound: true });
 
 // ---------------------------------------------------------------- top bar

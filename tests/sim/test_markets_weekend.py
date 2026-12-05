@@ -54,7 +54,7 @@ def test_markets_follow_the_race_day(monkeypatch):
                 m = mk.markets[rid + "-pole"]
                 fav = max(m["outcomes"].values(), key=lambda o: o["p"])["car"]
                 rec = S.mk_trade("sid", {"market": rid + "-pole", "car": fav, "side": "buy", "coins": 100})
-                assert rec["price"] == pytest.approx(min(1.0, rec["p"] + 0.01))
+                assert rec["price"] >= rec["p"] * (1 + MKE.HOUSE_TAKE) - 1e-3 and list(rec["makers"]) == ["house"]
                 traded.add("pole")
             if d.phase == "race" and "race" not in traded and sim_t > 5:
                 m = mk.markets[rid + "-win"]

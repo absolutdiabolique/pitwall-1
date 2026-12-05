@@ -487,10 +487,11 @@ class Worker:
             self.host.check_hang()
 
 
-def bot_command(path):
+def bot_command(path, runner="runner.py"):
     """macOS: bots run under sandbox-exec (no network, no file writes, can't read your home folder
-    or other people's scripts). Linux (Railway): see bot_popen_extra()."""
-    cmd = [sys.executable, "-u", os.path.join(ROOT, "runner.py"), path]
+    or other people's scripts). Linux (Railway): see bot_popen_extra(). Market makers' scripts run the same way
+    (runner="makerrunner.py")."""
+    cmd = [sys.executable, "-u", os.path.join(ROOT, runner), path]
     if sys.platform == "darwin" and os.path.exists("/usr/bin/sandbox-exec") and os.environ.get("PITWALL_NO_SANDBOX") != "1":
         home = os.path.expanduser("~")
         return ["/usr/bin/sandbox-exec", "-f", SANDBOX, "-D", "HOME=" + home, "-D", "PYHOME=" + sys.base_prefix,
@@ -2261,6 +2262,7 @@ def mk_tick():
                 m["info"]["L"] = L
                 snap = snap if snap is not None else SIM.snapshot()
                 MARKETS.update(mid, mk_probs(m, snap))
+                MARKETS.attach_makers(mid)
             else:
                 MARKETS.close(mid)
         if m["status"] == "closed":
@@ -2310,6 +2312,77 @@ def mk_loop():
             traceback.print_exc()
 
 
+# ---------------- the Book: player market makers (markets/engine.py, markets/hosts.py, makerrunner.py)
+from markets import hosts as MKH
+MAKER_DIR = os.path.join(DATA_DIR, "makers")
+MAKER_HOSTS = {}                # user -> MKH.MakerHost
+MAKER_EVERY = 1.0               # seconds between quote requests
+
+
+def maker_script_path(user):
+    return os.path.join(MAKER_DIR, "%s.py" % user)
+
+
+def maker_host(user):
+    h = MAKER_HOSTS.get(user)
+    if h is None:
+        h = MKH.MakerHost(
+            user, maker_script_path(user), MARKETS, command=lambda path: bot_command(path, "makerrunner.py"),
+            popen_extra=bot_popen_extra, send_code=lambda: bool(_linux_bot_user()), cwd=ROOT,
+            env=lambda: {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
+                         "HOME": "/var/empty", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
+                         "PITWALL_GUARD": "1" if _linux_bot_user() else "0"})
+        MAKER_HOSTS[user] = h
+    return h
+
+
+def deploy_maker(user, code):
+    os.makedirs(MAKER_DIR, exist_ok=True)
+    with open(maker_script_path(user), "w") as f:
+        f.write(code)
+    with MARKETS.lock:
+        MARKETS.maker(user)["script"] = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+        MARKETS.save()
+    maker_host(user).spawn()
+    event("info", "MARKETS: %s is making markets with a new model" % user)
+
+
+def mk_maker_state(m, snap):
+    """What a maker's quote(state) sees: public information only (the same live state the site shows)."""
+    pub = dict(snap)
+    pub["cars"] = [{k: v for k, v in c.items() if k != "liv"} for c in snap.get("cars", [])]
+    out = set(m.get("out", []))
+    return {"market": m["id"], "kind": m["kind"], "phase": (snap.get("race") or {}).get("phase"), "now": time.time(),
+            "cars": [{"car": c, "owner": o.get("owner"), "out": c in out} for c, o in m["outcomes"].items()],
+            "house": dict(m.get("model") or {}), "ratings": (m.get("info") or {}).get("ratings") or {},
+            "snap": pub}
+
+
+def maker_loop():
+    """Ask every maker with a book in an open market for fresh chances, once a second."""
+    while True:
+        time.sleep(MAKER_EVERY)
+        try:
+            MARKETS.tick()
+            with MARKETS.lock:
+                live = [m for m in MARKETS.markets.values() if m["status"] == "open"]
+                jobs = []
+                snap = SIM.snapshot() if live else None
+                for m in live:
+                    state = None
+                    for user, bk in m.get("books", {}).items():
+                        if user == MKE.HOUSE or bk.get("legacy") or not os.path.exists(maker_script_path(user)):
+                            continue
+                        state = state or mk_maker_state(m, snap)
+                        jobs.append((user, m["id"], dict(state, book={
+                            "q": dict(bk["q"]), "cash": round(bk["cash"], 2), "escrow": bk["escrow"],
+                            "take": bk["take"], "depth": bk["b"]})))
+            for user, mid, state in jobs:
+                maker_host(user).ask(mid, state)
+        except Exception:
+            traceback.print_exc()
+
+
 def mk_list(user):
     """GET /api/markets: live and recent markets, your wallet, the leaderboard, recent trades."""
     d = SIM.director
@@ -2327,7 +2400,7 @@ def mk_list(user):
             "next": {"race_id": nxt["race_id"], "quali_at": nxt["quali_at"], "reveal_at": nxt.get("reveal_at"),
                      "type": nxt.get("type"), "name": (meta or {}).get("name")} if nxt else None,
             "phase": d.phase if d is not None else None, "now": SIM.clock(),
-            "start": MKE.START, "reset_to": MKE.RESET_TO, "spread": MKE.SPREAD}
+            "start": MKE.START, "reset_to": MKE.RESET_TO, "house_take": MKE.HOUSE_TAKE}
 
 
 def mk_trade(user, data):
@@ -2343,13 +2416,59 @@ def mk_trade(user, data):
         m = MARKETS.markets.get(mid)
         if not m:
             raise MKE.TradeError("no such market", 404)
-        p = 0.0
         if m["status"] == "open":
-            probs = mk_probs(m)
-            MARKETS.update(mid, probs)
-            p = probs.get(car, 0.0)
-        rec = MARKETS.trade(user, mid, car, side, p, coins=coins, shares=shares, limit=limit)
+            MARKETS.update(mid, mk_probs(m))        # the house book trades at the model's chances right now
+        rec = MARKETS.trade(user, mid, car, side, coins=coins, shares=shares, limit=limit)
     return rec
+
+
+def maker_post(user, what, data):
+    """POST /api/maker/script {code} | bond {coins} | unbond {coins|"all"} | settings {take, depth, share, paused}"""
+    if what == "script":
+        code = data.get("code", "")
+        if not isinstance(code, str) or not code.strip():
+            raise MKE.TradeError("empty script")
+        if len(code) > MAX_CODE:
+            raise MKE.TradeError("script too large (200 KB max)")
+        try:
+            compile(code, "maker.py", "exec")
+        except SyntaxError as e:
+            raise MKE.TradeError("SyntaxError line %s: %s" % (e.lineno, e.msg))
+        if "def quote" not in code:
+            raise MKE.TradeError("a maker script needs a quote(state) function")
+        deploy_maker(user, code)
+    elif what == "bond":
+        try:
+            MARKETS.bond(user, float(data.get("coins")))
+        except (TypeError, ValueError):
+            raise MKE.TradeError("coins must be a number")
+        for m in list(MARKETS.markets.values()):
+            if m["status"] == "open":
+                MARKETS.attach_makers(m["id"])
+    elif what == "unbond":
+        c = data.get("coins", "all")
+        try:
+            MARKETS.unbond(user, c if c == "all" else float(c))
+        except (TypeError, ValueError):
+            raise MKE.TradeError("coins must be a number")
+    elif what == "settings":
+        try:
+            MARKETS.set_maker(user, take=data.get("take"), depth=data.get("depth"), share=data.get("share"),
+                              paused=data.get("paused"))
+        except (TypeError, ValueError):
+            raise MKE.TradeError("settings must be numbers")
+    else:
+        raise MKE.TradeError("no such maker action", 404)
+    return {"ok": True, "maker": maker_status(user), "wallet": MARKETS.portfolio(user)}
+
+
+def maker_status(user):
+    v = MARKETS.maker_view(user)
+    if v is None:
+        return None
+    h = MAKER_HOSTS.get(user)
+    v["host"] = h.status() if h else None
+    return v
 
 
 def set_livery(user, png):
@@ -2890,6 +3009,21 @@ class Handler(BaseHTTPRequestHandler):
                                     "livery": (ACCOUNTS.get(user) or {}).get("livery") if user else None})
         if path == "/api/markets":
             return self._send(200, mk_list(session_user(self)))
+        if path == "/api/book":            # the makers' standings, the house's books and the rules
+            user = session_user(self)
+            out = MARKETS.book_board()
+            out["me"] = maker_status(user) if user else None
+            return self._send(200, out)
+        if path == "/api/maker/script":    # your own maker script (to edit it on the site)
+            user = session_user(self)
+            if not user:
+                return self._send(401, {"error": "log in first"})
+            try:
+                with open(maker_script_path(user)) as f:
+                    return self._send(200, {"code": f.read()})
+            except OSError:
+                with open(os.path.join(ROOT, "examples", "maker_template.py")) as f:
+                    return self._send(200, {"code": f.read(), "template": True})
         if path.startswith("/api/markets/"):
             m = MARKETS.markets.get(path[len("/api/markets/"):])
             if not m:
@@ -3211,6 +3345,11 @@ class Handler(BaseHTTPRequestHandler):
             except MKE.TradeError as e:
                 return self._send(e.status, {"error": str(e)})
             return self._send(200, {"ok": True, "trade": rec, "wallet": MARKETS.portfolio(user)})
+        if path.startswith("/api/maker/"):
+            try:
+                return self._send(200, maker_post(user, path[len("/api/maker/"):], data))
+            except MKE.TradeError as e:
+                return self._send(e.status, {"error": str(e)})
         if path == "/api/wallet/reset":    # back to 100 coins when you're under 100
             try:
                 MARKETS.reset(user)
@@ -3551,6 +3690,7 @@ def main():
     if SIM.director is not None:
         mk_rename(SIM.director.store)
     threading.Thread(target=mk_loop, daemon=True).start()
+    threading.Thread(target=maker_loop, daemon=True).start()
     threading.Thread(target=scan_bots, daemon=True).start()
     threading.Thread(target=recorder, daemon=True).start()
     threading.Thread(target=housekeeping, daemon=True).start()
