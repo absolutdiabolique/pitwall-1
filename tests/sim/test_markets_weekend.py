@@ -23,7 +23,7 @@ def test_markets_follow_the_race_day(monkeypatch):
     tmp = tempfile.mkdtemp()
     d = Director(S, tmp, laps_total=3, quali_s=240.0, grid_s=10.0, results_s=30.0)
     S.SIM.director = d
-    mk = MKE.Markets(tmp + "/markets", house_quotes=True)     # the house quotes here so there's someone to trade with
+    mk = MKE.Markets(tmp + "/markets")
     mk.load(users=["sid", "will"])
     monkeypatch.setattr(S, "MARKETS", mk)
     build_teams([("v2_template", "fast"), ("template", "slow"), ("v2_template", "mid")])
@@ -54,7 +54,7 @@ def test_markets_follow_the_race_day(monkeypatch):
                 m = mk.markets[rid + "-pole"]
                 fav = max(m["outcomes"].values(), key=lambda o: o["p"])["car"]
                 rec = S.mk_trade("sid", {"market": rid + "-pole", "car": fav, "side": "buy", "coins": 100})
-                assert rec["price"] >= rec["p"] * (1 + MKE.HOUSE_TAKE) - 1e-3 and list(rec["makers"]) == ["house"]
+                assert rec["p_after"] > rec["price"] > rec["p"]        # trading moves the price
                 traded.add("pole")
             if d.phase == "race" and "race" not in traded and sim_t > 5:
                 m = mk.markets[rid + "-win"]

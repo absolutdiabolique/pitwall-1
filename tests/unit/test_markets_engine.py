@@ -1,5 +1,6 @@
-"""Markets bookkeeping: the Book (house + player makers), routing, escrow caps, settlement, voids, resets."""
+"""Markets bookkeeping: LMSR market makers (trader-set prices), settlement, voids, resets, transfers, seasons."""
 import json
+import math
 import os
 
 import pytest
@@ -23,7 +24,7 @@ P = {"a#1": 0.5, "b#1": 0.3, "c#1": 0.2}
 
 @pytest.fixture
 def mk(tmp_path):
-    m = E.Markets(str(tmp_path / "markets"), clock=Clock(), house_quotes=True)
+    m = E.Markets(str(tmp_path / "markets"), clock=Clock())
     m.load(users=["sid", "will"])
     for u in ("sid", "will"):           # the tests below are written around 1,000-coin wallets
         m.wallet(u)["cash"] = 1000.0
@@ -31,30 +32,18 @@ def mk(tmp_path):
     return m
 
 
-def total_coins(mk):
-    """Everything players and makers own, plus what is locked in books, minus what the house minted, plus burned."""
-    cash = sum(w["cash"] for w in mk.wallets.values())
-    bonds = sum(m["bond"] + m.get("unbonding", 0.0) for m in mk.makers.values())
-    return cash + bonds
+def cash(mk):
+    return sum(w["cash"] for w in mk.wallets.values())
 
 
-def make_maker(mk, user, coins=20000, take=0.02, depth=2000):
-    mk.wallet(user)["cash"] = coins
-    mk.bond(user, coins)
-    mk.makers[user]["script"] = "maker.py"
-    mk.set_maker(user, take=take, depth=depth)
-
-
-# ---------------------------------------------------------------- pricing
 def test_book_maths():
-    bk = {"p": {"a": 0.5, "b": 0.5}, "q": {}, "b": 100.0, "cash": 0.0, "escrow": 1e9}
+    bk = {"p": {"a": 0.5, "b": 0.5}, "q": {}, "b": 100.0, "cash": 0.0}
     assert BK.prices(bk, ["a", "b"])["a"] == pytest.approx(0.5)
     d = BK.shares_for_coins(0.5, 30.0, 100.0)
     assert BK.cost_of_shares(0.5, d, 100.0) == pytest.approx(30.0)
     BK.apply(bk, "a", d, 30.0)
-    assert BK.prices(bk, ["a", "b"])["a"] > 0.5                    # buying moves the price up
+    assert BK.prices(bk, ["a", "b"])["a"] > 0.5
     assert -BK.cost_of_shares(BK.prices(bk, ["a", "b"])["a"], -d, 100.0) == pytest.approx(30.0)   # path independent
-    assert BK.normalise({"a": 3, "b": 1, "c": "x"}, ["a", "b", "c"])["c"] > 0       # junk -> the floor
     assert BK.shares_for_coins(0.01, 1e6, 100.0) < 1.1e6            # no overflow on huge orders
 
 
@@ -72,20 +61,28 @@ def test_everyone_starts_with_START_and_the_old_pool_is_archived(tmp_path):
     assert again.wallet("sid")["cash"] == 5
 
 
-def test_house_price_includes_its_take_and_moves_with_size(mk):
-    rec = mk.trade("sid", "r1-win", "a#1", "buy", coins=10)
-    assert rec["price"] == pytest.approx(0.5 * (1 + E.HOUSE_TAKE), rel=0.01)
-    big = mk.trade("will", "r1-win", "a#1", "buy", coins=900)
-    assert big["price"] > rec["price"] * 1.05                       # a big order pays up as it fills
-    back = mk.trade("sid", "r1-win", "a#1", "sell", shares="all")
-    assert mk.wallet("sid")["cash"] < 1000 + 5                       # no free round trip
-    assert list(back["makers"]) == ["house"] and back["makers"]["house"] == pytest.approx(back["coins"], abs=0.2)
+def test_opens_at_the_model_odds_and_trading_moves_the_price(mk):
+    o = mk.markets["r1-win"]["outcomes"]
+    assert o["a#1"]["p"] == pytest.approx(0.5) and o["a#1"]["p0"] == pytest.approx(0.5)
+    rec = mk.trade("sid", "r1-win", "b#1", "buy", coins=100)
+    assert rec["price"] > 0.3 and rec["p_after"] > rec["price"] > rec["p"]
+    assert sum(x["p"] for x in o.values()) == pytest.approx(1.0)
+    assert o["a#1"]["p"] < 0.5                                     # the others fall
+    mk.update("r1-win", {"a#1": 0.9, "b#1": 0.05, "c#1": 0.05})   # the model no longer moves prices
+    assert o["b#1"]["p"] == pytest.approx(rec["p_after"], abs=1e-4)
 
 
-def test_limit_price_rejects_a_moved_price(mk):
+def test_net_worth_is_what_you_could_sell_for(mk):
+    mk.trade("sid", "r1-win", "c#1", "buy", coins=500)
+    assert mk.net_worth("sid") == pytest.approx(1000, abs=0.05)    # buying doesn't pump your net worth
+    mk.trade("will", "r1-win", "c#1", "buy", coins=500)            # someone else buying does
+    assert mk.net_worth("sid") > 1000
+
+
+def test_limit_price(mk):
     with pytest.raises(E.TradeError, match="moved"):
-        mk.trade("sid", "r1-win", "a#1", "buy", coins=50, limit=0.5)
-    mk.trade("sid", "r1-win", "a#1", "buy", coins=50, limit=0.6)
+        mk.trade("sid", "r1-win", "a#1", "buy", coins=500, limit=0.5)
+    mk.trade("sid", "r1-win", "a#1", "buy", coins=10, limit=0.52)
 
 
 def test_validation(mk):
@@ -100,13 +97,14 @@ def test_validation(mk):
     mk.update("r1-win", {"a#1": 0.0, "b#1": 0.6, "c#1": 0.4})
     with pytest.raises(E.TradeError, match="can't win"):
         mk.trade("sid", "r1-win", "a#1", "buy", coins=10)            # retired
+    o = mk.markets["r1-win"]["outcomes"]
+    assert o["a#1"]["out"] and o["a#1"]["p"] == 0 and o["b#1"]["p"] + o["c#1"]["p"] == pytest.approx(1)
 
 
-# ---------------------------------------------------------------- the house can't print coins any more
-def test_dec_4_replay_house_loses_at_most_its_escrow(tmp_path):
-    """Dec 4, 18:00: the model had logan's cars at ~6%; theman put 60k on each and logan#1 won. Then that printed
-    ~900k coins. Now the house's book fills until its escrow is at risk and refuses the rest."""
-    m = E.Markets(str(tmp_path / "m"), clock=Clock(), house_quotes=True)
+def test_dec_4_replay_the_house_loses_at_most_b_ln_n(tmp_path):
+    """Dec 4, 18:00: the model had logan's cars at ~6%; theman put 60k on each and logan#1 won. At a fixed price that
+    printed ~900k coins. With an LMSR the price runs away from the bet and the house's loss is capped at b ln n."""
+    m = E.Markets(str(tmp_path / "m"), clock=Clock())
     m.load(users=["theman"])
     m.wallet("theman")["cash"] = 120000
     cars = [{"car": "logan#1", "owner": "logan"}, {"car": "logan#2", "owner": "logan"}] + \
@@ -114,149 +112,20 @@ def test_dec_4_replay_house_loses_at_most_its_escrow(tmp_path):
     probs = {"logan#1": 0.063, "logan#2": 0.066}
     probs.update({"x%d#1" % i: (1 - 0.129) / 10 for i in range(10)})
     m.open("r-win", "race", "r", "Who wins?", cars, probs)
-    before = total_coins(m)
+    before = cash(m)
     a = m.trade("theman", "r-win", "logan#1", "buy", coins=60000)
-    b = m.trade("theman", "r-win", "logan#2", "buy", coins=60000)
-    assert a["coins"] < 60000 and b["coins"] < 60000                 # most of the order didn't fill
+    m.trade("theman", "r-win", "logan#2", "buy", coins=60000)
+    assert a["price"] > 0.5                                          # the price ran away from the bet
     m.close("r-win")
     m.settle("r-win", "logan#1")
-    house_loss = -m.house["pnl"]
-    assert 0 < house_loss <= E.HOUSE_ESCROW + 1e-6
-    assert total_coins(m) + m.house["burned"] - before == pytest.approx(house_loss, abs=0.01)   # what the house lost, no more
+    loss = cash(m) - before
+    assert loss == pytest.approx(-m.house["pnl"], abs=0.01)
+    assert loss <= E.LIQUIDITY * math.log(len(cars)) + 1e-6          # was ~900k at a fixed price
 
 
-def test_house_daily_cap(tmp_path):
-    m = E.Markets(str(tmp_path / "m"), clock=Clock(), house_quotes=True)
-    m.load(users=["sid"])
-    escrows = []
-    for i in range(8):
-        m.open("r%d" % i, "race", "r%d" % i, "?", CARS, P)
-        escrows.append(m.markets["r%d" % i]["books"]["house"]["escrow"])
-    assert sum(escrows) <= E.HOUSE_DAY_CAP + 1e-6 and escrows[-1] == 0
-    with pytest.raises(E.TradeError, match="no maker"):
-        m.trade("sid", "r7", "a#1", "buy", coins=10)
-
-
-# ---------------------------------------------------------------- makers
-def test_by_default_only_makers_set_prices(tmp_path):
-    """The house model is never shown as odds and never takes bets: no maker quoting = no price."""
-    m = E.Markets(str(tmp_path / "m"), clock=Clock())
-    m.load(users=["sid"])
-    m.open("r-win", "race", "r", "?", CARS, P)
-    mk = m.markets["r-win"]
-    assert "house" not in mk["books"]
-    assert all(o["p"] == 0 and not o["offered"] for o in mk["outcomes"].values())
-    assert all(v == [None] for v in mk["hist"]["p"].values())
-    with pytest.raises(E.TradeError, match="no maker"):
-        m.trade("sid", "r-win", "a#1", "buy", coins=10)
-    make_maker(m, "logan", take=0.02)
-    m.attach_makers("r-win")
-    m.quote("r-win", "logan", {"a#1": 0.2, "b#1": 0.5, "c#1": 0.3})
-    o = mk["outcomes"]
-    assert o["b#1"]["p"] == pytest.approx(0.5) and o["b#1"]["offered"] and o["b#1"]["p0"] == pytest.approx(0.5)
-    rec = m.trade("sid", "r-win", "b#1", "buy", coins=10)
-    assert rec["makers"] == {"logan": 10}
-    pub = m.public(mk)
-    assert [b["maker"] for b in pub["books"]] == ["logan"]
-
-
-def test_makers_compete_on_price_and_take(mk):
-    make_maker(mk, "logan", take=0.01)
-    make_maker(mk, "dxu", take=0.10)
-    mk.open("r2-win", "race", "r2", "?", CARS, P)
-    for u in ("logan", "dxu"):
-        mk.quote("r2-win", u, P)
-    rec = mk.trade("sid", "r2-win", "b#1", "buy", coins=20)
-    assert set(rec["makers"]) == {"logan"}                           # cheapest all-in price gets the flow
-    big = mk.trade("will", "r2-win", "b#1", "buy", coins=900)
-    assert "logan" in big["makers"]
-    mk.quote("r2-win", "dxu", {"a#1": 0.6, "b#1": 0.15, "c#1": 0.25})   # dxu thinks b is overpriced
-    rec = mk.trade("sid", "r2-win", "b#1", "buy", coins=20)
-    assert "dxu" in rec["makers"]                                    # a better model wins the trade despite its take
-
-
-def test_a_maker_never_quotes_its_own_cars_and_races_with_a_small_escrow(mk):
-    make_maker(mk, "a", take=0.0)
-    mk.open("r2-win", "race", "r2", "?", CARS, P)
-    mk.quote("r2-win", "a", P)
-    bk = mk.markets["r2-win"]["books"]["a"]
-    assert bk["closed"] == ["a#1"] and bk["escrow"] <= E.RACING_ESCROW
-    rec = mk.trade("sid", "r2-win", "a#1", "buy", coins=20)
-    assert "a" not in rec["makers"]
-
-
-def test_a_maker_can_lose_its_escrow_and_no_more(mk):
-    make_maker(mk, "logan", coins=20000, take=0.0, depth=50000)
-    mk.open("r2-win", "race", "r2", "?", CARS, P)
-    mk.quote("r2-win", "logan", {"a#1": 0.98, "b#1": 0.01, "c#1": 0.01})   # a terrible model
-    mk.markets["r2-win"]["books"]["house"]["escrow"] = 0.0
-    mk.wallet("sid")["cash"] = 50000
-    before = total_coins(mk)
-    mk.trade("sid", "r2-win", "c#1", "buy", coins=50000)
-    esc = mk.markets["r2-win"]["books"]["logan"]["escrow"]
-    mk.close("r2-win")
-    mk.settle("r2-win", "c#1")
-    assert mk.makers["logan"]["bond"] == pytest.approx(20000 - esc, abs=0.05)
-    assert total_coins(mk) == pytest.approx(before, abs=0.05)        # coins moved, none were made
-
-
-def test_coins_are_conserved_with_fees_burned(mk):
-    make_maker(mk, "logan", take=0.10)
-    mk.open("r2-win", "race", "r2", "?", CARS, P)
-    mk.quote("r2-win", "logan", P)
-    mk.markets["r2-win"]["books"]["house"]["escrow"] = 0.0
-    before = total_coins(mk)
-    mk.trade("sid", "r2-win", "a#1", "buy", coins=300)
-    mk.trade("will", "r2-win", "b#1", "buy", coins=200)
-    mk.trade("sid", "r2-win", "a#1", "sell", shares="all")
-    mk.close("r2-win")
-    mk.settle("r2-win", "b#1")
-    assert mk.house["burned"] > 0
-    assert total_coins(mk) + mk.house["burned"] == pytest.approx(before, abs=0.05)
-
-
-def test_stale_or_crashed_makers_are_pulled(mk):
-    make_maker(mk, "logan", take=0.0)
-    mk.open("r2-win", "race", "r2", "?", CARS, P)
-    mk.quote("r2-win", "logan", P)
-    mk.clock.t += E.QUOTE_STALE_S + 1
-    mk.update("r2-win", P)
-    assert not mk.markets["r2-win"]["books"]["logan"]["live"]
-    mk.quote("r2-win", "logan", P)
-    mk.suspend("r2-win", "logan", "quote() raised")
-    assert not mk.markets["r2-win"]["books"]["logan"]["live"]
-    assert "logan" not in mk.trade("sid", "r2-win", "a#1", "buy", coins=10)["makers"]
-
-
-def test_bond_needs_the_minimum_and_unbonding_waits(mk):
-    make_maker(mk, "logan", coins=E.MIN_BOND - 1)
-    mk.open("r2-win", "race", "r2", "?", CARS, P)
-    assert "logan" not in mk.markets["r2-win"]["books"]
-    mk.unbond("logan", "all")
-    assert mk.wallet("logan")["cash"] == 0
-    mk.clock.t += E.UNBOND_WAIT_S + 1
-    mk.tick()
-    assert mk.wallet("logan")["cash"] == pytest.approx(E.MIN_BOND - 1)
-    with pytest.raises(E.TradeError):
-        mk.set_maker("logan", take=0.5)
-
-
-def test_escrow_is_locked_while_a_market_runs(mk):
-    make_maker(mk, "logan", coins=20000)
-    mk.open("r2-win", "race", "r2", "?", CARS, P)
-    locked = mk.makers["logan"]["locked"]
-    assert locked == pytest.approx(20000 * E.ESCROW_SHARE)
-    with pytest.raises(E.TradeError):
-        mk.unbond("logan", 20000)
-    mk.close("r2-win")
-    mk.settle("r2-win", "a#1")
-    assert mk.makers["logan"]["locked"] == 0
-
-
-# ---------------------------------------------------------------- settlement, voids, resets
 def test_settlement_pays_one_coin_per_winning_share(mk):
     b = mk.trade("sid", "r1-win", "b#1", "buy", coins=31)
-    a = mk.trade("will", "r1-win", "a#1", "buy", coins=51)
+    mk.trade("will", "r1-win", "a#1", "buy", coins=51)
     mk.close("r1-win")
     with pytest.raises(E.TradeError, match="closed"):
         mk.trade("sid", "r1-win", "a#1", "buy", coins=10)
@@ -267,7 +136,17 @@ def test_settlement_pays_one_coin_per_winning_share(mk):
     port = mk.portfolio("sid")
     assert port["settled"][0]["won"] and port["settled"][0]["result"] == pytest.approx(b["shares"] - 31, abs=0.01)
     assert mk.settle("r1-win", "a#1") == {}                          # settles once
-    assert a["shares"] > 0
+    assert mk.markets["r1-win"]["house_pnl"] == pytest.approx(31 + 51 - b["shares"], abs=0.01)
+
+
+def test_partial_sell_keeps_profit_and_cost_straight(mk):
+    mk.trade("sid", "r1-win", "a#1", "buy", coins=100)
+    held = mk.markets["r1-win"]["pos"]["sid"]["a#1"]["sh"]
+    mk.trade("will", "r1-win", "a#1", "buy", coins=300)            # the price goes up
+    s = mk.trade("sid", "r1-win", "a#1", "sell", shares=held / 2)
+    assert s["coins"] > 50                                          # sold half at a profit
+    mk.settle("r1-win", "c#1")
+    assert mk.markets["r1-win"]["pnl"]["sid"] == pytest.approx(s["coins"] - 100, abs=0.01)
 
 
 def test_void_refunds_what_is_still_in(mk):
@@ -277,7 +156,6 @@ def test_void_refunds_what_is_still_in(mk):
     assert mk.wallet("sid")["cash"] == pytest.approx(1000)
     assert mk.wallet("will")["cash"] == pytest.approx(1000)
     assert mk.markets["r1-win"]["status"] == "void"
-    assert mk.house["pnl"] == pytest.approx(0, abs=0.01) and mk.house["burned"] == pytest.approx(0, abs=1e-6)
 
 
 def test_reset_to_100_only_when_under_100(mk):
@@ -292,41 +170,55 @@ def test_reset_to_100_only_when_under_100(mk):
     assert mk.wallet("sid")["cash"] == 100
 
 
-def test_history_and_persistence(mk, tmp_path):
-    make_maker(mk, "logan")
+def test_transfers(mk):
+    mk.transfer("sid", "will", 250, users={"sid", "will"})
+    assert mk.wallet("sid")["cash"] == 750 and mk.wallet("will")["cash"] == 1250
+    for args, msg in (((("sid", "nobody", 5)), "no such"), (("sid", "sid", 5), "you"), (("sid", "will", 0.5), "at least"),
+                      (("sid", "will", 5000), "only have"), (("sid", "will", "lots"), "number")):
+        with pytest.raises(E.TradeError, match=msg):
+            mk.transfer(*args, users={"sid", "will"})
+    assert cash(mk) == 2000
+
+
+def test_history_and_persistence(mk):
     mk.clock.t += 5
-    mk.update("r1-win", {"a#1": 0.6, "b#1": 0.3, "c#1": 0.1})
+    mk.update("r1-win")
     mk.clock.t += 11
-    mk.update("r1-win", {"a#1": 0.7, "b#1": 0.2, "c#1": 0.1})
+    mk.trade("sid", "r1-win", "a#1", "buy", coins=100)
+    mk.update("r1-win")
     h = mk.markets["r1-win"]["hist"]
-    assert len(h["t"]) == 2 and h["p"]["a#1"][0] == pytest.approx(0.5, abs=1e-3)
-    mk.trade("sid", "r1-win", "a#1", "buy", coins=10)
+    assert len(h["t"]) == 2 and h["p"]["a#1"][0] == pytest.approx(0.5, abs=1e-3) and h["p"]["a#1"][1] > 0.5
     again = E.Markets(mk.dir, clock=Clock())
     again.load()
     assert again.markets["r1-win"]["pos"]["sid"]["a#1"]["sh"] > 0
-    assert again.makers["logan"]["bond"] == 20000
+    assert again.markets["r1-win"]["outcomes"]["a#1"]["p"] == pytest.approx(mk.markets["r1-win"]["outcomes"]["a#1"]["p"])
     assert os.path.exists(os.path.join(mk.dir, "trades.jsonl"))
 
 
-def test_markets_saved_before_the_book_still_settle(tmp_path):
+def test_older_markets_still_settle(tmp_path):
+    """A fixed-price market and one from the maker-exchange version, both saved before this: both settle."""
     m = E.Markets(str(tmp_path / "m"), clock=Clock())
     m.load(users=["sid"])
-    old = {"id": "o", "kind": "race", "race_id": "o", "title": "?", "status": "closed", "opened_at": 1.0,
-           "closed_at": 2.0, "settled_at": None, "winner": None, "outcomes": {"a#1": {"car": "a#1", "p": 0.5}},
-           "hist": {"t": [], "p": {}}, "pos": {"sid": {"a#1": {"sh": 10.0, "cost": 5.0, "rz": 0.0}}},
-           "volume": 5.0, "trades": 1, "info": {}}
-    m.markets["o"] = old
+    base = {"kind": "race", "title": "?", "status": "closed", "opened_at": 1.0, "closed_at": 2.0, "settled_at": None,
+            "winner": None, "outcomes": {"a#1": {"car": "a#1", "p": 0.5}, "b#1": {"car": "b#1", "p": 0.5}},
+            "hist": {"t": [], "p": {}}, "pos": {"sid": {"a#1": {"sh": 10.0, "cost": 5.0, "rz": 0.0}}},
+            "volume": 5.0, "trades": 1, "info": {}}
+    m.markets["old"] = dict(base, id="old", race_id="old")
+    m.markets["ex"] = dict(base, id="ex", race_id="ex", status="open", books={"house": {
+        "maker": "house", "p": {"a#1": 0.5, "b#1": 0.5}, "q": {"a#1": 10.0}, "cash": 5.0, "escrow": 2000.0,
+        "take": 0.05, "b": 2000.0, "closed": [], "live": True, "t": 0, "paid": {"sid": 5.0}, "fees": 0.0}})
     m.save()
     m2 = E.Markets(str(tmp_path / "m"), clock=Clock())
     m2.load()
-    cash = m2.wallet("sid")["cash"]
-    m2.settle("o", "a#1")
-    assert m2.wallet("sid")["cash"] == pytest.approx(cash + 10)
-    assert m2.house["pnl"] == 0                                    # old losses aren't counted against today's cap
+    c = m2.wallet("sid")["cash"]
+    m2.trade("sid", "ex", "b#1", "buy", coins=10)                  # the exchange-era market keeps trading
+    m2.settle("old", "a#1")
+    m2.close("ex")
+    m2.settle("ex", "a#1")
+    assert m2.wallet("sid")["cash"] == pytest.approx(c + 10 - 10 + 10)
 
 
 def test_season_reset_puts_everyone_on_START_and_keeps_a_hall_of_fame(tmp_path):
-    """A server with season-1 wallets (no "season" key): the next boot resets everyone and remembers the big ones."""
     d = tmp_path / "m"
     d.mkdir()
     (d / "wallets.json").write_text(json.dumps({"v": 1, "users": {
@@ -341,9 +233,8 @@ def test_season_reset_puts_everyone_on_START_and_keeps_a_hall_of_fame(tmp_path):
     m.load(users=["theman", "ronchen", "sid", "will", "newbie"])
     assert {u: w["cash"] for u, w in m.wallets.items()} == {u: E.START for u in ("theman", "ronchen", "sid", "will", "newbie")}
     assert [(h["user"], h["rank"]) for h in m.hall] == [("theman", 1), ("ronchen", 2)]
-    assert m.markets["o"]["status"] == "void" and m.book_board()["hall"][0]["worth"] == 948565
+    assert m.markets["o"]["status"] == "void" and m.board()["hall"][0]["worth"] == 948565
     again = E.Markets(str(d), clock=Clock())
-    again.wallet("sid")
     again.load(users=["sid"])
     assert len(again.hall) == 2 and again.season == E.SEASON          # only once
     assert json.loads((d / "wallets-season1.json").read_text())["users"]["theman"]["cash"] == 948564.9
@@ -351,19 +242,9 @@ def test_season_reset_puts_everyone_on_START_and_keeps_a_hall_of_fame(tmp_path):
 
 def test_late_team_is_added_as_an_outcome(mk):
     mk.set_outcomes("r1-win", CARS + [{"car": "d#1", "owner": "d"}])
-    assert "d#1" in mk.markets["r1-win"]["outcomes"]
-
-
-def test_views(mk):
-    make_maker(mk, "logan")
-    mk.open("r2-win", "race", "r2", "?", CARS, P)
-    mk.quote("r2-win", "logan", P)
-    pub = mk.public(mk.markets["r2-win"], "sid")
-    assert {b["maker"] for b in pub["books"]} == {"house", "logan"}
-    assert all(o["ask"] > o["bid"] for o in pub["outcomes"])
-    board = mk.book_board()
-    assert board["makers"][0]["user"] == "logan" and board["rules"]["take_cap"] == E.TAKE_CAP
-    assert mk.portfolio("logan")["maker"]["active"]
+    o = mk.markets["r1-win"]["outcomes"]
+    assert "d#1" in o and 0 < o["d#1"]["p"] < 0.01 and sum(x["p"] for x in o.values()) == pytest.approx(1, abs=1e-5)
+    mk.trade("sid", "r1-win", "d#1", "buy", coins=10)
 
 
 # ---------------------------------------------------------------- the model's features

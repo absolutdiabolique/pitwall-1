@@ -1,9 +1,9 @@
-// /rules, /docs/api/v2, /docs/api/v1, /docs/maker and the 404 page.
+// /rules, /docs/api/v2, /docs/api/v1 and the 404 page.
 import { page } from "./common.js";
 import { esc } from "../../fmt.js";
 
 const doc = (el, title, lede, body, side = "") => page(el, `<div class="doc">
-  <aside class="doc__nav">${side || `<a href="/rules">Race rules</a><a href="/docs/api/v2">API v2</a><a href="/docs/api/v1">API v1 (legacy)</a><a href="/docs/maker">Market makers</a><a href="/design/">Design system</a>`}</aside>
+  <aside class="doc__nav">${side || `<a href="/rules">Race rules</a><a href="/docs/api/v2">API v2</a><a href="/docs/api/v1">API v1 (legacy)</a><a href="/design/">Design system</a>`}</aside>
   <article class="doc__body"><h1>${title}</h1><p class="lede">${lede}</p>${body}</article></div>`);
 
 export function rules(el) {
@@ -71,51 +71,6 @@ export function apiV2(el) {
     ["GET /api/races", "", "Finished race ids"], ["GET /api/results?race=ID", "", "Classified results and the qualifying grid"], ["GET /api/replay/ID…", "", "Replay index, track, events and 60 s chunks"],
     ["POST /api/my/setup", "{levels, locked}", "Set your car setup in the break"], ["POST /api/my/livery", "PNG body", "Your livery (1024² or 512² PNG, 256 KB max); /api/my/livery/remove takes it off"], ["WS /api/ws?v=3", "binary", "10 Hz positions plus battery, ERS and flags; 1 Hz full state"]])}
   <p>Starter bot: <code>examples/v2_template.py</code> in the repository (the classic template plus battery, a self-driven pit stop, wet-weather tyres and a setup).</p>`);
-}
-
-export function maker(el) {
-  doc(el, "Market makers", "The markets are an open exchange. Anyone can make markets: upload a Python pricing model, lock up coins to back it, and set your take. Every bet fills at the best price any maker offers after its take, so the best-priced models get the bets and the worst ones get picked off.", `
-  <h2>How it works</h2>
-  <ul>
-    <li><b>Your model.</b> A script with <code>quote(state)</code> that returns each car's chance of winning. The server asks it about every open market once a second. It runs in the same sandbox as bots: no network, no files, 100 ms per call.</li>
-    <li><b>Your bond.</b> Bond at least 5,000 coins. Each market that opens locks a slice of your free bond (25% by default) as that market's escrow. <b>You can never lose more than the escrow</b>: a bet that would put more at risk only fills up to that point.</li>
-    <li><b>Your take.</b> Up to 20%, added to your price on every bet (and taken off when a player sells back to you). Three quarters of it is yours; a quarter is burned. Changes apply to the next market.</li>
-    <li><b>Prices move with size.</b> Your book is an LMSR anchored on your model: price = your chance, skewed by what you've already sold, with depth <code>b</code> (default 2,000). Bigger depth = prices move less per coin, so you take more risk per bet.</li>
-    <li><b>Settlement.</b> When the market settles, winners are paid from the books that sold the shares, and what's left of each escrow plus takings goes back to that maker's bond. A void race refunds bettors from the same books.</li>
-    <li><b>No house odds.</b> Every price on the site is a maker's offer. If nobody is making a market, it shows no odds and takes no bets. The house model's chances are still handed to your script as <code>state["house"]</code>, to use or ignore.</li>
-  </ul>
-  <h2>Conflicts of interest</h2>
-  <ul>
-    <li>You never quote your own team's cars.</li>
-    <li>If your team is in the race, you lock at most 1,000 coins into it.</li>
-    <li>Your model only sees public information: the same live state everyone sees on the site.</li>
-    <li>Unbonding takes 24 hours.</li>
-  </ul>
-  <h2>state</h2>
-  ${F([["market, kind, phase, now", "", "Which market (\"race\" or \"pole\") and where the weekend is (break, quali, grid, race)"],
-    ["cars", "[{car, owner, out}]", "The cars in this market; <code>out</code> = retired, can't win"],
-    ["house", "{car: chance}", "The house model's chances right now"],
-    ["snap", "dict", "The live race state, the same one the site gets (cars with laps, gaps, tyres, battery, penalties; race; weather)"],
-    ["ratings", "{owner: form}", "Team form when the market opened"],
-    ["book", "{q, cash, escrow, take, depth}", "Your own book in this market: shares you've sold per car, coins taken in, escrow"]])}
-  <p>Return <code>{car: chance}</code>. Chances are normalised to sum to 1 and clamped to 0.5%–99.5%. A car you leave out can't be bought from you. Optional: <code>depth(state)</code> returns your depth for this quote. If <code>quote()</code> raises, times out or returns junk, your book is pulled until the next good quote.</p>
-  <h2>Starter model</h2>
-  <pre><code>import math
-
-def quote(state):
-    # the house model, flattened (it has been overconfident)
-    logits = {c: 0.7 * math.log(max(p, 1e-4)) for c, p in state["house"].items() if p > 0}
-    top = max(logits.values())
-    ex = {c: math.exp(v - top) for c, v in logits.items()}
-    tot = sum(ex.values())
-    return {c: v / tot for c, v in ex.items()}
-
-def depth(state):
-    return 800 if state["phase"] == "race" else 2000</code></pre>
-  <p>Full version: <code>examples/maker_template.py</code>. Upload it on <a href="/markets">Markets</a> under <b>Market makers</b>.</p>
-  ${F([["GET /api/book", "", "Makers' standings, the house's books and these rules (and your maker account when logged in)"],
-    ["POST /api/maker/script", "{code}", "Upload your model (GET returns it, or the template)"], ["POST /api/maker/bond", "{coins}", "Move coins from your wallet into your bond"],
-    ["POST /api/maker/unbond", "{coins | \"all\"}", "Free bond back to your wallet, 24 h later"], ["POST /api/maker/settings", "{take, depth, share, paused}", "take 0–0.2; depth 200–50,000; share = escrow per market, 0.01–1"]])}`);
 }
 
 export async function apiV1(el) {

@@ -429,5 +429,7 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
 .mk-maker .row { display: flex; gap: var(--s-2); align-items: end; flex-wrap: wrap; }
 .mk-maker .row .input { width: 96px; }
 .mk-maker label.mk-note { display: flex; flex-direction: column; gap: 4px; }
+.mk-send { padding-top: var(--s-3); }
+.mk-send .row .input { flex: 1; width: auto; min-width: 0; }
 .mk-code { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; width: 100%; height: 240px; padding: var(--s-2); resize: vertical; white-space: pre; }
 .mk-log { font-size: 11px; max-height: 120px; overflow: auto; white-space: pre-wrap; margin: 0; }

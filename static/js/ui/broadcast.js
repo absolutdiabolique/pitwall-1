@@ -353,7 +353,7 @@ export async function mount(el) {
     paintSoundBtn(mtop.querySelector("[data-snd]"));
   }
 
-  // ---------------------------------------------------------------- win chance: what the market makers are offering
+  // ---------------------------------------------------------------- win chance: the market's price (set by the traders)
   const oddsEl = $("odds");
   let mkts = [], tOdds = 0, lastPh = null;
   const loadMk = () => api("/api/markets").then((r) => { mkts = r.markets || []; }).catch(() => {});
@@ -368,7 +368,7 @@ export async function mount(el) {
     const m = (ph === "quali" && open.find((x) => x.kind === "pole")) || open.find((x) => x.kind === "race");   // pole during quali
     let html = "";
     if (m && s) {
-      const p = Object.fromEntries(m.outcomes.filter((o) => o.offered).map((o) => [o.car, o.p]));   // offers only, never the model
+      const p = Object.fromEntries(m.outcomes.filter((o) => !o.out).map((o) => [o.car, o.p]));
       const color = Object.fromEntries(m.outcomes.map((o) => [o.car, o.color]));
       const top = Object.entries(p).sort((a, b) => b[1] - a[1]).slice(0, 3);
       if (top.length) html = `<div class="od__h"><span class="label">${m.kind === "pole" ? "Pole chance" : "Win chance"}</span><span class="chip chip--live">LIVE</span></div>`
