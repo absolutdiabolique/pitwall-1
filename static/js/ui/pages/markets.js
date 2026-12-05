@@ -62,6 +62,7 @@ export async function mount(el) {
           ${me ? `<section class="card"><h2 class="card__h">Your bets<small>${w && w.open.length ? w.open.length + " open" : ""}</small></h2><div data-mine>${mine()}</div></section>` : ""}
           <section class="card"><h2 class="card__h">Leaderboard<small>net worth</small></h2>${board()}</section>
           <section class="card" data-makers>${makers()}</section>
+          ${book && book.hall && book.hall.length ? `<section class="card"><h2 class="card__h">Hall of fame<small>season ${book.hall[0].season}</small></h2>${hall()}</section>` : ""}
           <section class="card"><h2 class="card__h">Latest trades</h2>${trades()}</section>
           ${d.settled.length ? `<section class="card"><h2 class="card__h">Results</h2>${results()}</section>` : ""}
         </aside>
@@ -235,6 +236,15 @@ export async function mount(el) {
     ? `<ul class="mk-feed">${d.recent.slice(0, 8).map((t) => `<li><b>${esc(t.user)}</b> ${t.side === "buy" ? "bought" : "sold"} ${t.shares >= 10 ? Math.round(t.shares) : t.shares.toFixed(1)} of ${esc(plain(t.car))} at ${cents(t.price)}¢<small>${ago(t.t)}</small></li>`).join("")}</ul>`
     : `<div class="empty mk-small">No trades yet. Be the first.</div>`;
   const results = () => `<ul class="mk-feed">${d.settled.map((m) => `<li>${esc(m.title)}<small>${m.status === "void" ? "void: everyone refunded" : `${esc(plain(m.winner || ""))} ${m.kind === "pole" ? "took pole" : "won"}`}${m.my_pnl != null ? ` · you ${m.my_pnl >= 0 ? "+" : "−"}${fmtC(Math.abs(m.my_pnl))}` : ""}</small></li>`).join("")}</ul>`;
+
+  const hall = () => {
+    const seasons = [...new Set(book.hall.map((h) => h.season))].sort((a, b) => b - a);
+    return seasons.map((sn) => {
+      const rows = book.hall.filter((h) => h.season === sn).sort((a, b) => a.rank - b.rank);
+      return `<p class="muted mk-note">Season ${sn} ended ${esc(rows[0].ended)}, before the exchange. Everyone restarted on ${fmtC(d.start)}.</p>
+        <ol class="mk-board">${rows.slice(0, 8).map((h) => `<li class="${h.user === S.auth.user ? "own" : ""}"><span class="mk-board__r">${h.rank === 1 ? "🏆" : h.rank}</span><span>${esc(h.user)}</span><b>${fmtC(h.worth)}</b></li>`).join("")}</ol>`;
+    }).join("");
+  };
 
   // ---------------------------------------------------------------- market makers
   function makers() {

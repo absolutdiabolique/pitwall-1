@@ -87,8 +87,8 @@ def test_markets_follow_the_race_day(monkeypatch):
     assert pole["closed_at"] <= win["closed_at"]
     # wallets add up: cash = start - stakes + sales + payouts
     sid_pos = pole["pos"]["sid"]
-    assert mk.wallet("sid")["cash"] == pytest.approx(1000 - 100 + sum(p["sh"] for c, p in sid_pos.items() if c == pole["winner"]), abs=0.01)
-    assert mk.markets[rid + "-win"]["pnl"]["will"] == pytest.approx(mk.wallet("will")["cash"] - 1000, abs=0.01)
+    assert mk.wallet("sid")["cash"] == pytest.approx(MKE.START - 100 + sum(p["sh"] for c, p in sid_pos.items() if c == pole["winner"]), abs=0.01)
+    assert mk.markets[rid + "-win"]["pnl"]["will"] == pytest.approx(mk.wallet("will")["cash"] - MKE.START, abs=0.01)
     with pytest.raises(MKE.TradeError):
         S.mk_trade("sid", {"market": rid + "-win", "car": "fast#1", "side": "buy", "coins": 10})
     lst = S.mk_list("sid")

@@ -25,6 +25,8 @@ P = {"a#1": 0.5, "b#1": 0.3, "c#1": 0.2}
 def mk(tmp_path):
     m = E.Markets(str(tmp_path / "markets"), clock=Clock())
     m.load(users=["sid", "will"])
+    for u in ("sid", "will"):           # the tests below are written around 1,000-coin wallets
+        m.wallet(u)["cash"] = 1000.0
     m.open("r1-win", "race", "r1", "Who wins?", CARS, P)
     return m
 
@@ -56,12 +58,12 @@ def test_book_maths():
     assert BK.shares_for_coins(0.01, 1e6, 100.0) < 1.1e6            # no overflow on huge orders
 
 
-def test_everyone_starts_with_1000_and_the_old_pool_is_archived(tmp_path):
+def test_everyone_starts_with_START_and_the_old_pool_is_archived(tmp_path):
     legacy = tmp_path / "bets.json"
     legacy.write_text(json.dumps({"bal": {"sid": 40}, "races": {}}))
     m = E.Markets(str(tmp_path / "markets"), clock=Clock())
     m.load(users=["sid", "will"], legacy_bets=str(legacy))
-    assert m.wallet("sid")["cash"] == 1000 and m.wallet("will")["cash"] == 1000
+    assert m.wallet("sid")["cash"] == E.START and m.wallet("will")["cash"] == E.START
     assert not legacy.exists() and (tmp_path / "markets" / "bets-v1-archive.json").exists()
     m.wallet("sid")["cash"] = 5
     m.save()
@@ -299,6 +301,30 @@ def test_markets_saved_before_the_book_still_settle(tmp_path):
     m2.settle("o", "a#1")
     assert m2.wallet("sid")["cash"] == pytest.approx(cash + 10)
     assert m2.house["pnl"] == 0                                    # old losses aren't counted against today's cap
+
+
+def test_season_reset_puts_everyone_on_START_and_keeps_a_hall_of_fame(tmp_path):
+    """A server with season-1 wallets (no "season" key): the next boot resets everyone and remembers the big ones."""
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "wallets.json").write_text(json.dumps({"v": 1, "users": {
+        "theman": {"cash": 948564.9, "resets": 0}, "ronchen": {"cash": 906124.2, "resets": 1},
+        "sid": {"cash": 2204.9, "resets": 0}, "will": {"cash": 3.0, "resets": 4}}}))
+    open_market = {"id": "o", "kind": "race", "race_id": "o", "title": "?", "status": "open", "opened_at": 1.0,
+                   "closed_at": None, "settled_at": None, "winner": None, "outcomes": {"a#1": {"car": "a#1", "p": 0.5}},
+                   "hist": {"t": [], "p": {}}, "pos": {"sid": {"a#1": {"sh": 10.0, "cost": 5.0, "rz": 0.0}}},
+                   "volume": 5.0, "trades": 1, "info": {}}
+    (d / "markets.json").write_text(json.dumps({"markets": {"o": open_market}, "recent": []}))
+    m = E.Markets(str(d), clock=Clock())
+    m.load(users=["theman", "ronchen", "sid", "will", "newbie"])
+    assert {u: w["cash"] for u, w in m.wallets.items()} == {u: E.START for u in ("theman", "ronchen", "sid", "will", "newbie")}
+    assert [(h["user"], h["rank"]) for h in m.hall] == [("theman", 1), ("ronchen", 2)]
+    assert m.markets["o"]["status"] == "void" and m.book_board()["hall"][0]["worth"] == 948565
+    again = E.Markets(str(d), clock=Clock())
+    again.wallet("sid")
+    again.load(users=["sid"])
+    assert len(again.hall) == 2 and again.season == E.SEASON          # only once
+    assert json.loads((d / "wallets-season1.json").read_text())["users"]["theman"]["cash"] == 948564.9
 
 
 def test_late_team_is_added_as_an_outcome(mk):

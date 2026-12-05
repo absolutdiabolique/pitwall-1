@@ -26,7 +26,9 @@ import time
 
 from markets import book as B
 
-START = 1000.0          # coins everyone starts with
+START = 10000.0         # coins everyone starts with (season 2 on: the season reset put everyone here)
+SEASON = 2              # bump to reset every wallet to START (the old balances go to the hall of fame)
+HALL_MIN = 10000.0      # a season's balances at least this big are kept in the hall of fame
 RESET_TO = 100.0        # a player whose net worth is under this can reset to it, any time
 MIN_TRADE = 1.0         # coins
 HIST_EVERY = 10.0       # seconds between price-history points
@@ -90,6 +92,8 @@ class Markets:
         self.recent = []        # last trades, newest last (for the ticker)
         self.makers = {}        # user -> maker account (see maker())
         self.house = {"pnl": 0.0, "days": {}, "burned": 0.0, "minted": 0.0}
+        self.hall = []          # [{"season", "user", "worth", "rank", "ended"}]: past seasons' big balances
+        self.season = SEASON
         self._dirty = False
 
     # ------------------------------------------------------------ persistence
@@ -113,9 +117,11 @@ class Markets:
                 if legacy_bets and os.path.exists(legacy_bets):
                     os.replace(legacy_bets, os.path.join(self.dir, "bets-v1-archive.json"))
                 self.wallets = {u: {"cash": START, "resets": 0} for u in users}
-                self.save_fn(self.wallets_path, {"v": 1, "users": self.wallets})
+                self.season = SEASON
+                self.save_fn(self.wallets_path, {"v": 1, "season": SEASON, "users": self.wallets})
             else:
                 self.wallets = w.get("users", {})
+                self.season = w.get("season", 1)
             m = _load_json(self.markets_path, {})
             self.markets = m.get("markets", {})
             self.recent = m.get("recent", [])
@@ -124,6 +130,33 @@ class Markets:
             bk = _load_json(self.book_path, {})
             self.makers = bk.get("makers", {})
             self.house.update(bk.get("house", {}))
+            self.hall = bk.get("hall", [])
+            if self.season < SEASON:
+                self.new_season(users)
+
+    def new_season(self, users=()):
+        """Everyone back to START. Markets still running are void (stakes refunded, then reset anyway), makers'
+        bonds come back, and every balance of at least HALL_MIN goes into the hall of fame for good."""
+        with self.lock:
+            self.save_fn(os.path.join(self.dir, "wallets-season%d.json" % self.season),     # a copy, just in case
+                         {"v": 1, "season": self.season, "users": self.wallets, "makers": self.makers})
+            for mid, m in list(self.markets.items()):
+                if m["status"] in ("open", "closed"):
+                    self.void(mid, "season reset")
+            for user, mk in self.makers.items():
+                mk.update(bond=0.0, locked=0.0, unbonding=0.0, unbond_at=None, pnl=0.0, fees=0.0, markets=0, hist=[])
+            rows = sorted(((u, self.net_worth(u)) for u in self.wallets), key=lambda r: -r[1])
+            when = time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
+            for rank, (u, worth) in enumerate(rows, 1):
+                if worth >= HALL_MIN:
+                    self.hall.append({"season": self.season, "user": u, "worth": round(worth, 0), "rank": rank,
+                                      "ended": when})
+            for u in set(self.wallets) | set(users):
+                self.wallets[u] = {"cash": START, "resets": 0}
+            self.house.update(pnl=0.0, days={}, burned=0.0, minted=0.0)
+            self._log({"t": self.clock(), "season": SEASON, "hall": [h for h in self.hall if h["season"] == self.season]})
+            self.season = SEASON
+            self.save()
 
     def _upgrade(self, m):
         """Markets saved before the Book: the house was the only counterparty, at fixed prices, with no escrow.
@@ -141,14 +174,14 @@ class Markets:
 
     def save(self):
         with self.lock:
-            self.save_fn(self.wallets_path, {"v": 1, "users": self.wallets})
+            self.save_fn(self.wallets_path, {"v": 1, "season": getattr(self, "season", SEASON), "users": self.wallets})
             live = sorted(self.markets.values(), key=lambda m: m["opened_at"])
             for m in live[:-KEEP]:                      # archive old markets: one file each
                 if m["status"] in ("settled", "void"):
                     self.save_fn(os.path.join(self.dir, "%s.json" % m["id"]), m)
                     self.markets.pop(m["id"], None)
             self.save_fn(self.markets_path, {"markets": self.markets, "recent": self.recent[-60:]})
-            self.save_fn(self.book_path, {"makers": self.makers, "house": self.house})
+            self.save_fn(self.book_path, {"makers": self.makers, "house": self.house, "hall": getattr(self, "hall", [])})
             self._dirty = False
 
     def _log(self, rec):
@@ -760,7 +793,7 @@ class Markets:
                                "take": mk["take"], "depth": mk["b"], "pnl": round(mk.get("pnl", 0.0), 2),
                                "fees": round(mk.get("fees", 0.0), 2), "markets": mk.get("markets", 0),
                                "active": bool(mk.get("script")) and not mk.get("paused") and mk["bond"] >= MIN_BOND})
-            return {"makers": sorted(makers, key=lambda r: -r["pnl"]),
+            return {"makers": sorted(makers, key=lambda r: -r["pnl"]), "hall": list(self.hall), "season": self.season,
                     "house": {"pnl": round(self.house["pnl"], 2), "burned": round(self.house["burned"], 2),
                               "minted": round(self.house["minted"], 2),
                               "today": self.house["days"].get(_day(self.clock()), 0.0)},

@@ -214,7 +214,7 @@ def test_upload_during_a_session_is_queued_then_goes_live(tmp_path, monkeypatch)
 def test_markets_api(server):
     base, tmp = server
     lst = get(base, "/api/markets")
-    assert lst["start"] == 1000 and lst["reset_to"] == 100 and lst["wallet"] is None and "leaderboard" in lst
+    assert lst["start"] == 10000 and lst["reset_to"] == 100 and lst["wallet"] is None and "leaderboard" in lst
     code, r = post(base, "/api/markets/trade", {"market": "x", "car": "a#1", "side": "buy", "coins": 10})
     assert code == 401
     code, r = post(base, "/api/signup", {"user": "trader", "password": "correct horse 42"})
@@ -224,17 +224,17 @@ def test_markets_api(server):
     code, r = post(base, "/api/markets/trade", {"market": "nope", "car": "a#1", "side": "buy", "coins": "lots"}, tok)
     assert code == 400, r
     code, r = post(base, "/api/wallet/reset", {}, tok)
-    assert code == 409, r                                       # 1000 coins: nothing to reset
+    assert code == 409, r                                       # 10,000 coins: nothing to reset
     req = urllib.request.Request(base + "/api/portfolio", headers={"Authorization": "Bearer " + tok})
     with urllib.request.urlopen(req, timeout=5) as resp:
         port = json.loads(resp.read())
-    assert port["cash"] == 1000 and port["open"] == [] and not port["can_reset"]
+    assert port["cash"] == 10000 and port["open"] == [] and not port["can_reset"]
     live = [m for m in lst["markets"] if m["status"] == "open"]
     if live:                                                    # a market is open right now: trade on it
         m = live[0]
         car = m["outcomes"][0]["car"]
         code, r = post(base, "/api/markets/trade", {"market": m["id"], "car": car, "side": "buy", "coins": 25, "limit": 1.0}, tok)
-        assert code == 200 and r["wallet"]["cash"] == 975, r
+        assert code == 200 and r["wallet"]["cash"] == 9975, r
         assert get(base, "/api/markets/" + m["id"])["hist"]["t"]
     with pytest.raises(urllib.error.HTTPError):
         get(base, "/api/bets")                                  # the v1 pool is gone
@@ -248,10 +248,10 @@ def test_maker_api(server):
     assert code == 401
     code, r = post(base, "/api/signup", {"user": "bookie", "password": "correct horse 42"})
     tok = r["token"]
-    code, r = post(base, "/api/maker/bond", {"coins": 5000}, tok)
-    assert code == 400 and "only have" in r["error"]                # 1000 coins: can't reach the minimum
+    code, r = post(base, "/api/maker/bond", {"coins": 50000}, tok)
+    assert code == 400 and "only have" in r["error"]
     code, r = post(base, "/api/maker/bond", {"coins": 400}, tok)
-    assert code == 200 and r["maker"]["bond"] == 400 and r["wallet"]["cash"] == 600 and r["wallet"]["worth"] == 1000
+    assert code == 200 and r["maker"]["bond"] == 400 and r["wallet"]["cash"] == 9600 and r["wallet"]["worth"] == 10000
     code, r = post(base, "/api/maker/settings", {"take": 0.5}, tok)
     assert code == 400
     code, r = post(base, "/api/maker/settings", {"take": 0.03, "depth": 1500}, tok)
