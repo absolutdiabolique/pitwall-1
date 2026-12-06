@@ -5,6 +5,7 @@ import { route, startRouter, navigate } from "./router.js";
 import { refreshMe, openLogin, openScript, openSetup, openLivery, openPractice, logout } from "./ui/account.js";
 import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
+import { lockPageZoom } from "./gestures.js";
 import "./track.js";   // site analytics (what people click and watch), see analytics.py
 
 route("/", () => import("./ui/broadcast.js"), { name: "live" });
@@ -123,6 +124,7 @@ on("state", () => { if (S.auth.user && !acct._colored && myCars().length) { acct
 
 // ---------------------------------------------------------------- boot
 paintAcct();
+lockPageZoom();
 startRouter(document.getElementById("view"));
 start().then(refreshMe);
 if (new URLSearchParams(location.search).has("signup")) { history.replaceState(null, "", location.pathname); openLogin(true); }

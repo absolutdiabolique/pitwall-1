@@ -4,6 +4,8 @@
 #stage { position: fixed; inset: 0; z-index: var(--z-scene); background: #0b0e13; }
 #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 #stage canvas[hidden] { display: none; }
+/* on the race page, pinch zooms the map/3D view; a pinch that lands on the HUD must not zoom the whole page instead */
+body[data-route="live"] .topbar, body[data-route="live"] .bc { touch-action: pan-x pan-y; }
 #view { position: relative; z-index: var(--z-overlay); }
 
 .topbar { position: sticky; top: 0; z-index: var(--z-nav); display: flex; align-items: center; gap: var(--s-3);

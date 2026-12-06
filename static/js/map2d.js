@@ -3,6 +3,7 @@
 import { S, on, interpCars, renderTime, select } from "./store.js";
 import { setLidarCar } from "./net.js";
 import { clamp } from "./fmt.js";
+import { gestures } from "./gestures.js";
 
 const TYRE_COL = { soft: "#ff3b3b", medium: "#ffd43b", hard: "#f1f1f1", inter: "#38c96b", wet: "#3d8bff" };
 const HIT_COL = { e: "#3ee6ff", w: "#ffa53e", c: "#ff4fd8", "-": "rgba(255,255,255,0.10)" };
@@ -108,7 +109,7 @@ function fitView() {
   const pad = 40;
   view.z = Math.min((r.width - pad * 2) / (b.maxx - b.minx), (r.height - pad * 2) / (b.maxy - b.miny));
   view.cx = (b.minx + b.maxx) / 2; view.cy = (b.miny + b.maxy) / 2;
-  view.fitted = true;
+  view.fitted = true; view.user = false;
 }
 
 // ------------------------------------------------------------ drawing
@@ -340,33 +341,37 @@ function frame(now) {
   renderScene(ctx, view.z, cars, now, dt, null, false);
 }
 
-// input: drag pans, wheel zooms, click selects, double-click refits
-let drag = null;
-canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy, moved: false }; canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener("pointermove", (e) => {
-  if (!drag) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-  view.cx = drag.cx - dx / view.z; view.cy = drag.cy + dy / view.z;
-});
-canvas.addEventListener("pointerup", (e) => {
-  if (drag && !drag.moved && S.latest) {
+// input: drag pans, wheel or pinch zooms (two fingers also pan), tap selects, double-click/tap refits
+function zoomAt(k, mx, my) {   // (mx, my): screen point relative to the canvas centre that stays put
+  const wx = view.cx + mx / view.z, wy = view.cy - my / view.z;
+  view.z = clamp(view.z * k, 0.08, 30);
+  view.cx = wx - mx / view.z; view.cy = wy + my / view.z;
+  view.user = true;
+}
+gestures(canvas, {
+  drag(dx, dy) { view.cx -= dx / view.z; view.cy += dy / view.z; view.user = true; },
+  pinch(k, x, y, dx, dy) {
+    const r = canvas.getBoundingClientRect();
+    view.cx -= dx / view.z; view.cy += dy / view.z;
+    zoomAt(k, x - r.width / 2, y - r.height / 2);
+  },
+  tap(e) {
+    if (!S.latest) return;
     const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-    let best = null, bd = 22;
+    let best = null, bd = e.pointerType === "touch" ? 34 : 22;   // fingers are fatter than cursors
     for (const c of interpCars(renderTime())) {
       const d = Math.hypot((c.x - view.cx) * view.z + r.width / 2 - mx, -(c.y - view.cy) * view.z + r.height / 2 - my);
       if (d < bd) { bd = d; best = c; }
     }
     if (best) select(best.id, "user");
-  }
-  drag = null;
+  },
 });
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
-  const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left - r.width / 2, my = e.clientY - r.top - r.height / 2;
-  const wx = view.cx + mx / view.z, wy = view.cy - my / view.z;
-  view.z = clamp(view.z * Math.exp(-e.deltaY * 0.0015), 0.08, 30);
-  view.cx = wx - mx / view.z; view.cy = wy + my / view.z;
+  const r = canvas.getBoundingClientRect();
+  zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
 }, { passive: false });
-canvas.addEventListener("dblclick", () => fitView());
-window.addEventListener("resize", () => { if (paths) view.fitted = false; });
+canvas.addEventListener("dblclick", () => { if (paths) fitView(); });
+// refit on resize, but a phone's browser bars sliding in and out must not throw away the user's zoom
+let lastW = innerWidth;
+window.addEventListener("resize", () => { if (paths && (!view.user || innerWidth !== lastW)) view.fitted = false; lastW = innerWidth; });

@@ -19,6 +19,7 @@ import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { S, interpCars, select, emit, on } from "../store.js";
 import { liveryTexture } from "./livery.js";
+import { gestures } from "../gestures.js";
 import { loadNova, novaReady, novaLodArrived, buildNova, novaLod, poseNova, setXray, NOVA } from "./nova.js";
 
 const CAMS = [
@@ -55,26 +56,37 @@ function setCam(k) {
   if (k === "orbit" && v3.cam !== "orbit") smooth = null;
   if (k === "orbit") director.manual = performance.now() + 12000;
   if (k !== v3.cam) { director.until = 0; smooth = null; }
+  if (k !== "orbit") v3.orbit.px = v3.orbit.pz = 0;   // a two-finger slide only lasts while you're orbiting
   if (FIXED.includes(k)) director.shot = k;
   v3.cam = k;
   emit("cam", k);
 }
 
-// orbit: drag rotates, wheel zooms
-let drag = null;
-canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, moved: 0 }; canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener("pointermove", (e) => {
-  if (!drag) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
-  if (drag.moved < 6) return;
-  setCam("orbit");
-  v3.orbit.yaw -= dx * 0.006; v3.orbit.pitch = Math.max(0.04, Math.min(1.5, v3.orbit.pitch + dy * 0.005));
+// orbit: drag rotates, wheel or pinch zooms, two fingers also slide the orbit centre
+const zoomOrbit = (k) => { v3.orbit.dist = Math.max(7, Math.min(3000, v3.orbit.dist * k)); };
+gestures(canvas, {
+  drag(dx, dy, moved) {
+    if (moved < 6) return;
+    setCam("orbit");
+    v3.orbit.yaw -= dx * 0.006; v3.orbit.pitch = Math.max(0.04, Math.min(1.5, v3.orbit.pitch + dy * 0.005));
+  },
+  pinch(k, x, y, dx, dy) {
+    setCam("orbit");
+    director.manual = performance.now() + 12000;
+    zoomOrbit(1 / k);
+    // slide on the ground plane, relative to the way the camera faces; a finger-width moves about a tenth of the view
+    const o = v3.orbit, s = Math.max(v3.orbit.dist, 7) * 0.0025, c = Math.cos(o.yaw), n = Math.sin(o.yaw);
+    o.px = (o.px || 0) + (-dx * n - dy * c) * s;   // the ground follows the fingers
+    o.pz = (o.pz || 0) + (dx * c - dy * n) * s;
+    const lim = (v3.center?.span || 2000) * 0.6;
+    o.px = Math.max(-lim, Math.min(lim, o.px)); o.pz = Math.max(-lim, Math.min(lim, o.pz));
+  },
+  tap: (e) => pick(e),
 });
-canvas.addEventListener("pointerup", (e) => { if (drag && drag.moved < 6) pick(e); drag = null; });
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   setCam("orbit");
-  v3.orbit.dist = Math.max(7, Math.min(3000, v3.orbit.dist * Math.exp(e.deltaY * 0.0012)));
+  zoomOrbit(Math.exp(e.deltaY * 0.0012));
 }, { passive: false });
 
 const ray = new THREE.Raycaster();
@@ -88,7 +100,7 @@ function pick(e) {   // click a car to follow it
     const range = m.g.position.distanceTo(camera.position);
     if (d < Math.max(2.5, range * 0.02) && range < bd) { bd = range; best = id; }
   }
-  if (best != null) { select(best, "user"); director.until = 0; }   // locks the camera on it (see runDirector)
+  if (best != null) { select(best, "user"); director.until = 0; v3.orbit.px = v3.orbit.pz = 0; }   // locks the camera on it (see runDirector)
 }
 
 // ---------------------------------------------------------- textures (procedural, cached)
@@ -1484,7 +1496,7 @@ function place(c, dt) {
       break;
     }
     default: {
-      const o = v3.orbit, ctr = pos || new THREE.Vector3(v3.center.cx, 0, -v3.center.cy), d = pos ? o.dist : Math.max(o.dist, v3.center.span * 0.8);
+      const o = v3.orbit, ctr = (pos ? pos.clone() : new THREE.Vector3(v3.center.cx, 0, -v3.center.cy)).add(tmp.set(o.px || 0, 0, o.pz || 0)), d = pos ? o.dist : Math.max(o.dist, v3.center.span * 0.8);
       want = new THREE.Vector3(ctr.x + d * Math.cos(o.pitch) * Math.cos(o.yaw), d * Math.sin(o.pitch), ctr.z + d * Math.cos(o.pitch) * Math.sin(o.yaw));
       target = ctr.clone().add(tmp.set(0, 0.6, 0)); fov = 50;
     }
