@@ -505,7 +505,12 @@ class Director:
         if not st:
             return
         down = now - st.get("saved_at", 0)
-        self.last_nominal = st.get("last_nominal") or (st.get("slot") or {}).get("nominal") or (st.get("slot") or {}).get("quali_at")
+        sl0 = st.get("slot") or {}
+        self.last_nominal = st.get("last_nominal")
+        if sl0 and st.get("phase") in ("quali", "grid", "race"):     # this slot has started: the next one is after it
+            self.last_nominal = sl0.get("nominal", sl0.get("quali_at"))
+        elif sl0 and st.get("phase") in ("break", "overnight"):      # revealed but not started: it is still the next one
+            self.last_nominal = min(self.last_nominal or 1e18, sl0.get("nominal", sl0.get("quali_at")) - 1)
         slot = st.get("slot")
         ann = st.get("announced")
         if ann:   # already published: don't announce it twice (the Track itself is rebuilt from its pregen file)
