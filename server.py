@@ -4126,6 +4126,8 @@ def main():
             if os.environ.get("PITWALL_SHIFT_FROM") and os.environ.get("PITWALL_SHIFT_MIN"):   # race control delay
                 SIM.director.schedule = SCHED.ShiftedSchedule(SIM.director.schedule, parse_when(os.environ["PITWALL_SHIFT_FROM"]),
                                                               60.0 * float(os.environ["PITWALL_SHIFT_MIN"]))
+            if os.environ.get("PITWALL_BREAKS", "0") != "1" and not demo:   # sessions run back to back, no breaks
+                SIM.director.schedule = SCHED.BackToBack(SIM.director.schedule, SIM.director)
             SIM.director.restore(load_json(os.path.join(DATA_DIR, "director.json"), {}))
         today = SCHED.local_date(time.time())
         for d in (today, today + __import__("datetime").timedelta(days=1)):

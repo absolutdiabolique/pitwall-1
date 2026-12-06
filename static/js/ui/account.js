@@ -176,7 +176,7 @@ export async function openSetup() {
     <div class="modal__h"><h2>Car setup</h2><span class="muted" data-cost></span></div>
     ${KEYS.map(([k, n]) => `<label class="slider"><span>${n}</span><input type="range" min="0" max="10" step="1" name="${k}" value="${lv[k]}" style="--fill:${lv[k] * 10}%" aria-label="${n}"><b>${lv[k]}</b></label>`).join("")}
     <label class="field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="locked"> Lock this setup (your bot's setup() is ignored)</label>
-    <p class="muted" style="margin:0;font-size:13px">Changes apply in the break and lock when qualifying starts. API v1 bots always run the neutral setup.</p>
+    <p class="muted" style="margin:0;font-size:13px">Changes apply before the next qualifying and lock when it starts. API v1 bots always run the neutral setup.</p>
     <p class="err" hidden></p>
     <div class="modal__actions"><button class="btn btn--ghost" data-close>Cancel</button><button class="btn btn--team" data-save>Save setup</button></div></div>`, { label: "Car setup" });
   const costEl = m.el.querySelector("[data-cost]"), save = m.el.querySelector("[data-save]");

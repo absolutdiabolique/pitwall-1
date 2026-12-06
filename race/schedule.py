@@ -176,3 +176,84 @@ class ShiftedSchedule:
 
     def is_overnight(self, now):
         return self.base.is_overnight(now if now < self.from_t else now - self.shift_s)
+
+
+class BackToBack:
+    """No breaks: each session starts as soon as the one before it is over (results, then the next qualifying
+    `gap_s` later). The day's slots and track types come from `base`; their times become estimates, worked out
+    from where the director is now. Every slot is raced in order, even if that runs ahead of the base times.
+    Each slot keeps its base time as "nominal". PITWALL_BREAKS=1 turns this off."""
+    RACE_EST_S = 55 * 60
+
+    def __init__(self, base, director, gap_s=60.0):
+        self.base, self.d, self.gap_s = base, director, gap_s
+
+    def _cycle(self):
+        d = self.d
+        return d.quali_s + d.grid_s + self.RACE_EST_S + d.results_s + self.gap_s
+
+    def _anchor(self, now):
+        """(nominal time of the slot the director is on or last ran, when the next one can start its qualifying)."""
+        d = self.d
+        sl = d.slot
+        end = now
+        if sl:
+            nom = sl.get("nominal", sl["quali_at"])
+            if d.phase == "quali":
+                end = d.t_phase + d.quali_s + d.grid_s + self.RACE_EST_S + d.results_s
+            elif d.phase == "grid":
+                end = (d.S.SIM.start_at or now) + self.RACE_EST_S + d.results_s
+            elif d.phase == "race":
+                end = max(d.t_phase + self.RACE_EST_S, now) + d.results_s
+            elif d.phase == "results":
+                end = d.t_phase + d.results_s
+            else:                                   # break: this slot's qualifying is coming up
+                end = max(sl["quali_at"], now) + self._cycle() - self.gap_s
+            return nom, max(end, now) + self.gap_s
+        if d.phase == "results":
+            end = d.t_phase + d.results_s
+        elif d.phase == "break" and now - d.t_phase < 600:   # just after the results: a fixed time, not a moving one
+            end = d.t_phase
+        else:                                                # a restart or a fresh start: give the bots a minute
+            end = now
+        return getattr(d, "last_nominal", None), max(now, end + self.gap_s)
+
+    def _upcoming(self, now, upto):
+        """Base slots after the anchor, with estimated times, until one's nominal date passes `upto`."""
+        nom, t = self._anchor(now)
+        start = local_date(nom if nom else now)
+        out = []
+        for k in range(4):
+            for s in self.base.day(start + dt.timedelta(days=k)):
+                if nom is not None and s["quali_at"] <= nom:
+                    continue
+                if nom is None and s["quali_at"] + self._cycle() < now and not out:
+                    continue                        # fresh start: skip slots long gone
+                out.append(dict(s, nominal=s["quali_at"], quali_at=t, reveal_at=t - self._cycle() + self.d.quali_s + self.d.grid_s))
+                t += self._cycle()
+            if start + dt.timedelta(days=k) >= upto:
+                break
+        return out
+
+    def day(self, date=None):
+        now = self.d.S.SIM.clock()
+        date = date or local_date(now)
+        up = {s["race_id"]: s for s in self._upcoming(now, date)}
+        cur = self.d.slot
+        rows = []
+        for s in self.base.day(date):
+            if cur and s["race_id"] == cur["race_id"]:
+                rows.append(cur)
+            else:
+                rows.append(up.get(s["race_id"], s))
+        return sorted(rows, key=lambda s: s["quali_at"])
+
+    def next_slot(self, now):
+        cur = self.d.slot
+        if cur and cur["quali_at"] > now:
+            return cur
+        up = self._upcoming(now, local_date(now) + dt.timedelta(days=2))
+        return up[0] if up else None
+
+    def is_overnight(self, now):
+        return self.base.is_overnight(now)

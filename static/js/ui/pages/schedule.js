@@ -1,4 +1,4 @@
-// /schedule : today's nine races, the live one, the next countdown and the season so far.
+// /schedule : today's races, the live one, the next countdown and the season so far.
 import { S, on, phase, serverNow } from "../../store.js";
 import { getData, want } from "../../net.js";
 import * as C from "../components.js";
@@ -43,7 +43,7 @@ export async function mount(el) {
             .map(([t, at, on = at <= now]) => `<span class="dot${on ? " dot--on" : ""}"></span><span class="${on ? "past" : ""}">${t}</span><span class="t">${clockAt(at)}</span>`).join("")}
         </div>
         ${S.auth.user ? `<button class="btn btn--primary" data-setup>Edit setup for race ${races.indexOf(next) + 1}</button>` : `<a class="btn btn--primary" href="/rules">Enter a bot</a>`}
-        <div class="note">Setup changes are open in the break and lock when qualifying starts. Scripts can be deployed any time, mid-race too: the new one takes over your cars on the next tick.</div></aside>`
+        <div class="note">Setup changes are open until qualifying starts. Scripts can be deployed any time, mid-race too: the new one takes over your cars on the next tick.</div></aside>`
       : `<aside class="card card--pad nextrace"><span class="label">Next race</span><b style="font-size:20px">Tomorrow morning</b><span class="muted">The day's schedule is published at midnight.</span></aside>`;
     const cards = races.map((r, i) => {
       const res = results[r.race_id], live = r.race_id === liveId, isNext = next && r.race_id === next.race_id;
@@ -63,7 +63,7 @@ export async function mount(el) {
     }).join("");
     const cons = season && season.constructors ? season.constructors.slice(0, 3) : [];
     main.innerHTML = `<section class="hero">${hero}${nextCard}</section>
-      <section class="sec"><div class="sech"><h2>Today</h2><span class="muted">${races.length} races, ${races.length ? at(races[0].quali_at) + " to " + at(races[races.length - 1].quali_at, true) : ""} · each track is revealed 25 minutes before its qualifying</span>${sampleNote(sample)}</div>
+      <section class="sec"><div class="sech"><h2>Today</h2><span class="muted">${races.length} races, ${races.length ? at(races[0].quali_at) + " to " + at(races[races.length - 1].quali_at, true) : ""} · races run back to back, so times are estimates; each track is revealed when the race before it starts</span>${sampleNote(sample)}</div>
         <div class="sched">${cards || '<div class="empty">No races scheduled today.</div>'}</div></section>
       ${cons.length ? `<section class="sec"><div class="sech"><h2>${esc(seasonName(season.season))}</h2><span class="muted">after ${(season.races || []).length} races</span><span class="sp"></span><a href="/standings">Full standings</a></div>
         <div class="season">${cons.map((t) => `<a class="sc2 card" href="/team/${encodeURIComponent(t.name)}" style="${C.teamStyle(teamColor(t.name))}"><span class="sc2__pos">${t.pos}</span><i class="tick tick--lg"></i><span class="sc2__nm">${esc(t.name)}</span><span class="sc2__pts">${t.points}<small>pts</small></span></a>`).join("")}</div></section>` : ""}`;

@@ -359,6 +359,7 @@ class Director:
             self.phase = "quali"
             self.t_phase = sim.clock()
             self.quali, self.lap_bad, self.quali_end = {}, {}, None
+            self.last_nominal = self.slot.get("nominal", self.slot["quali_at"])   # back-to-back: the next slot is the one after this
             sim.rules = "race"
             sim.phase = "quali"
             from race.weather import Weather   # one weather script for the session: quali + race
@@ -484,7 +485,7 @@ class Director:
     def state(self):
         sim = self.S.SIM
         st = {"phase": self.phase, "slot": self.slot, "revealed": self.revealed, "announced": self.announced, "t_phase": self.t_phase,
-              "quali": self.quali, "laps_total": self.laps_total}
+              "quali": self.quali, "laps_total": self.laps_total, "last_nominal": getattr(self, "last_nominal", None)}
         if self.phase == "race":
             st.update(race_elapsed=sim.t - (self.race_t0 or 0.0), finish=self.finish, finish_laps=self.finish_laps,
                       fastest=list(self.fastest),
@@ -504,6 +505,7 @@ class Director:
         if not st:
             return
         down = now - st.get("saved_at", 0)
+        self.last_nominal = st.get("last_nominal") or (st.get("slot") or {}).get("nominal") or (st.get("slot") or {}).get("quali_at")
         slot = st.get("slot")
         ann = st.get("announced")
         if ann:   # already published: don't announce it twice (the Track itself is rebuilt from its pregen file)
