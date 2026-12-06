@@ -13,7 +13,9 @@ lap counts are all-time totals, per car and per team. Restarting the server resu
 2. Click **My script**. It opens a working starter bot ([`examples/template.py`](examples/template.py)).
    Tweak it, then hit **Deploy** (or ⌘S). Or use **Upload .py** to send a file from your computer.
 3. Your 2 cars leave the pits on your first deploy. Every deploy after that hot-swaps the code on all of
-   them; laps, positions and tyres carry over. `state["me"]["car_number"]` (1–2) lets one script give each
+   them, in qualifying and mid-race too; laps, positions, tyres, battery and API v2 memory carry over. The new
+   script first loads in its own sandbox and drives one tick of the live race: if it fails to load, crashes,
+   or takes over 8 s, the deploy is rejected with the error and your old script keeps driving. `state["me"]["car_number"]` (1–2) lets one script give each
    car a different job, and `teammate` marks your other cars in `state["cars"]`.
 4. Click your car to see its telemetry, onboard camera, lidar and your `print()` output.
    Only you can see your own logs and code.

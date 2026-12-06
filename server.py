@@ -13,6 +13,7 @@ import json
 import math
 import secrets
 import os
+import queue
 import random
 import re
 import select
@@ -58,7 +59,7 @@ SLOTS_FILE = os.path.join(DATA_DIR, "slots.json")   # each car's permanent (rand
 REPLAY_DIR = os.path.join(DATA_DIR, "replay")      # full race recording: telemetry frames, events, cars, track
 SCRIPT_ARCHIVE = os.path.join(DATA_DIR, "scripts")  # every version of every uploaded bot script
 LIVE_FILE = os.path.join(DATA_DIR, "live.json")   # car positions, so a restart resumes mid-race
-QUEUE_DIR = os.path.join(DATA_DIR, "queued")         # scripts uploaded during a session: go live in the break
+QUEUE_DIR = os.path.join(DATA_DIR, "queued")         # new teams that upload during a session: they join in the break
 MEM_DIR = os.path.join(DATA_DIR, "memory")        # API v2 bots' state["mem"] / state["team"], per player
 PORT = int(os.environ.get("PORT", "8765"))
 # Practice: a second copy of this server, started by the race server as its own process (so it can never touch
@@ -252,6 +253,36 @@ HOSTS = {}                       # (owner, script path) -> BotHost
 HOSTS_LOCK = threading.Lock()
 
 
+def popen_bot(path):
+    """Start a sandboxed bot process for the script at `path` (it waits for its init line)."""
+    return subprocess.Popen(
+        bot_command(path),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=ROOT, text=True, bufsize=1,
+        env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
+             "HOME": "/var/empty", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
+             "PITWALL_GUARD": "1" if _linux_bot_user() else "0"},
+        **bot_popen_extra())
+
+
+def _pump(stream, q):
+    """Copy a pipe into a queue (None at EOF), so a hot-swap trial and then the live host can read it in turn."""
+    try:
+        for line in stream:
+            q.put(line)
+    except (OSError, ValueError):
+        pass
+    q.put(None)
+
+
+def _drain(q):
+    while True:
+        line = q.get()
+        if line is None:
+            return
+        yield line
+
+
 class BotHost:
     def __init__(self, key):
         self.key = key
@@ -284,28 +315,12 @@ class BotHost:
             with w.lock:
                 w.error, w.log = None, []
         try:
-            self.proc = subprocess.Popen(
-                bot_command(self.path),
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                cwd=ROOT, text=True, bufsize=1,
-                env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
-                     "HOME": "/var/empty", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
-                     "PITWALL_GUARD": "1" if _linux_bot_user() else "0"},
-                **bot_popen_extra())
+            self.proc = popen_bot(self.path)
         except Exception as e:
             for w in ws:
                 w.error = "failed to start: %s" % e
             return
-        if self.memory is None:
-            self.memory = load_json(os.path.join(MEM_DIR, "%s.json" % self.owner), {"mem": {}, "team": {}})
-        init = {"type": "init", "track": GEOM, "params": P, "tyres": {k: {"grip": v[0], "wear_rate": v[1]} for k, v in TYRES.items()},
-                "cars": [{"car_id": w.car.id, "name": w.car.name} for w in ws],
-                "car_id": ws[0].car.id, "name": ws[0].car.name,
-                "mem": {str(w.car.id): self.memory.get("mem", {}).get(w.car.name, {}) for w in ws},
-                "team": self.memory.get("team", {})}
-        d = SIM.director
-        if d is not None and d.phase in ("break", "overnight") and d.setup_ctx():
-            init["setup_ctx"] = d.setup_ctx()
+        init = self.init_msg()
         if _linux_bot_user():   # the bot user can't read the data volume, so send the code itself
             try:
                 with open(self.path) as f:
@@ -319,11 +334,43 @@ class BotHost:
             for w in ws:
                 w.error = "init failed: %s" % e
         self.alive = True
-        threading.Thread(target=self._reader, args=(self.proc, gen), daemon=True).start()
-        threading.Thread(target=self._stderr, args=(self.proc, gen), daemon=True).start()
+        self._listen(self.proc.stdout, self.proc.stderr, gen)
 
-    def _reader(self, proc, gen):
-        for line in proc.stdout:
+    def init_msg(self):
+        """The init line a fresh bot process gets: track, params, this team's cars and their saved memory."""
+        ws = list(self.workers.values())
+        if self.memory is None:
+            self.memory = load_json(os.path.join(MEM_DIR, "%s.json" % self.owner), {"mem": {}, "team": {}})
+        init = {"type": "init", "track": GEOM, "params": P, "tyres": {k: {"grip": v[0], "wear_rate": v[1]} for k, v in TYRES.items()},
+                "cars": [{"car_id": w.car.id, "name": w.car.name} for w in ws],
+                "car_id": ws[0].car.id, "name": ws[0].car.name,
+                "mem": {str(w.car.id): self.memory.get("mem", {}).get(w.car.name, {}) for w in ws},
+                "team": self.memory.get("team", {})}
+        d = SIM.director
+        if d is not None and d.phase in ("break", "overnight") and d.setup_ctx():
+            init["setup_ctx"] = d.setup_ctx()
+        return init
+
+    def _listen(self, out_lines, err_lines, gen):
+        threading.Thread(target=self._reader, args=(out_lines, gen), daemon=True).start()
+        threading.Thread(target=self._stderr, args=(err_lines, gen), daemon=True).start()
+
+    def adopt(self, proc, out_q, err_q, api, log):
+        """Hot swap: a process that already loaded the team's new script (and drove one trial tick) takes over
+        from the running one between two control ticks. Called under SIM.lock. The cars keep every bit of state."""
+        self.kill()                 # the old script stops here; its late replies are dropped (gen changes)
+        self.gen += 1
+        self.proc, self.api = proc, api
+        self.dirty, self.alive = False, True
+        self.busy_since = self.retry_at = None
+        self.backoff = 0.0
+        for w in list(self.workers.values()):
+            with w.lock:
+                w.error, w.log = None, list(log)[-12:]
+        self._listen(_drain(out_q), _drain(err_q), self.gen)
+
+    def _reader(self, lines, gen):
+        for line in lines:
             if gen != self.gen:
                 return
             try:
@@ -388,8 +435,8 @@ class BotHost:
             except Exception:
                 pass
 
-    def _stderr(self, proc, gen):
-        for line in proc.stderr:
+    def _stderr(self, lines, gen):
+        for line in lines:
             if gen != self.gen:
                 return
             for w in list(self.workers.values()):
@@ -2561,6 +2608,104 @@ def deploy_script(user, code):
     SIM.add_team(user, fp)   # tops the team up to CARS_PER_PLAYER (no-op once they have all of them)
 
 
+SWAP_TRIAL_S = 8.0     # a mid-session deploy gets this long to load and drive one tick of the live race
+SWAP_BUSY = set()      # players whose new script is being tried right now (one at a time each)
+SWAP_LOCK = threading.Lock()
+
+
+class SwapRejected(Exception):
+    """The new script failed its trial (didn't load, or crashed on the live race): the old one keeps driving."""
+
+
+def hot_swap(user, code):
+    """Deploy mid-session without stopping anyone's car. The new script loads in a fresh sandboxed process next
+    to the running one and drives one tick of the live world. Only if both work does it take over the team's
+    cars, between two control ticks, with every bit of car state (position, tyres, battery, penalties) kept.
+    Returns False if the player has no running bot to swap (the caller queues it). Raises SwapRejected."""
+    with HOSTS_LOCK:
+        host = HOSTS.get((user, bot_path(user)))
+    if host is None or not host.workers:
+        return False
+    with SWAP_LOCK:
+        if user in SWAP_BUSY:
+            raise SwapRejected("your previous deploy is still being tested: try again in a few seconds")
+        SWAP_BUSY.add(user)
+    proc = None
+    try:
+        with SIM.lock:
+            ids = set(host.workers)
+            init = host.init_msg()
+            init.pop("setup_ctx", None)        # setups are locked in a session: the car keeps the one it has
+            init["code"] = code                # the trial never reads the bot file (it's only written on success)
+            line = SIM.world_line(list(SIM.cars.values()))
+        try:
+            proc = popen_bot(bot_path(user))
+            proc.stdin.write(json.dumps(init) + "\n" + line)
+            proc.stdin.flush()
+        except Exception as e:
+            raise SwapRejected("couldn't start your new script: %s" % e)
+        out_q, err_q = queue.Queue(), queue.Queue()
+        threading.Thread(target=_pump, args=(proc.stdout, out_q), daemon=True).start()
+        threading.Thread(target=_pump, args=(proc.stderr, err_q), daemon=True).start()
+        api, log, deadline = 1, [], time.time() + SWAP_TRIAL_S
+        while True:
+            try:
+                raw = out_q.get(timeout=max(0.05, deadline - time.time()))
+            except queue.Empty:
+                raise SwapRejected("your new script took over %.0f s to load and drive one tick" % SWAP_TRIAL_S)
+            if raw is None:
+                tail = []
+                while not err_q.empty():
+                    tail.append(err_q.get() or "")
+                raise SwapRejected("your new script's process exited while loading\n" + "".join(tail)[-1500:])
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            if msg.get("type") == "fatal":
+                raise SwapRejected("your new script failed to load:\n" + str(msg.get("error", ""))[-1500:])
+            if msg.get("type") == "ready":
+                api = msg.get("api", 1) if msg.get("api") in (1, 2) else 1
+                log += [l for l in (msg.get("log") or "").rstrip("\n").split("\n") if l]
+                continue
+            if "r" not in msg:
+                continue
+            for r in (msg.get("r") or {}).values():
+                if r.get("error"):
+                    raise SwapRejected("your new script crashed on the live race:\n" + str(r["error"])[-1500:])
+            break
+        with SIM.lock:
+            with HOSTS_LOCK:
+                same = HOSTS.get((user, bot_path(user))) is host and set(host.workers) == ids
+            if not same:   # the team changed while we tested (a car went to the garage...): plain restart instead
+                deploy_script(user, code)
+                return True
+            try:
+                os.remove(queued_path(user))
+            except OSError:
+                pass
+            archive_script(user, code)
+            fp = bot_path(user)
+            with open(fp, "w") as f:
+                f.write(code)
+            for w in list(host.workers.values()):
+                w.car.mtime = os.path.getmtime(fp)
+            host.adopt(proc, out_q, err_q, api, ["[deploy] new script live at %s" % time.strftime("%H:%M:%S")] + log)
+            proc = None    # the host owns it now
+        n = len(ids)
+        event("reload", "%s: new script swapped in mid-session (%d car%s)" % (user, n, "" if n == 1 else "s"))
+        return True
+    finally:
+        if proc is not None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        with SWAP_LOCK:
+            SWAP_BUSY.discard(user)
+
+
 # ---------------- recorder (everything needed to replay a race later) ----------------
 FRAME_FIELDS = ["id", "x", "y", "h", "v", "s", "lat", "laps", "pos", "st", "tyre", "wear", "dmg", "drs",
                 "thr", "brk", "str", "slide", "lt", "last", "best", "stops", "pitreq", "next", "bat", "ers", "pen"]
@@ -3459,7 +3604,12 @@ class Handler(BaseHTTPRequestHandler):
                 event("info", "%s tried to deploy a copy of %s's script (blocked)" % (user, twin))
                 return self._send(403, {"error": "that script is a copy of another player's. Write your own: one account per person."})
             if d is not None and not d.uploads_open():
-                queue_script(user, code)   # a session is on: it goes live the moment the session ends
+                try:   # a session is on: swap it into the running cars right now (if it loads and drives)
+                    if hot_swap(user, code):
+                        return self._send(200, {"ok": True, "swapped": True})
+                except SwapRejected as e:
+                    return self._send(400, {"error": str(e), "kept_old": True})
+                queue_script(user, code)   # a new team: its cars join at the next qualifying
                 return self._send(200, {"ok": True, "queued": True})
             deploy_script(user, code)
             return self._send(200, {"ok": True})

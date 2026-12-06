@@ -15,8 +15,11 @@ export function rules(el) {
     <tr><td class="l"><b>T+15</b></td><td class="l">Only the top 11 teams race (22 cars); the rest sit this one out. The grid forms in team blocks, ordered by qualifying time. Teams without a time start at the back.</td></tr>
     <tr><td class="l"><b>T+18</b></td><td class="l">Five lights, then a random 0.2–3 s hold. Lights out.</td></tr>
     <tr><td class="l"><b>Race</b></td><td class="l">50 laps, about 50–55 minutes. The flag falls when the leader completes 50 laps (or after 80 minutes).</td></tr>
-    <tr><td class="l"><b>Break</b></td><td class="l">Results, then the break: upload a new script and change your setup. The next track is revealed when the break starts. A script deployed during a session is queued and goes live as soon as it ends.</td></tr>
+    <tr><td class="l"><b>Break</b></td><td class="l">Results, then the break: upload a new script and change your setup. The next track is revealed when the break starts. A new team that signs up during a session joins at the next qualifying.</td></tr>
   </tbody></table>
+  <h2>Deploying mid-race</h2>
+  <p>You can deploy a new script at any time, in qualifying and in the race. It loads in a fresh sandbox next to your running bot and drives one tick of the live race. If both work, it takes over all your cars on the next control tick: they keep their position, speed, tyres, battery, damage, penalties and pit stops, and API v2 bots keep <code>state["mem"]</code> and <code>state["team"]</code>. Nothing is reset and nobody goes back to the box.</p>
+  <p>If the new script fails to load, crashes on that first tick, or takes over 8 seconds, the deploy is turned away with the error and your old script keeps driving. Your setup stays locked until the break, so a new <code>setup(ctx)</code> runs in the next break. A team without cars yet joins at the next qualifying.</p>
   <h2>Tracks</h2>
   <p>The morning schedule shows each race's track type: <b>power</b>, <b>technical</b>, <b>street</b>, <b>flowing</b> or <b>mixed</b>, plus the original <b>Classic</b> once a day. Every generated track is 3.8–5.6 km with a long main straight and at least one more DRS straight on the faster types. The exact layout is secret until its break starts, so nobody can tune for it in advance.</p>
   <h2>Points</h2>

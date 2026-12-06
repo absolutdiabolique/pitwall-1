@@ -73,8 +73,8 @@ export async function openScript() {
   } catch (e) { return toastErr(e); }
   scriptEditor({
     title: `bots/${S.auth.user}.py`, code, label: "Script editor", deployLabel: "Deploy ⌘S", setup: true,
-    note: queued ? "This version is queued: it goes live when the current session ends." : "",
-    deploy: (src) => api("/api/my/bot", { code: src }).then((r) => (r && r.queued ? "queued" : "deployed")),
+    note: queued ? "This version is queued: your team joins at the next qualifying." : "Deploy any time, mid-race too: a new script takes over your running cars on the next tick, and one that fails to load is turned away while your old one keeps driving.",
+    deploy: (src) => api("/api/my/bot", { code: src }).then((r) => (r && r.queued ? "queued" : r && r.swapped ? "swapped" : "deployed")),
     log: () => {
       const st = S.myStatus && S.myStatus.cars ? Object.values(S.myStatus.cars) : [];
       const e1 = st.find((x) => x.err);
@@ -140,7 +140,7 @@ function scriptEditor({ title, code, label, deployLabel, deploy, log, note = "",
   ed.addEventListener("scroll", () => { gut.scrollTop = ed.scrollTop; });
   const run = async (src = ed.value, name = "your script") => {
     status.textContent = "saving…";
-    try { const what = await deploy(src); status.textContent = what + " " + new Date().toLocaleTimeString(); err.hidden = true; toast(what === "queued" ? `Queued ${name}: it goes live when this session ends` : `${what === "deployed" ? "Deployed" : "Running"} ${name}`); }
+    try { const what = await deploy(src); status.textContent = what + " " + new Date().toLocaleTimeString(); err.hidden = true; toast(what === "queued" ? `Queued ${name}: your team joins at the next qualifying` : what === "swapped" ? `Swapped ${name} into your cars, live` : `${what === "deployed" ? "Deployed" : "Running"} ${name}`); }
     catch (x) { status.textContent = ""; err.hidden = false; err.textContent = x.message; }
   };
   ed.addEventListener("keydown", (e) => {
