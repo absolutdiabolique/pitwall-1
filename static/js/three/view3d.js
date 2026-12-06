@@ -16,7 +16,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
-import { S, NET_DELAY, interpCars, select, emit, on } from "../store.js";
+import { S, interpCars, select, emit, on } from "../store.js";
 import { liveryMaterial, liveryTexture } from "./livery.js";
 
 const CAMS = [
@@ -708,6 +708,7 @@ function build() {
   }));
   composer.addPass(new SMAAPass(1, 1));
   v3.gfx = { renderer, scene, camera, composer };   // for debugging from the console
+  applyQuality();
   onResize();
   loadCar();
 }
@@ -1007,7 +1008,7 @@ function syncCars(cars, dt) {
     m.g.rotation.y = c.h;
     if (m.hi) {   // level of detail: full model only when the car is big on screen
       const k = camera.position.distanceTo(m.g.position) * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-      const far = m.lo.visible ? k > 32 : k > 38;
+      const far = v3.low || (m.lo.visible ? k > 32 : k > 38);
       m.hi.visible = !far; m.lo.visible = far;
     }
     const v = c.v || 0;
@@ -1415,7 +1416,7 @@ function updateCrews(cars, dt, now) {
   // draw the nearest few
   for (const im of crewGfx.list) im.count = 0;
   const cam = camera.position, list = [...crews.values()].map((cr) => [cr, Math.hypot(cam.x - cr.frame.x, cam.z + cr.frame.y)])
-    .filter(([, dd]) => dd < 420).sort((a, b) => a[1] - b[1]).slice(0, CREW_MAX);
+    .filter(([, dd]) => dd < 420).sort((a, b) => a[1] - b[1]).slice(0, v3.low ? 1 : CREW_MAX);
   ensureMen();
   for (const m of men) m.o.visible = false;
   list.forEach(([cr], j) => drawCrew(cr, now, j));
@@ -1610,7 +1611,9 @@ function onResize() {
 window.addEventListener("resize", onResize);
 
 // quality governor: scale render resolution with measured frame time (ignores throttled/background frames)
-const gov = { ema: 16, at: 0, max: MOBILE ? 1.5 : Math.min(2, window.devicePixelRatio || 1), min: MOBILE ? 0.75 : 1 };
+const gov = { ema: 16, at: 0, max: MOBILE ? 1.5 : Math.min(2, window.devicePixelRatio || 1), min: MOBILE ? 0.75 : 1, aoOff: false };
+gov.hi = { max: gov.max, min: gov.min };
+gov.lo = { max: MOBILE ? 0.75 : 1, min: MOBILE ? 0.6 : 0.75 };
 function govern(dt, now) {
   if (dt <= 0 || dt > 0.1 || document.hidden) return;
   gov.ema += (dt * 1000 - gov.ema) * 0.05;
@@ -1619,11 +1622,25 @@ function govern(dt, now) {
   let next = pr;
   if (gov.ema > 21 && pr > gov.min) next = Math.max(gov.min, pr - 0.25);
   else if (gov.ema < 13 && pr < gov.max) next = Math.min(gov.max, pr + 0.25);
-  if (gov.ema > 19 && v3.ao && v3.ao.enabled) { v3.ao.enabled = false; gov.at = now; return; }   // AO goes before resolution does
-  if (next !== pr) { gov.at = now; renderer.setPixelRatio(next); onResize(); v3.bloom && (v3.bloom.enabled = next >= 1); }
+  if (gov.ema > 19 && v3.ao && v3.ao.enabled) { v3.ao.enabled = false; gov.aoOff = true; gov.at = now; return; }   // AO goes before resolution does
+  if (next !== pr) { gov.at = now; renderer.setPixelRatio(next); onResize(); v3.bloom && (v3.bloom.enabled = next >= 1 && !v3.low); }
   else if (now - gov.at > 1500) gov.at = now - 1000;
 }
 v3.gov = gov;
+// Low quality (a bad connection, or the viewer's choice; js/quality.js): a lighter picture. Lower resolution, no
+// shadow map, ambient occlusion, bloom or speed blur, the low-poly car at every distance, one pit crew drawn.
+function applyQuality() {
+  v3.low = S.quality === "low";
+  Object.assign(gov, v3.low ? gov.lo : gov.hi);
+  if (!renderer) return;
+  const pr = renderer.getPixelRatio(), next = Math.max(gov.min, Math.min(gov.max, v3.low ? pr : gov.max));
+  if (next !== pr) { renderer.setPixelRatio(next); onResize(); }
+  if (sunLight) sunLight.castShadow = !v3.low;
+  if (v3.ao) v3.ao.enabled = !v3.low && !gov.aoOff;
+  if (v3.bloom) v3.bloom.enabled = !v3.low && renderer.getPixelRatio() >= 1;
+}
+on("quality", applyQuality);
+applyQuality();
 function loop(now) {
   requestAnimationFrame(loop);
   const rawDt = (now - lastT) / 1000, dt = Math.min(0.1, rawDt); lastT = now;
@@ -1633,7 +1650,7 @@ function loop(now) {
   const r = stage.getBoundingClientRect();
   if (Math.abs(canvas.width - Math.round(r.width * renderer.getPixelRatio())) > 1) onResize();
   const simNow = now / 1000 * S.clock.rate + S.clock.offset;
-  const cars = interpCars(simNow - NET_DELAY * Math.max(S.clock.rate, 0.0001));
+  const cars = interpCars(simNow - S.netDelay * Math.max(S.clock.rate, 0.0001));
   runDirector(cars, now);
   syncCars(cars, dt);
   updateCrews(cars, dt, now);
@@ -1645,7 +1662,7 @@ function loop(now) {
   if (clouds) clouds.position.copy(camera.position);
   if (v3.grade) {
     const u = v3.grade.uniforms, shot = sel ? curShot() : "orbit";
-    u.blur.value = ["chase", "cockpit", "tcam", "wheel"].includes(shot) && sel ? Math.max(0, Math.min(1, ((sel.v || 0) - 45) / 45)) * (shot === "chase" ? 0.006 : 0.01) : 0;
+    u.blur.value = !v3.low && ["chase", "cockpit", "tcam", "wheel"].includes(shot) && sel ? Math.max(0, Math.min(1, ((sel.v || 0) - 45) / 45)) * (shot === "chase" ? 0.006 : 0.01) : 0;
     const sp = _v.copy(camera.position).addScaledVector(sunDirV, 3000).project(camera);
     const on = sp.z < 1 && Math.abs(sp.x) < 1.6 && Math.abs(sp.y) < 1.6;
     u.sunUv.value.set(sp.x * 0.5 + 0.5, sp.y * 0.5 + 0.5); u.sunVis.value = on ? Math.max(0, 1 - Math.max(Math.abs(sp.x), Math.abs(sp.y)) / 1.6) : 0;

@@ -218,6 +218,27 @@ def test_older_markets_still_settle(tmp_path):
     assert m2.wallet("sid")["cash"] == pytest.approx(c + 10 - 10 + 10)
 
 
+def test_maker_bonds_from_the_exchange_version_are_refunded_once(tmp_path):
+    """book.json from the maker-exchange version holds each maker's bond (escrow included) and unbonding coins:
+    the first boot of this version pays them back as cash, and only once."""
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "wallets.json").write_text(json.dumps({"v": 1, "season": E.SEASON, "users": {
+        "ronchen": {"cash": 3000.0, "resets": 0}, "nathan": {"cash": 4000.0, "resets": 0}}}))
+    (d / "book.json").write_text(json.dumps({"house": {"pnl": 481.0, "minted": 0.0}, "hall": [], "makers": {
+        "ronchen": {"bond": 5000.0, "locked": 1000.0, "unbonding": 0.0},
+        "nathan": {"bond": 6000.0, "locked": 0.0, "unbonding": 500.0},
+        "ghost": {"bond": 0.0, "locked": 0.0, "unbonding": 0.0}}}))
+    m = E.Markets(str(d), clock=Clock())
+    m.load(users=["ronchen", "nathan"])
+    assert m.wallet("ronchen")["cash"] == 8000.0 and m.wallet("nathan")["cash"] == 10500.0
+    assert "ghost" not in m.wallets and m.house["pnl"] == 481.0
+    assert "makers" not in json.loads((d / "book.json").read_text())
+    again = E.Markets(str(d), clock=Clock())
+    again.load(users=["ronchen", "nathan"])
+    assert again.wallet("ronchen")["cash"] == 8000.0 and again.wallet("nathan")["cash"] == 10500.0
+
+
 def test_season_reset_puts_everyone_on_START_and_keeps_a_hall_of_fame(tmp_path):
     d = tmp_path / "m"
     d.mkdir()
