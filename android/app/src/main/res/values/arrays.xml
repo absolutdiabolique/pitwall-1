@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="lead_labels">
+        <item>1 minute before</item>
+        <item>5 minutes before</item>
+        <item>10 minutes before</item>
+        <item>15 minutes before</item>
+        <item>30 minutes before</item>
+    </string-array>
+    <string-array name="lead_values" translatable="false">
+        <item>1</item><item>5</item><item>10</item><item>15</item><item>30</item>
+    </string-array>
+    <string-array name="source_labels">
+        <item>Live site (always up to date)</item>
+        <item>Built into the app (works when the site is down)</item>
+    </string-array>
+    <string-array name="source_values" translatable="false">
+        <item>live</item><item>bundled</item>
+    </string-array>
+</resources>

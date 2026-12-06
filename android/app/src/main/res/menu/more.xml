@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/more_practice" android:title="@string/more_practice" />
+    <item android:id="@+id/more_rules" android:title="@string/more_rules" />
+    <item android:id="@+id/more_api" android:title="@string/more_api" />
+    <item android:id="@+id/more_share" android:title="@string/more_share" />
+    <item android:id="@+id/more_reload" android:title="@string/more_reload" />
+    <item android:id="@+id/more_settings" android:title="@string/settings" />
+</menu>

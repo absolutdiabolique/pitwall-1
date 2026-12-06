@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Pitwall" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/pw_accent</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">@color/pw_text2</item>
+        <item name="colorSurface">@color/pw_ink1</item>
+        <item name="colorOnSurface">@color/pw_text</item>
+        <item name="android:colorBackground">@color/pw_ink</item>
+        <item name="android:windowBackground">@color/pw_ink</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.Pitwall.Settings" parent="Theme.Material3.Dark">
+        <item name="colorPrimary">@color/pw_accent</item>
+        <item name="colorSurface">@color/pw_ink1</item>
+        <item name="android:colorBackground">@color/pw_ink</item>
+        <item name="android:windowBackground">@color/pw_ink</item>
+    </style>
+
+    <style name="Pitwall.NavIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">#24FFFFFF</item>
+    </style>
+</resources>
