@@ -31,7 +31,7 @@
     <string name="channel_sessions_desc">Qualifying and lights-out reminders</string>
     <string name="alert_quali_title">Race %1$d · %2$s</string>
     <string name="alert_quali_text">Qualifying in about %1$d min (%2$s)</string>
-    <string name="alert_lights_title">Lights out soon · Race %1$d</string>
+    <string name="alert_lights_title">Lights out soon · Race %1$d · %2$s</string>
     <string name="alert_lights_text">The grid is forming. Tap to watch.</string>
     <string name="action_watch">Watch</string>
 
