@@ -66,6 +66,10 @@ TAU = 2 * math.pi
 FAST_HZ = 10        # live stream (v2/v3 sockets): compact binary positions this often
 FAST_HZ_V4 = 5      # v4 sockets: half the position frames, smoothed by the client's velocity-aware interpolation
 SLOW_DT = 1.0       # ...and the full compressed state once a second
+FAST_HZ_LOW = 2     # opted-in viewers on a bad connection (q=low): positions 2x/s, the state every SLOW_DT_LOW
+SLOW_DT_LOW = 2.0
+FAST_HZ_IDLE = 1    # opted-in pages that show no cars moving (view=none): standings, schedule, markets
+PROFILE_GAP = 0.5   # s: a v4 socket that switches views gets the new view's state this soon, never more often
 
 # ---------------- car physics parameters (also handed to bots) ----------------
 P = {
@@ -2876,6 +2880,9 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(urlparse(self.path).query)
             since = int(num(q.get("since", ["0"])[0]))
             snap, _ = live_payload(since if since > 0 else max(0, EV_ID[0] - 30))
+            prof = viewer_profile(q)   # opted in (&view=map&q=low&snd=0): only what that view draws, compact JSON
+            if prof:
+                return self._send(200, json.dumps(lean_state(snap, feed_plan(prof)["drop"]), separators=(",", ":")))
             return self._send(200, snap)
         if path == "/api/template":
             with open(TEMPLATE_FILE) as f:
@@ -3321,12 +3328,15 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 sock.sendall(head + payload)
 
-        who = [None, None]   # [unused, car id this viewer wants lidar for]
-        threading.Thread(target=reader, daemon=True).start()
-        last_ev = max(0, EV_ID[0] - 30)
         q = urlparse(self.path).query or ""
         m = re.search(r"(?:^|&)v=(\d)", q)
         ver = int(m.group(1)) if m else 1
+        # sel: the car this viewer wants lidar for. prof: what it shows (viewer_profile; None = the full feed, as before).
+        # Only v4+ sockets may opt in; wake cuts the wait short when the viewer switches views.
+        who = {"sel": None, "prof": viewer_profile(parse_qs(q)) if ver >= 4 else None, "lean_ok": ver >= 4,
+               "wake": threading.Event()}
+        threading.Thread(target=reader, daemon=True).start()
+        last_ev = max(0, EV_ID[0] - 30)
         try:
             if ver < 2:   # a stale cached page: plain JSON, 2x/s, until it reloads
                 while not closed.is_set():
@@ -3337,16 +3347,34 @@ class Handler(BaseHTTPRequestHandler):
             # one deflate stream per socket, so each state compresses against the previous ones (~7x smaller)
             z = zlib.compressobj(6, zlib.DEFLATED, -15) if ver >= 4 else None
             hz = FAST_HZ_V4 if ver >= 4 else FAST_HZ
-            seq, next_slow = SPARK_SEQ[0], 0.0
+            seq, prof = SPARK_SEQ[0], who["prof"]
+            next_slow = next_fast = 0.0
+            last_slow, pending = -PROFILE_GAP, False
             while not closed.is_set():
+                if who["prof"] != prof:   # the viewer switched views or quality: a state for it soon, but at most one
+                    pending = True        # per PROFILE_GAP however often it switches (each costs a full state)
+                    next_slow = min(next_slow, last_slow + PROFILE_GAP)
+                prof = who["prof"]
+                plan = feed_plan(prof) if prof else None
                 now = time.monotonic()
-                if now >= next_slow:
-                    body, last_ev = slow_frame(last_ev, z)
+                fast_due = now >= next_fast
+                if now + 0.005 >= next_slow and (fast_due or pending):   # (5 ms: float sums of 1/hz never skip a tick)
+                    body, last_ev = slow_frame(last_ev, z, plan)
                     send(body, 0x2)
-                    next_slow = now + SLOW_DT
-                tail, seq = fast_tail(seq, who[1])
-                send(fast_frame(ver) + tail, 0x2)
-                time.sleep(1.0 / hz)
+                    last_slow, pending = now, False
+                    next_slow = now + (plan["slow"] if plan else SLOW_DT)
+                if fast_due:   # positions keep their own pace: a wake never adds a frame inside the 1/hz interval
+                    if plan:
+                        tail, seq = fast_tail(seq, who["sel"] if plan["lidar"] else None, plan["sparks"])
+                        send(fast_frame(ver, plan["lean"]) + tail, 0x2)
+                    else:
+                        tail, seq = fast_tail(seq, who["sel"])
+                        send(fast_frame(ver) + tail, 0x2)
+                    next_fast = now + 1.0 / (plan["hz"] if plan else hz)
+                wait = (min(next_fast, next_slow) if pending else next_fast) - time.monotonic()
+                if wait > 0:
+                    who["wake"].wait(wait)
+                    who["wake"].clear()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         closed.set()
@@ -3380,25 +3408,85 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def ws_input(data, who):
-    """Client -> server over the live socket: {"sel": car id or null}, the car whose lidar this viewer draws."""
+    """Client -> server over the live socket: {"sel": car id or null}, the car whose lidar this viewer draws, and
+    (v4+ sockets) {"view": ..., "q": ..., "snd": ...}, what it shows now (viewer_profile)."""
     try:
         msg = json.loads(data)
     except Exception:
         return
+    if not isinstance(msg, dict):
+        return
     if "sel" in msg:
-        who[1] = int(msg["sel"]) if isinstance(msg["sel"], (int, float)) else None
+        who["sel"] = int(msg["sel"]) if isinstance(msg["sel"], (int, float)) else None
+    if who.get("lean_ok"):
+        prof = viewer_profile(msg, who["prof"])
+        if prof is not who["prof"]:
+            who["prof"] = prof
+            who["wake"].set()
+
+
+# ---------------- viewer profiles: lean feeds for the 2D map and for bad connections ----------------
+# A viewer may say what it shows: on the socket URL (?v=4&view=map&q=low&snd=0), later as a socket message, or on
+# /api/snapshot. It then gets only what that view draws. Nobody who doesn't ask gets anything different (bots never
+# read this feed: they get the world from step()). Only what is SENT changes; the simulation is the same for all.
+VIEWS = ("3d", "map", "none")
+NO_READER_KEYS = ("glat", "glong", "grip", "slip", "mass", "pen", "pitreq", "stops", "gap")   # no page draws these
+SCENE_KEYS = ("liv", "next", "surf", "dist", "str")   # only the 3D scene (livery, pit crews, smoke, steering) and sound
+SOUND_KEYS = ("surf",)   # of those, the engines on the map need only the surface (kerb rumble, gravel); ERS comes with the state
+
+
+def viewer_profile(src, prof=None):
+    """{"view": "3d"|"map"|"none", "q": "high"|"low", "snd": bool} from a socket message (dict) or query args
+    (parse_qs lists), merged over prof. Returns prof itself (None = never asked: the full feed) when src says nothing new."""
+    def get(k):
+        v = src.get(k)
+        return v[0] if isinstance(v, list) and v else v
+    if not any(k in src for k in ("view", "q", "snd")):
+        return prof
+    p = dict(prof or {"view": "3d", "q": "high", "snd": True})
+    if get("view") in VIEWS:
+        p["view"] = get("view")
+    if get("q") in ("high", "low"):
+        p["q"] = get("q")
+    if "snd" in src:
+        p["snd"] = str(get("snd")).lower() not in ("0", "false", "no", "none", "")
+    return p if p != prof else prof
+
+
+def feed_plan(prof):
+    """What an opted-in viewer gets. The 3D view needs the scene detail and the full (type 3) position records; the map
+    gets the lean ones (type 5) and, while its sound plays, only the one scene key the engines read; a bad connection
+    gets fewer frames of either."""
+    low, scene = prof["q"] == "low", prof["view"] == "3d"
+    keep = SOUND_KEYS if prof["snd"] else ()
+    return {"hz": FAST_HZ_IDLE if prof["view"] == "none" else FAST_HZ_LOW if low else FAST_HZ_V4,
+            "slow": SLOW_DT_LOW if low else SLOW_DT,
+            "lean": not scene,                                   # type 5 position records instead of type 3
+            "sparks": 0 if prof["view"] == "none" and not prof["snd"] else 12 if low else 40,   # per frame; the map, the 3D effects and the sound all use them
+            "lidar": prof["view"] == "map" and not low,          # only the map draws it
+            "drop": NO_READER_KEYS + (() if scene else tuple(k for k in SCENE_KEYS if k not in keep))}
+
+
+def lean_state(snap, drop):
+    """The state without the car keys in `drop`, nor the top-level sparks list (always empty: sparks ride the fast frames)."""
+    snap["cars"] = [{k: v for k, v in c.items() if k not in drop} for c in snap["cars"]]
+    snap.pop("sparks", None)
+    return snap
 
 
 # ---------------- compact live stream (v2) ----------------
 # Bandwidth is what costs money on the host, so the browser gets:
 #   type 1 (binary, FAST_HZ): t + per car id/x/y/heading/speed/pedals/steer, new sparks, lidar of the ONE car it is looking at
 #   type 2 (binary, 1 Hz):    deflate-raw JSON of the full snapshot + new events
+#   type 5 (binary, opted-in map viewers only): type 1 header, then per car <HhhHhbBB> 13 bytes: id, x/y in decimetres,
+#                             heading, speed, throttle, brake, v3 flags. Sent as type 3 when a car doesn't fit that.
 FAST_CAR = struct.Struct("<IffHhbBb")       # 19 bytes per car
 FAST_CAR3 = struct.Struct("<BbB")           # v3 extra: battery, ERS power, flags
+FAST_CAR5 = struct.Struct("<HhhHhbBB")      # 13 bytes per car
 FAST_HEAD = struct.Struct("<BdH")
 SPARKS = collections.deque(maxlen=400)       # (seq, x, y, p)
 SPARK_SEQ = [0]
-_FAST = [0.0, b"", b""]
+_FAST = [0.0, b"", b"", b""]                 # built at, type 1, type 3, type 5 (b"" when a car doesn't fit it)
 _FAST_LOCK = threading.Lock()
 _HIT = {"edge": "e", "wall": "w", "car": "c"}
 
@@ -3413,36 +3501,47 @@ def car_flags(c):
             | (c.status == "retired") << 4 | (c.penalty > 0) << 5)
 
 
-def fast_frame(ver=2):
+def fast_frame(ver=2, lean=False):
     """Shared by every viewer: rebuilt at most 40x/s however many sockets are open.
-    v2: type 1, 19 bytes/car. v3: type 3, + battery u8, ERS kW int8 (/150*127), flags u8 = 22 bytes/car."""
+    v2: type 1, 19 bytes/car. v3: type 3, + battery u8, ERS kW int8 (/150*127), flags u8 = 22 bytes/car.
+    lean (opted-in map viewers): type 5, 13 bytes/car, or type 3 when a car doesn't fit type 5."""
     now = time.perf_counter()
+    pick = lambda: _FAST[3] if lean and _FAST[3] else _FAST[1] if ver == 2 else _FAST[2]
     with _FAST_LOCK:
         if now - _FAST[0] < 1 / 40:
-            return _FAST[1] if ver == 2 else _FAST[2]
+            return pick()
         with SIM.lock:
             cars = SIM.rank()
             new, SIM.sparks = SIM.sparks, []
             parts = [FAST_HEAD.pack(1, SIM.t, len(cars))]
             parts3 = [FAST_HEAD.pack(3, SIM.t, len(cars))]
+            parts5 = [FAST_HEAD.pack(5, SIM.t, len(cars))]
             for c in cars:
-                base = FAST_CAR.pack(c.id, c.x, c.y, int((c.h % TAU) / TAU * 65536) & 0xFFFF, _q(c.speed, 100, -32768, 32767),
-                                     _q(c.throttle, 127, -127, 127), _q(c.brake, 255, 0, 255), _q(c.steer, 127, -127, 127))
+                h, v = int((c.h % TAU) / TAU * 65536) & 0xFFFF, _q(c.speed, 100, -32768, 32767)
+                thr, brk = _q(c.throttle, 127, -127, 127), _q(c.brake, 255, 0, 255)
+                base = FAST_CAR.pack(c.id, c.x, c.y, h, v, thr, brk, _q(c.steer, 127, -127, 127))
                 parts.append(base)
+                fl = car_flags(c)
                 parts3.append(base + FAST_CAR3.pack(_q(c.soc / c.ers_cap if c.ers_cap else 0.0, 255, 0, 255),
-                                                    _q(c.ers_now / 150e3, 127, -127, 127), car_flags(c)))
+                                                    _q(c.ers_now / 150e3, 127, -127, 127), fl))
+                if parts5 and c.id <= 0xFFFF and abs(c.x) < 3276.7 and abs(c.y) < 3276.7:
+                    parts5.append(FAST_CAR5.pack(c.id, round(c.x * 10), round(c.y * 10), h, v, thr, brk, fl))
+                else:
+                    parts5 = None
         for sp in new:
             SPARK_SEQ[0] += 1
             SPARKS.append((SPARK_SEQ[0], sp["x"], sp["y"], sp["p"]))
-        _FAST[0], _FAST[1], _FAST[2] = now, b"".join(parts), b"".join(parts3)
-        return _FAST[1] if ver == 2 else _FAST[2]
+        _FAST[0], _FAST[1], _FAST[2], _FAST[3] = now, b"".join(parts), b"".join(parts3), b"".join(parts5) if parts5 else b""
+        return pick()
 
 
-def fast_tail(seq, sel):
-    """Per viewer: sparks it hasn't seen yet + lidar for the car it has selected (sel = car id or None)."""
-    sps = [sp for sp in list(SPARKS) if sp[0] > seq][-40:]
+def fast_tail(seq, sel, max_sparks=40):
+    """Per viewer: sparks it hasn't seen yet (at most max_sparks; 0 = none, skipping them) + lidar for the car it
+    has selected (sel = car id or None)."""
+    sps = [sp for sp in list(SPARKS) if sp[0] > seq]
     if sps:
         seq = sps[-1][0]
+    sps = sps[-max_sparks:] if max_sparks else []
     out = [struct.pack("<B", len(sps))] + [struct.pack("<ffB", x, y, _q(p, 255, 0, 255)) for _, x, y, p in sps]
     car = None
     if sel:
@@ -3465,14 +3564,18 @@ def fast_tail(seq, sel):
 FAST_KEYS = ("x", "y", "h", "v", "thr", "brk", "str")   # every fast frame carries these: v4 states leave them out
 
 
-def slow_frame(last_ev, z=None):
+def slow_frame(last_ev, z=None, plan=None):
     """type 2: the full state as its own deflate-raw blob. type 4 (z = the socket's compressor): the state minus
-    the fast-frame keys, newline-terminated, sync-flushed into the socket's one deflate stream."""
+    the fast-frame keys (and, for an opted-in viewer, what its view doesn't draw: feed_plan), newline-terminated,
+    sync-flushed into the socket's one deflate stream."""
     snap, last_ev = live_payload(last_ev)
     if z is None:
         z = zlib.compressobj(6, zlib.DEFLATED, -15)
         return b"\x02" + z.compress(json.dumps(snap, separators=(",", ":")).encode()) + z.flush(), last_ev
-    snap["cars"] = [{k: v for k, v in c.items() if k not in FAST_KEYS} for c in snap["cars"]]
+    if plan:
+        lean_state(snap, FAST_KEYS + plan["drop"])
+    else:
+        snap["cars"] = [{k: v for k, v in c.items() if k not in FAST_KEYS} for c in snap["cars"]]
     body = json.dumps(snap, separators=(",", ":")).encode() + b"\n"
     return b"\x04" + z.compress(body) + z.flush(zlib.Z_SYNC_FLUSH), last_ev
 

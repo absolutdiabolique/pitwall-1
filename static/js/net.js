@@ -8,9 +8,17 @@
 //           ERS kW int8 (x150/127), flags u8 (1 DRS open, 2 deploying, 4 harvesting, 8 in pit lane, 16 retired, 32 penalty)
 //   type 4: v4 state: ONE deflate-raw stream per socket, each state newline-terminated JSON without the fast-frame
 //           keys (x,y,h,v,thr,brk,str); v4 sends type 3 positions 5x/s instead of 10x/s.
+//   type 5: lean positions for the 2D map: type 1 header, then n x <HhhHhbBB> (13 B: id, x/y in dm, h, v, thr,
+//           brk, v3 flags). Only sent to a viewer that said it shows the map or no cars (below); battery and ERS
+//           power then come with the state.
 // A server that doesn't know the asked version answers with plain JSON text; we then step down a version.
+// What this viewer shows, on the URL (&view=3d|map|none&q=high|low&snd=0|1) and then as {"view","q","snd"} socket
+// messages when it changes: the server then sends only what that view draws (no 3D-only fields, no sparks on pages
+// without moving cars, no lidar outside the map, lean records for the map; fewer frames on a bad connection:
+// js/quality.js). Older servers ignore it.
 // Bandwidth is what the host bills: hidden tabs stop streaming after 15 s, idle visible tabs after 30 min.
-import { S, emit, ingest, setTrack, local } from "./store.js";
+import { S, emit, on, ingest, setTrack, local } from "./store.js";
+import { noteFrame, noteState, notePoll, resetQuality } from "./quality.js";
 
 // ---------------------------------------------------------------- REST
 export async function resolveApi() {
@@ -60,6 +68,7 @@ function noteColors(res) {
 let ws = null, polling = false, lastEv = 0, fullSeq = 0, version = 4;
 let wanted = 0, idleTimer = 0, hiddenTimer = 0, closedForIdle = false, lidarFor = null, stepDown = false;
 let slow = null, slowMap = new Map(), pendEv = [], slowQ = Promise.resolve();
+let view = "none", sndOn = false;   // what this viewer shows: "3d" | "map" | "none" (no moving cars), and the sound
 
 function setConn(c) { if (S.conn !== c) { S.conn = c; emit("conn", c); } }
 
@@ -76,6 +85,7 @@ export function want() {
 }
 function closeLive() {
   closedForIdle = true;
+  resetQuality();   // no frames on purpose: not a bad connection
   if (ws) { try { ws.close(); } catch {} ws = null; }
 }
 document.addEventListener("visibilitychange", () => {   // background tabs stop streaming (bandwidth is what costs money)
@@ -115,6 +125,22 @@ export function setLidarCar(id) {
 }
 export const socket = () => ws;
 
+/** The live page says what it shows ("3d" | "map" | "none") and whether the sound plays; the feed follows it. */
+export function setView(v, snd = false) {
+  view = v; sndOn = !!snd;
+  syncProfile();
+}
+const profile = () => ({ view, q: S.quality, snd: sndOn ? 1 : 0 });
+const profileQS = () => `&view=${view}&q=${S.quality}&snd=${sndOn ? 1 : 0}`;
+function syncProfile() {
+  if (!ws || ws.readyState !== 1 || version < 4) return;
+  const p = JSON.stringify(profile());
+  if (ws.pwProf !== p) { ws.send(p); ws.pwProf = p; }
+}
+on("quality", syncProfile);
+/** Seconds between position frames the server sends this viewer (server.py feed_plan). */
+const frameInterval = () => version < 4 ? 0.1 : view === "none" ? 1 : S.quality === "low" ? 0.5 : 0.2;
+
 const inflateJSON = async (buf) =>
   JSON.parse(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text());
 
@@ -150,34 +176,44 @@ function onFull(s) {   // a complete state (polling, JSON socket, or a type-2 fr
 
 function onBinary(buf, sock) {
   const dv = new DataView(buf), type = dv.getUint8(0);
+  const at = performance.now() / 1000;   // when the state arrived, before any decoding: the feed's latency (quality.js)
   if (type === 2) {
-    slowQ = slowQ.then(() => inflateJSON(buf.slice(1))).then((s) => onState(s, sock)).catch(() => {});
+    slowQ = slowQ.then(() => inflateJSON(buf.slice(1))).then((s) => { noteState(at, s.now); onState(s, sock); }).catch(() => {});
     return;
   }
   if (type === 4) {
     if (!sock.pwInflate) sock.pwInflate = streamInflater();
     const inflate = sock.pwInflate;
-    slowQ = slowQ.then(() => inflate(buf.slice(1))).then((s) => { if (ws === sock) onState(s, sock); }).catch(() => {});
+    slowQ = slowQ.then(() => inflate(buf.slice(1))).then((s) => { if (ws === sock) { noteState(at, s.now); onState(s, sock); } }).catch(() => {});
     return;
   }
-  if ((type !== 1 && type !== 3) || !slow) return;
-  const rec = type === 3 ? 22 : 19;
+  if ((type !== 1 && type !== 3 && type !== 5) || !slow) return;
+  const rec = type === 3 ? 22 : type === 5 ? 13 : 19;
   let o = 1;
   const t = dv.getFloat64(o, true), n = dv.getUint16(o + 8, true); o += 10;
+  noteFrame(buf.byteLength, t, frameInterval());
   const cars = [];
   for (let i = 0; i < n; i++, o += rec) {
-    const base = slowMap.get(dv.getUint32(o, true));
+    const base = slowMap.get(type === 5 ? dv.getUint16(o, true) : dv.getUint32(o, true));
     if (!base) continue;   // joined since the last full update: shows up within a second
-    const c = Object.assign({}, base, {
-      x: dv.getFloat32(o + 4, true), y: dv.getFloat32(o + 8, true), h: dv.getUint16(o + 12, true) / 65536 * 2 * Math.PI,
-      v: dv.getInt16(o + 14, true) / 100, thr: dv.getInt8(o + 16) / 127, brk: dv.getUint8(o + 17) / 255, str: dv.getInt8(o + 18) / 127,
-      pos: cars.length + 1 });
+    let c, f = -1;
+    if (type === 5) {   // lean map record: no steering, battery/ERS come with the state
+      c = Object.assign({}, base, {
+        x: dv.getInt16(o + 2, true) / 10, y: dv.getInt16(o + 4, true) / 10, h: dv.getUint16(o + 6, true) / 65536 * 2 * Math.PI,
+        v: dv.getInt16(o + 8, true) / 100, thr: dv.getInt8(o + 10) / 127, brk: dv.getUint8(o + 11) / 255, str: 0, pos: cars.length + 1 });
+      f = dv.getUint8(o + 12);
+    } else {
+      c = Object.assign({}, base, {
+        x: dv.getFloat32(o + 4, true), y: dv.getFloat32(o + 8, true), h: dv.getUint16(o + 12, true) / 65536 * 2 * Math.PI,
+        v: dv.getInt16(o + 14, true) / 100, thr: dv.getInt8(o + 16) / 127, brk: dv.getUint8(o + 17) / 255, str: dv.getInt8(o + 18) / 127,
+        pos: cars.length + 1 });
+    }
     if (type === 3) {
-      const f = dv.getUint8(o + 21);
+      f = dv.getUint8(o + 21);
       if (base.bat != null) c.bat = dv.getUint8(o + 19) / 255;
       c.ers = dv.getInt8(o + 20) / 127 * 150;
-      c.drsOpen = !!(f & 1); c.deploying = !!(f & 2); c.harvesting = !!(f & 4); c.inPit = !!(f & 8); c.retired = !!(f & 16); c.penalised = !!(f & 32);
     }
+    if (f >= 0) { c.drsOpen = !!(f & 1); c.deploying = !!(f & 2); c.harvesting = !!(f & 4); c.inPit = !!(f & 8); c.retired = !!(f & 16); c.penalised = !!(f & 32); }
     if (base.lt != null && !slow.paused) c.lt = base.lt + Math.max(0, t - slow.t);
     cars.push(c);
   }
@@ -193,6 +229,7 @@ function onBinary(buf, sock) {
   delete s.ev;
   ingest(s);
   if (ws && lidarFor !== ws.pwSel && ws.readyState === 1) { ws.send(JSON.stringify({ sel: lidarFor })); ws.pwSel = lidarFor; }
+  syncProfile();
 }
 
 function connect() {
@@ -200,9 +237,11 @@ function connect() {
   if (ws && ws.readyState <= 1) return;
   const base = S.api || location.origin;
   let sock;
-  try { sock = new WebSocket(base.replace(/^http/, "ws") + "/api/ws?v=" + version); } catch { return startPolling(); }
+  try { sock = new WebSocket(base.replace(/^http/, "ws") + "/api/ws?v=" + version + (version >= 4 ? profileQS() : "")); } catch { return startPolling(); }
   sock.binaryType = "arraybuffer";
   sock.pwSel = undefined;
+  sock.pwProf = version >= 4 ? JSON.stringify(profile()) : undefined;   // sent on the URL
+  resetQuality();
   ws = sock;
   let opened = false, got = false;
   const giveUp = setTimeout(() => { if (!opened) { try { sock.close(); } catch {} startPolling(); } }, 6000);
@@ -218,6 +257,8 @@ function connect() {
       const s = JSON.parse(m.data); onFull(s); ingest(s); return;
     }
     got = true;
+    const ty = new Uint8Array(m.data, 0, 1)[0];
+    if (ty === 2 || ty === 4) noteFrame(m.data.byteLength, null);   // position frames are timed in onBinary
     onBinary(m.data, sock);
   };
   sock.onclose = () => {
@@ -237,18 +278,22 @@ function connect() {
 async function startPolling() {
   if (polling) return;
   polling = true; setConn("polling");
+  resetQuality();
   let fails = 0;
   for (;;) {
     if (!closedForIdle) {
       try {
-        const r = await fetch(S.api + "/api/snapshot?since=" + lastEv, { cache: "no-store" });
-        const s = await r.json(); onFull(s); ingest(s); fails = 0; setConn("polling");
+        const t0 = performance.now();
+        const r = await fetch(S.api + "/api/snapshot?since=" + lastEv + profileQS(), { cache: "no-store" });
+        const txt = await r.text();
+        notePoll((performance.now() - t0) / 1000, txt.length);
+        const s = JSON.parse(txt); onFull(s); ingest(s); fails = 0; setConn("polling");
       } catch {
         if (++fails > 3) setConn("offline");
         if (fails % 10 === 0) { try { if ((await resolveApi()) !== S.api) return location.reload(); } catch {} }
       }
     }
-    await new Promise((res) => setTimeout(res, document.hidden || closedForIdle ? 5000 : 300));
+    await new Promise((res) => setTimeout(res, document.hidden || closedForIdle ? 5000 : S.quality === "low" || view === "none" ? 1000 : 300));
   }
 }
 

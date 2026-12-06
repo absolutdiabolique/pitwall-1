@@ -9,9 +9,11 @@
 //   "auth"     login state changed
 //   "lock"     the camera lock changed (car id or null)
 //   "conn"     connection status changed (S.conn)
+//   "quality"  the live feed / graphics quality changed (S.quality: "high" | "low"; js/quality.js)
 import { lerp, lerpAngle } from "./fmt.js";
 
 export const NET_DELAY = 0.35;  // render this far (sim s) behind the newest frame; positions arrive 5x/s (v4)
+const NET_DELAY_LOW = 0.9;      // ...and further on Low quality, where they arrive 2x/s and late more often
 
 export const S = {
   api: "",                       // race server base URL ("" = same origin)
@@ -28,6 +30,9 @@ export const S = {
   auth: { token: null, user: null, admin: false },
   myStatus: null,
   sparks: [],                    // new sparks since the last frame (3D effects pick them up)
+  quality: "high",               // "high" | "low": what the feed sends and how heavy the 3D view is (js/quality.js)
+  qualityPref: "auto",           // the viewer's choice: "auto" | "high" | "low"
+  netDelay: NET_DELAY,           // the render delay in use: eases towards NET_DELAY or NET_DELAY_LOW
 };
 
 // ---------------------------------------------------------------- events
@@ -88,6 +93,8 @@ export function ingest(s) {
   const c = S.clock;
   if (!c.init || rate !== c.rate || Math.abs(target - c.offset) > 0.4) { c.offset = target; c.rate = rate; c.init = true; }
   else c.offset += (target - c.offset) * 0.08;
+  const want = S.quality === "low" ? NET_DELAY_LOW : NET_DELAY;   // ease, so the cars never jump back or ahead
+  S.netDelay += Math.max(-0.03, Math.min(0.03, want - S.netDelay));
   S.snaps.push(s);
   while (S.snaps.length > 2 && S.snaps[1].t < s.t - 2) S.snaps.shift();
   if (s.sparks && s.sparks.length) S.sparks.push(...s.sparks);
@@ -140,10 +147,12 @@ function normalize(s, prev) {
 
 // ---------------------------------------------------------------- interpolation
 export function simNow(now = performance.now()) { return now / 1000 * S.clock.rate + S.clock.offset; }
-export function renderTime(now = performance.now()) { return simNow(now) - NET_DELAY * Math.max(S.clock.rate, 0.0001); }
+export function renderTime(now = performance.now()) { return simNow(now) - S.netDelay * Math.max(S.clock.rate, 0.0001); }
 
 /** Cars at sim time rt, interpolated between buffered frames (cubic Hermite along each car's velocity). */
 const running = (c) => !(c.retired || c.st === "retired");   // retired cars leave the track (still listed as OUT)
+/** Metres between two frames dt apart beyond which a car teleported instead of driving (40 m at High's 0.2 s). */
+export const teleportDist = (ca, cb, dt) => Math.max(40, 1.5 * Math.max(Math.abs(ca.v || 0), Math.abs(cb.v || 0)) * Math.max(0, dt) + 10);
 export function interpCars(rt) {
   const snaps = S.snaps;
   if (!snaps.length) return [];
@@ -155,9 +164,11 @@ export function interpCars(rt) {
   const prev = new Map(a.cars.map((c) => [c.id, c]));
   return b.cars.filter(running).map((cb) => {
     const ca = prev.get(cb.id);
-    if (!ca || Math.hypot(cb.x - ca.x, cb.y - ca.y) > 40) return cb;
     const dt = b.t - a.t;
-    if (dt > 0 && dt < 0.4) {
+    // a jump further than the car could drive in the gap is a teleport (pit box, respawn): show it where it is now.
+    // The bound grows with the gap: on Low (frames 0.5 s apart) a car at 100 m/s covers 50 m between frames.
+    if (!ca || Math.hypot(cb.x - ca.x, cb.y - ca.y) > teleportDist(ca, cb, dt)) return cb;
+    if (dt > 0 && dt < 0.75) {   // Hermite along the velocity: good up to Low quality's 2 frames/s
       const u2 = u * u, u3 = u2 * u, h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
       const ka = ca.v * dt, kb = cb.v * dt;
       return Object.assign({}, cb, {

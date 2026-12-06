@@ -110,6 +110,9 @@ export function attachSound(v3) {
   };
 }
 
+/** The 3D view loaded after the sound attached (it loads late on a bad connection): its camera is the listener now. */
+export function setSoundView(v3) { if (live) live.v3 = v3; }
+
 // ---------------------------------------------------------------- every frame (~30 Hz): listener, engines, cues
 function frame(now) {
   if (!live) return;
