@@ -143,6 +143,7 @@ V2 = {
     # more if over by > 10 km/h (once per tier per visit). Brutal on purpose.
     "pit_limit_from_u": 90.0, "pit_limit_to_end_m": 40.0, "pit_speed_tolerance": 0.3,
     "pit_speeding_penalty_s": 15.0, "pit_speeding_bad_kmh": 10.0, "pit_speeding_bad_penalty_s": 25.0, "pit_max_speed": 60.0,
+    "track_limits_penalty_s": 5.0,   # all four wheels past the white line in a race (every car, v1 too)
     "legacy_pit_speed": 12.0, "legacy_stop_s": 9.0, "legacy_repair_per_damage_s": 8.0, "legacy_clear_s": 4.0,
 }
 BOX_QUEUE_M = 12.0   # one pit box per team: a car whose teammate is in the box waits this far short of it
@@ -611,6 +612,10 @@ class Car:
         self.deploy_lap = 0.0    # J deployed since the line
         self.ers_now = 0.0       # W, + deploying / - harvesting (telemetry)
         self.penalty = 0.0       # s added to race time (unsafe release, ...)
+        self.track_limits = 0    # track limits penalties this race (all four wheels off)
+        self.off_track = False   # all four wheels past the white line right now
+        self.tl_armed = True     # the next four-wheels-off counts
+        self.tl_on_t = 0.0       # s with a wheel back on track since the last penalty
         self.service_left = 0.0  # v2 pit stop: crew still working
         self.serviced = False
         self.ers_cmd = 0.0       # API v2 inputs (used as the features land)
@@ -694,6 +699,19 @@ class Car:
         for lx, ly in ((hl, hw), (hl, -hw), (-hl, -hw), (-hl, hw)):
             out.append((self.x + c * lx - s * ly, self.y + s * lx + c * ly))
         return out
+
+    def wheels_lat(self):
+        """Lateral offset (+ = left of the centreline) of each wheel centre, from the car's centre offset and its
+        heading relative to the track."""
+        d = wrap_angle(self.h - track.hd[self.idx])
+        sd, cd = math.sin(d), math.cos(d)
+        return [self.lat + lx * sd + ly * cd
+                for lx, ly in ((TL_WHEEL_X, TL_WHEEL_Y), (TL_WHEEL_X, -TL_WHEEL_Y),
+                               (-TL_WHEEL_X, TL_WHEEL_Y), (-TL_WHEEL_X, -TL_WHEEL_Y))]
+
+    def four_wheels_off(self):
+        """All four tyres completely past the white line (kerbs and grass both count as off)."""
+        return all(abs(w) > HALF_WIDTH + TL_TYRE_HALF for w in self.wheels_lat())
 
     def grip(self):
         surf = P["surface"][self.surface]
@@ -1372,6 +1390,12 @@ def lidar_scan(car, cars):
 
 
 WRECK_PENALTY_S = 30.0   # 100% damage: towed back to the box and rebuilt, plus this much on race time
+# Track limits: a wheel is off when its whole tyre is past the white line (|lateral| > HALF_WIDTH). All four off
+# in a race = +5 s. One penalty per excursion: the car must have a wheel back on track for TL_REARM_S first.
+TL_WHEEL_X = 1.8         # wheel centres: +-half the wheelbase...
+TL_WHEEL_Y = 0.8         # ...and +-this across the car
+TL_TYRE_HALF = 0.2       # half a tyre's width
+TL_REARM_S = 1.0
 
 # ---------------- simulation ----------------
 class Sim:
@@ -1553,6 +1577,7 @@ class Sim:
                          "deploy_left_mj": max(0.0, V2["ers_deploy_per_lap_mj"] - c.deploy_lap / 1e6) if c.ers_cap else 0.0,
                          "power_kw": c.ers_now / 1e3},
                  "setup": c.setup, "mass": c.mass, "penalty_s": c.penalty,
+                 "track_limits": c.track_limits, "off_track": c.off_track,
                  "drs_zone": bool(DRS_MASK[c.idx]) if c.status == "track" else False,
                  "drs_available": (self.drs_ok(c, nb, lead_laps) if self.rules == "race" else bool(DRS_MASK[c.idx]))
                                   if c.status == "track" else False}
@@ -1897,10 +1922,32 @@ class Sim:
                             if len(near) >= 3:
                                 self.incident("spins at %d m" % c.s)
                                 self.spins = []
+            self.track_limits(cars, dt)
             self.t += dt
             self.timing.update(cars, self.t)
             if self.director is not None:
                 self.director.on_step()
+
+    def track_limits(self, cars, dt):
+        """All four wheels past the white line during a race: +5 s, once per excursion."""
+        done = self.director.finish if self.director is not None else {}
+        for c in cars:
+            if c.status != "track":
+                c.off_track, c.tl_armed, c.tl_on_t = False, True, 0.0
+                continue
+            c.off_track = c.four_wheels_off()
+            if not c.off_track:
+                c.tl_on_t += dt
+                if c.tl_on_t >= TL_REARM_S:
+                    c.tl_armed = True
+                continue
+            c.tl_on_t = 0.0
+            if c.tl_armed and self.rules == "race" and self.phase == "race" and c.name not in done:
+                c.tl_armed = False
+                c.track_limits += 1
+                pen = V2["track_limits_penalty_s"]
+                c.penalty += pen
+                event("penalty", "%s: track limits, all four wheels off at %d m, +%.0f s" % (c.name, c.s, pen), car=c.id)
 
     def rank(self):
         def progress(c):   # where the car really is: laps done + metres into the current lap
@@ -1945,7 +1992,7 @@ class Sim:
                     "glat": round(c.a_lat / 9.81, 2), "glong": round(c.a_long / 9.81, 2),
                     "err": bool(err), "ms": round(ms, 2), "alive": alive,
                     "api": c.api, "bat": round(c.soc / c.ers_cap, 3) if c.ers_cap else None, "ers": round(c.ers_now / 1e3, 1),
-                    "age": c.laps - c.tyre_laps0, "pen": c.penalty, "liv": (ACCOUNTS.get(c.owner) or {}).get("livery"), "setup": c.setup, "mass": round(c.mass, 1),
+                    "age": c.laps - c.tyre_laps0, "pen": c.penalty, "tl": c.track_limits, "liv": (ACCOUNTS.get(c.owner) or {}).get("livery"), "setup": c.setup, "mass": round(c.mass, 1),
                     "gap": (lambda g: round(g, 3) if g is not None else None)(nb.get(c.id, (None, None))[1]),
                     "int": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[len(out) - 1]) if out else None),
                     "lead": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[0]) if out else 0.0),
@@ -3680,7 +3727,7 @@ def ws_input(data, who):
 # /api/snapshot. It then gets only what that view draws. Nobody who doesn't ask gets anything different (bots never
 # read this feed: they get the world from step()). Only what is SENT changes; the simulation is the same for all.
 VIEWS = ("3d", "map", "none")
-NO_READER_KEYS = ("glat", "glong", "grip", "slip", "mass", "pen", "pitreq", "stops", "gap")   # no page draws these
+NO_READER_KEYS = ("glat", "glong", "grip", "slip", "mass", "tl", "pitreq", "stops", "gap")   # no page draws these (pen: the tower does)
 SCENE_KEYS = ("liv", "next", "surf", "dist", "str")   # only the 3D scene (livery, pit crews, smoke, steering) and sound
 SOUND_KEYS = ("surf",)   # of those, the engines on the map need only the surface (kerb rumble, gravel); ERS comes with the state
 

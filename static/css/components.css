@@ -185,6 +185,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .trow__n { font-weight: var(--fw-bold); letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trow__n em { font-style: normal; font-weight: var(--fw-regular); color: var(--text-2); margin-left: 3px; }
 .trow__g { text-align: right; white-space: nowrap; }
+.trow__n--pen { display: flex; align-items: baseline; min-width: 0; }
+.trow__n--pen > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.trow__pen { flex: none; margin-left: 5px; font-size: var(--fs-12); font-weight: var(--fw-bold); color: var(--alert); }
 .trow__g .chip { height: 16px; padding: 0 5px; border-radius: 3px; }
 .trow--own { background: var(--wash); }
 .trow--sel, .trow--sel:hover { background: color-mix(in srgb, var(--team) 22%, transparent); box-shadow: inset 2px 0 0 var(--team); }

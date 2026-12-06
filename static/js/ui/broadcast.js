@@ -184,7 +184,7 @@ export async function mount(el) {
       const f = flashes.get(c.id), fl = f && now - f.at < 1600 ? f.dir : "";
       const cls = [mine.has(c.id) && "own", c.id === S.selected && "sel", pair && pair.some((p) => p.id === c.id) && "battle", (c.lapsDown >= 1 || c.retired) && "out", c.best === fastest && fastest < 1e9 && inQ && "fastest", fl].filter(Boolean).join(" ");
       const html = C.towerRow({ id: c.id, pos: inQ ? i + 1 : c.pos, color: c.color, owner: o, num: multiCar() ? n : "", gapHTML: gapHTML(c, i, rows, inQ),
-        tyre: c.tyre, soc: c.bat, deploying: c.deploying || (c.ers > 100), drs: c.drsOpen || c.drs > 40 ? "on" : c.drs_available ? "avail" : "", cls });
+        pen: inQ ? 0 : c.pen, tyre: c.tyre, soc: c.bat, deploying: c.deploying || (c.ers > 100), drs: c.drsOpen || c.drs > 40 ? "on" : c.drs_available ? "avail" : "", cls });
       let r = rowEls.get(c.id);
       if (!r) { r = document.createElement("div"); r.style.transform = `translateY(${i * ROW_H}px)`; twl.append(r); rowEls.set(c.id, r); }
       if (r._h !== html) { r.innerHTML = html; r._h = html; }
@@ -373,7 +373,7 @@ export async function mount(el) {
       const mine = new Set(myCars().map((c) => c.id));
       html = s.cars.filter((c) => c.pos != null).sort((a, b) => PR ? (a.best ?? 1e9) - (b.best ?? 1e9) : a.pos - b.pos).map((c, i, rows) => {
         const [o, n] = carParts(c);
-        return C.towerRow({ id: c.id, pos: c.pos, color: c.color, owner: o, num: multiCar() ? n : "", gapHTML: gapHTML(c, i, rows, phase() === "quali" || PR), tyre: c.tyre, soc: c.bat, drs: c.drsOpen || c.drs > 40 ? "on" : "", cls: [mine.has(c.id) && "own", c.id === S.selected && "sel"].filter(Boolean).join(" ") });
+        return C.towerRow({ id: c.id, pos: c.pos, color: c.color, owner: o, num: multiCar() ? n : "", gapHTML: gapHTML(c, i, rows, phase() === "quali" || PR), pen: phase() === "quali" || PR ? 0 : c.pen, tyre: c.tyre, soc: c.bat, drs: c.drsOpen || c.drs > 40 ? "on" : "", cls: [mine.has(c.id) && "own", c.id === S.selected && "sel"].filter(Boolean).join(" ") });
       }).join("");
     } else if (sheetTab === "car") {
       paintCard(true);

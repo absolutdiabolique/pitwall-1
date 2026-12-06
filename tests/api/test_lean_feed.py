@@ -20,7 +20,7 @@ from tests.sim.race_tools import grid, run_until
 N_CARS = 22
 SCENE = {"liv", "next", "surf", "dist", "str"}
 SOUND_NEEDS = {"id", "st", "slide", "surf", "ers", "bat"}   # state keys js/sound reads (x/y/h/v/thr/brk/flags: the fast frames)
-NO_READER = {"glat", "glong", "grip", "slip", "mass", "pen", "pitreq", "stops", "gap"}
+NO_READER = {"glat", "glong", "grip", "slip", "mass", "tl", "pitreq", "stops", "gap"}
 MAP_NEEDS = {"id", "name", "owner", "color", "slot", "pos", "tyre", "drs", "slide", "ghost", "st", "bat", "ers", "laps",
              "best", "last", "int", "lead", "wear", "age", "setup", "dmg", "err", "ms", "alive", "api", "s"}
 

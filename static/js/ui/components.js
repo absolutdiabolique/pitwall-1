@@ -60,7 +60,9 @@ export function towerRow(r) {
   const cls = (r.cls || "").split(/\s+/).filter(Boolean).map((c) => " trow--" + c).join("");
   return `<div class="trow${cls}" data-id="${esc(r.id)}" style="${teamStyle(r.color)}" role="button" tabindex="-1">`
     + `<span class="trow__p">${r.pos ?? "–"}</span><i class="tick"></i>`
-    + `<span class="trow__n">${esc(r.owner)}${r.num ? `<em>${esc(r.num)}</em>` : ""}</span>`
+    + (r.pen > 0   // time penalties: the name gives way, the "+5s" always shows
+      ? `<span class="trow__n trow__n--pen"><span>${esc(r.owner)}${r.num ? `<em>${esc(r.num)}</em>` : ""}</span><b class="trow__pen" title="Time penalties">+${esc(Math.round(r.pen))}s</b></span>`
+      : `<span class="trow__n">${esc(r.owner)}${r.num ? `<em>${esc(r.num)}</em>` : ""}</span>`)
     + `<span class="trow__g">${r.gapHTML ?? ""}</span>${r.tyre ? tyre(r.tyre) : "<span></span>"}${bat(r.soc, r.deploying)}${drsDot(r.drs)}</div>`;
 }
 
