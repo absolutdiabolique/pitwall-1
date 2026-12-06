@@ -8,7 +8,7 @@ import * as C from "./components.js";
 import { esc, lap, gap as fmtGap, countdown, kmh, pct, tyreName, carParts, carLabel, hhmm, cap, inkFor, at, until } from "../fmt.js";
 import { v3ready } from "../three/boot.js";
 import { setMap } from "../map2d.js";
-import { openScript, openLogin } from "./account.js";
+import { openScript, openLogin, openPractice } from "./account.js";
 import { act } from "../track.js";
 import { attachSound, toggleSound, onSound, soundState, setSoundView } from "../sound/index.js";
 import { paintSoundBtn, toggleSoundPanel, closeSoundPanel } from "../sound/panel.js";
@@ -18,6 +18,7 @@ const CAMS = [["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["cockpit"
 const ROW_H = 24;
 
 export async function mount(el) {
+  const PR = S.feed === "/practice";   // the practice track: lap times, no race
   const release = want();
   const subs = [];
   // On Low quality the page starts on the map and fetches the 3D view (three.js + models, ~2 MB) only when the
@@ -158,7 +159,7 @@ export async function mount(el) {
   function paint() {
     const s = S.latest;
     if (!s) { towerEl.hidden = true; return; }
-    const ph = phase(s), inQ = ph === "quali";
+    const ph = phase(s), inQ = ph === "quali" || PR;
     const rows = s.cars.filter((c) => c.pos != null).sort((a, b) => a.pos - b.pos);
     if (inQ) rows.sort((a, b) => (a.best ?? 1e9) - (b.best ?? 1e9));
     const pair = battlePair(rows);
@@ -170,8 +171,8 @@ export async function mount(el) {
     const sc = s.sc && s.sc.on;
     twh.className = "tower__head" + (sc && collapsed ? " tower__head--sc" : "");
     const head = collapsed
-      ? (sc ? `<span>SC</span>` : `<span class="label">${inQ ? "QUALI" : "LAP " + (s.race?.lap ?? rows[0]?.laps ?? "")}</span>`) + `<button class="btn--icon btn" data-collapse aria-label="Expand timing tower">${C.icon.chevronR}</button>`
-      : `<div class="seg" role="group" aria-label="Tower shows">${[["int", "INT"], ["leader", "LEADER"], ["tyres", "TYRES"]].map(([k, n]) => `<button data-mode="${k}" class="${towerMode === k ? "on" : ""}">${n}</button>`).join("")}</div><button class="btn btn--icon" data-collapse aria-label="Collapse timing tower">${C.icon.chevronL}</button>`;
+      ? (sc ? `<span>SC</span>` : `<span class="label">${PR ? "PRACTICE" : inQ ? "QUALI" : "LAP " + (s.race?.lap ?? rows[0]?.laps ?? "")}</span>`) + `<button class="btn--icon btn" data-collapse aria-label="Expand timing tower">${C.icon.chevronR}</button>`
+      : PR ? `<span class="label">BEST LAPS</span><button class="btn btn--icon" data-collapse aria-label="Collapse timing tower">${C.icon.chevronL}</button>` : `<div class="seg" role="group" aria-label="Tower shows">${[["int", "INT"], ["leader", "LEADER"], ["tyres", "TYRES"]].map(([k, n]) => `<button data-mode="${k}" class="${towerMode === k ? "on" : ""}">${n}</button>`).join("")}</div><button class="btn btn--icon" data-collapse aria-label="Collapse timing tower">${C.icon.chevronL}</button>`;
     if (twh._h !== head) { twh.innerHTML = head; twh._h = head; }
     let list = rows;
     if (MOBILE.matches) list = rows.filter((c, i) => i < 3 || mine.has(c.id) || c.id === S.selected);
@@ -210,7 +211,7 @@ export async function mount(el) {
   const battleEl = $("battle");
   let battleSince = new Map();
   function paintBattle(pair) {
-    if (!pair || MOBILE.matches || phase() !== "race") { battleEl.hidden = true; return; }
+    if (!pair || PR || MOBILE.matches || phase() !== "race") { battleEl.hidden = true; return; }
     const [chaser, held] = pair;
     const key = chaser.id + ">" + held.id;
     if (!battleSince.has(key)) battleSince = new Map([[key, { at: performance.now(), g0: chaser.int }]]);
@@ -244,7 +245,7 @@ export async function mount(el) {
     if (trace.pts.length > 900) trace.pts.splice(0, 300);
     const path = (pts) => pts.length > 1 ? "M" + pts.map(([u, v]) => (u * 300).toFixed(1) + " " + (56 - Math.min(1, v / 95) * 50).toFixed(1)).join(" L") : "";
     const top = Math.max(0, ...trace.pts.map((p) => p[1]));
-    const ahead = c.pos > 1 && c.int != null ? `${fmtGap(c.int)} to P${c.pos - 1}` : c.pos === 1 ? "Leading" : "";
+    const ahead = PR ? "" : c.pos > 1 && c.int != null ? `${fmtGap(c.int)} to P${c.pos - 1}` : c.pos === 1 ? "Leading" : "";
     const ers = c.ers != null && c.bat != null ? `${c.ers > 5 ? "DEPLOY" : c.ers < -5 ? "HARVEST" : "HOLD"}` : "";
     const setup = c.setup && typeof c.setup === "object" ? c.setup : null;
     const SU = [["downforce", "DF"], ["drag", "DRAG"], ["battery", "BATT"], ["tyres", "TYRE"], ["weight", "WGT"]];
@@ -269,7 +270,7 @@ export async function mount(el) {
         ${mine ? `<div class="cc__act"><button class="btn btn--sm" data-act="script">My script</button><span class="muted">${c.err ? '<span class="err">bot error</span>' : c.alive === false ? "bot not running" : c.alive === null ? "bot parked for the break" : c.ms != null ? `drive() ${(+c.ms).toFixed(2)} ms` : ""}</span></div>` : ""}
       </div>`;
   }
-  cardEl.addEventListener("click", (e) => { if (e.target.closest('[data-act="script"]')) openScript(); });
+  cardEl.addEventListener("click", (e) => { if (e.target.closest('[data-act="script"]')) PR ? openPractice() : openScript(); });
   // the card is redrawn several times a second, so a click can land on a replaced button: act on the press
   cardEl.addEventListener("pointerdown", (e) => { if (e.button === 0 && e.target.closest("[data-lock]")) { e.preventDefault(); toggleLock(); paintCard(); } });
 
@@ -321,7 +322,13 @@ export async function mount(el) {
   function paintCenter() {
     const s = S.latest, ph = phase(s), now = serverNow();
     let html = "", pill = "";
-    if (!s) html = S.conn === "offline" ? `<div class="bc__panel glass"><span class="label">Race server</span><b>Offline right now</b><span class="muted">Trying again in a few seconds.</span></div>` : "";
+    if (!s) html = S.conn === "offline" ? `<div class="bc__panel glass"><span class="label">${PR ? "Practice server" : "Race server"}</span><b>Offline right now</b><span class="muted">Trying again in a few seconds.</span></div>` : "";
+    else if (PR) {
+      const mine = myCars().length > 0;
+      const btn = S.auth.user ? `<button class="btn btn--sm btn--primary" data-act="practice">${mine ? "My practice script" : "Run my bot here"}</button>` : `<button class="btn btn--sm btn--primary" data-act="login">Enter a bot</button>`;
+      pill = `<div class="bc__pill glass"><span class="chip">PRACTICE</span><b>Classic</b><span class="muted hide-sm">${s.cars.length} car${s.cars.length === 1 ? "" : "s"} · runs all day · not scored</span>${btn}</div>`;
+      if (!s.cars.length) html = `<div class="bc__panel glass bc__next"><span class="label">Practice · Classic track</span><b>Nobody is practising right now</b><span class="muted">Put your bot on the practice track any time, even during a race. Nothing here counts, and your race script isn't touched.</span><div class="row">${btn}<a class="btn btn--sm" href="/">Watch the race</a></div></div>`;
+    }
     else if (ph === "grid" || (ph === "race" && S.race.at && S.race.at - now > -2 && S.race.at - now < 3600)) {
       const left = (s.race && s.race.lights_out_at) || S.race.at ? S.race.at - now : 0;
       const lit = left > 0 && left <= 5 ? Math.min(5, 6 - Math.ceil(left)) : 0;
@@ -341,7 +348,7 @@ export async function mount(el) {
     if (center._h !== html) { center.innerHTML = html; center._h = html; }
     if (pillEl._h !== pill) { pillEl.innerHTML = pill; pillEl._h = pill; }
   }
-  const onAct = (e) => { const a = e.target.closest("[data-act]"); if (!a) return; a.dataset.act === "script" ? openScript() : openLogin(true); };
+  const onAct = (e) => { const a = e.target.closest("[data-act]"); if (!a) return; a.dataset.act === "practice" ? openPractice() : a.dataset.act === "script" ? openScript() : openLogin(true); };
   center.addEventListener("click", onAct);
   pillEl.addEventListener("click", onAct);
 
@@ -364,9 +371,9 @@ export async function mount(el) {
     let html = "";
     if (sheetTab === "standings") {
       const mine = new Set(myCars().map((c) => c.id));
-      html = s.cars.filter((c) => c.pos != null).sort((a, b) => a.pos - b.pos).map((c, i, rows) => {
+      html = s.cars.filter((c) => c.pos != null).sort((a, b) => PR ? (a.best ?? 1e9) - (b.best ?? 1e9) : a.pos - b.pos).map((c, i, rows) => {
         const [o, n] = carParts(c);
-        return C.towerRow({ id: c.id, pos: c.pos, color: c.color, owner: o, num: multiCar() ? n : "", gapHTML: gapHTML(c, i, rows, phase() === "quali"), tyre: c.tyre, soc: c.bat, drs: c.drsOpen || c.drs > 40 ? "on" : "", cls: [mine.has(c.id) && "own", c.id === S.selected && "sel"].filter(Boolean).join(" ") });
+        return C.towerRow({ id: c.id, pos: c.pos, color: c.color, owner: o, num: multiCar() ? n : "", gapHTML: gapHTML(c, i, rows, phase() === "quali" || PR), tyre: c.tyre, soc: c.bat, drs: c.drsOpen || c.drs > 40 ? "on" : "", cls: [mine.has(c.id) && "own", c.id === S.selected && "sel"].filter(Boolean).join(" ") });
       }).join("");
     } else if (sheetTab === "car") {
       paintCard(true);
@@ -387,7 +394,7 @@ export async function mount(el) {
   function paintMobileTop() {
     const s = S.latest;
     if (!s || !MOBILE.matches) { mtop.innerHTML = ""; return; }
-    const lapTxt = s.race && s.race.lap ? `L${s.race.lap}<span class="muted">/${s.race.laps_total || 50}</span>` : esc(cap(phase(s)));
+    const lapTxt = PR ? "Practice" : s.race && s.race.lap ? `L${s.race.lap}<span class="muted">/${s.race.laps_total || 50}</span>` : esc(cap(phase(s)));
     const lk = S.locked != null ? `<button class="bc__mlock" data-lock aria-label="Unlock the camera">${lockHTML(true)}</button>` : "";
     const snd = `<button class="bc__msnd" data-snd aria-haspopup="dialog"></button>`;   // painted in place: re-rendering it mid-tap would eat the tap
     const q = `<button class="bc__mq" data-q></button>`;

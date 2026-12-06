@@ -2,12 +2,14 @@
 import { S, on, phase, serverNow, myCars } from "./store.js";
 import { start, api } from "./net.js";
 import { route, startRouter, navigate } from "./router.js";
-import { refreshMe, openLogin, openScript, openSetup, openLivery, logout } from "./ui/account.js";
+import { refreshMe, openLogin, openScript, openSetup, openLivery, openPractice, logout } from "./ui/account.js";
 import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
 import "./track.js";   // site analytics (what people click and watch), see analytics.py
 
 route("/", () => import("./ui/broadcast.js"), { name: "live" });
+route("/practice", () => import("./ui/broadcast.js"), { name: "live" });   // same full-screen layout as the race
+if (/^\/practice\/?$/.test(location.pathname)) S.feed = "/practice";   // this page shows the practice track's feed
 route("/schedule", () => import("./ui/pages/schedule.js"), { name: "schedule" });
 route("/standings", () => import("./ui/pages/standings.js"), { name: "standings" });
 route("/markets", () => import("./ui/pages/markets.js"), { name: "markets" });
@@ -21,7 +23,7 @@ route("/404", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.notFoun
 
 // ---------------------------------------------------------------- top bar
 const bar = document.getElementById("topbar");
-const NAV = [["/", "Live"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/markets", "Markets"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
+const NAV = [["/", "Live"], ["/practice", "Practice"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/markets", "Markets"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
 bar.innerHTML = `<a class="wordmark" href="/" aria-label="PITWALL home">PIT<b>WALL</b></a>
   <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}">${n}</a>`).join("")}</div></nav>
   <div class="topbar__sp"></div>
@@ -51,6 +53,12 @@ function paintRaceBar() {
   if (!s) { raceBar.hidden = S.conn !== "offline"; raceBar.innerHTML = S.conn === "offline" ? `<div><span class="dot dot--alert"></span>Server offline</div>` : ""; return; }
   const ph = phase(s), r = s.race || {}, now = serverNow();
   const parts = [];
+  if (S.feed) {   // the practice track
+    const html = `<div><span class="big">Practice</span></div><div class="hide-sm"><span class="muted">Classic ·</span>${s.cars.length} car${s.cars.length === 1 ? "" : "s"}<span class="muted">· not scored</span></div>`;
+    raceBar.hidden = false;
+    if (raceBar._h !== html) { raceBar.innerHTML = html; raceBar._h = html; }
+    return;
+  }
   if (ph === "race") parts.push(`<div><span class="label">Lap</span><span class="big">${r.lap ?? (Math.max(0, ...s.cars.map((c) => c.laps || 0)) + 1)}${r.laps_total ? `<span class="muted"> / ${r.laps_total}</span>` : ""}</span></div>`);
   else {
     const far = !r.next || r.next.quali_at - now > 2 * 3600;   // "Overnight" only when racing is hours away
@@ -83,7 +91,7 @@ function paintAcct() {
   const color = myCars()[0]?.color || "var(--text-2)";
   acct.innerHTML = `<div class="menu"><button class="acct glass" data-a="menu" aria-haspopup="true" aria-expanded="false"><i style="background:${esc(color)}"></i>${esc(S.auth.user)}${icon.chevronD}</button>
     <div class="menu__list glass" hidden role="menu">
-      <button role="menuitem" data-a="script">My script</button><button role="menuitem" data-a="setup">Car setup</button><button role="menuitem" data-a="livery">Livery</button><a role="menuitem" href="/markets">Markets</a>
+      <button role="menuitem" data-a="script">My script</button><button role="menuitem" data-a="practice">Practice</button><button role="menuitem" data-a="setup">Car setup</button><button role="menuitem" data-a="livery">Livery</button><a role="menuitem" href="/markets">Markets</a>
       <a role="menuitem" href="/team/${encodeURIComponent(S.auth.user)}">My team</a>
       ${S.auth.admin ? `<hr><button role="menuitem" data-a="pause">Pause / resume</button><button role="menuitem" data-a="speed">Sim speed…</button>` : ""}
       <hr><button role="menuitem" data-a="logout">Log out</button></div></div>`;
@@ -97,6 +105,7 @@ acct.addEventListener("click", async (e) => {
     case "signup": return openLogin(true);
     case "menu": list.hidden = !list.hidden; b.setAttribute("aria-expanded", String(!list.hidden)); return;
     case "script": close(); return openScript();
+    case "practice": close(); return openPractice();
     case "setup": close(); return openSetup();
     case "livery": close(); return openLivery();
     case "logout": close(); return logout();

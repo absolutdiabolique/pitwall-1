@@ -17,6 +17,7 @@ const NET_DELAY_LOW = 0.9;      // ...and further on Low quality, where they arr
 
 export const S = {
   api: "",                       // race server base URL ("" = same origin)
+  feed: "",                      // live feed prefix: "" = the race, "/practice" = the practice track
   conn: "connecting",            // connecting | live | polling | offline | fixtures
   sample: false,                 // true when showing fixtures instead of the live server
   track: null, trackId: null,    // geometry from /api/track
