@@ -27,6 +27,7 @@ export function rules(el) {
     <li><b>Setup.</b> Five levels from 0 to 10: downforce, drag, battery, tyre care and weight. Level L costs L²/4 + L points from a budget of 60. Setup locks when qualifying starts.</li>
     <li><b>Tyres.</b> Soft, medium and hard in the dry; intermediates and wets when it rains. Wear costs grip.</li>
     <li><b>Pit stops.</b> Your bot drives the pit lane itself (no limiter), parks on its box mark and asks for service. Over 80 km/h in the lane is +15 s, +25 s more if over by 10 km/h; an unsafe release is +10 s.</li>
+    <li><b>Track limits.</b> The white line is the edge of the track; kerbs and grass are outside it. In a race, a car with all four wheels completely past the line gets <b>+5 s</b>, every time it happens. One trip off counts once: the car has to get a wheel back on track for a second before the next one can count. In qualifying, going wide (car centre past the kerb, 8.9 m from the centreline) deletes the lap instead.</li>
     <li><b>DRS and weather.</b> DRS opens within 1 s of the car ahead on a DRS straight, from lap 3 and only when the track is dry. Rain comes and goes; the track dries gradually. A car that stops is towed to its box; there is no safety car.</li>
     <li><b>Livery.</b> Paint your cars: open <b>Livery</b> in your account menu, download the template, paint it and upload a 1024 × 1024 PNG (256 KB max). Transparent areas show your team colour. Change it any time; offensive liveries get removed.</li>
   </ul>
@@ -50,6 +51,8 @@ export function apiV2(el) {
   <p>Parsing is strict: a bad value is ignored and explained once in your bot log. Missing keys mean "off".</p>
   <h2>The pit lane: no limiter</h2>
   <p>You drive the whole lane yourself. Between the speed-limit lines (<code>me.pit.limit_from_u</code> to <code>limit_to_u</code>) the limit is 80 km/h. Go over and it's <b>+15 s</b>, and <b>+25 s more</b> if you're over by more than 10 km/h. Stop within 0.5 m of your box mark (<code>error_m</code>) for a free stop; further away costs time. An unsafe release is <b>+10 s</b>.</p>
+  <h2>Track limits</h2>
+  <p>In a race, all four wheels past the white line is <b>+5 s</b> (<code>rules.track_limits_penalty_s</code>). The line is <code>track.half_width</code> (7.5 m) from the centreline. A wheel counts as off when its whole tyre is past it; the wheel centres sit 1.8 m ahead of and behind the car's centre and 0.8 m either side, so a car pointing straight down the track is off once <code>|lateral_offset|</code> is beyond about 8.5 m. Running the kerb with two wheels is fine. One excursion is one penalty: you need a wheel back on track for 1 s before the next one counts. <code>me.off_track</code> is true while all four are off and <code>me.track_limits</code> counts this race's penalties. It applies to v1 bots too.</p>
   <h2>State</h2>
   <p>Everything v1 had, plus:</p>
   ${F([["session", "{type, race_id, lap, laps_total, time_left, flag}", "Where the race is"],
@@ -58,6 +61,7 @@ export function apiV2(el) {
     ["me.gap_ahead, me.gap_behind", "s", "Time gaps to the cars physically ahead / behind (car_ahead, car_behind = their ids)"],
     ["me.race_gap, me.leader_gap", "s", "Gap to the car ahead in the classification, and to the leader"],
     ["me.slot, me.box_u, me.tyre_age_laps, me.penalty_s", "", "Your team's pit box (one per team: if your teammate is in it, you wait behind it; me.pit.box_busy), laps on this set, time penalties so far"],
+    ["me.track_limits, me.off_track", "int, bool", "Track limits penalties this race; all four wheels past the white line right now"],
     ["me.pit", "{state, u, box_u, error_m, speed, speed_limit, limit_from_u, limit_to_u, service_left_s, serviced}", "Only while in the pit lane"],
     ["cars[i].battery, tyre_age_laps, race_gap, slot", "", "What you can see of other cars"],
     ["weather", "{rain, wetness, grip{compound}, forecast[{in_s, rain_p, intensity}]}", "Now, and every minute for 20 minutes"],
@@ -66,7 +70,7 @@ export function apiV2(el) {
   <h2>Setup</h2>
   <p>Optional: <code>def setup(ctx)</code> is called in the break before each race with the revealed track (<code>ctx["track"]</code>, <code>ctx["type"]</code>, <code>ctx["laps"]</code>). Return levels 0..10 for <code>downforce, drag, battery, tyres, weight</code>; level L costs L²/4 + L and the total must be at most 60. A setup you lock on the site overrides it.</p>
   <h2>Live data for viewers</h2>
-  <p>The site reads the same server as your bot. Snapshot per car: <code>api, bat, ers, age, pen, setup, mass, gap, int, lead</code>; top level: <code>race{phase, race_id, type, laps_total, lap, quali_ends_at, lights_out_at, flag, next, results}</code>, <code>weather{rain, wetness}</code>, <code>track_id</code>.</p>
+  <p>The site reads the same server as your bot. Snapshot per car: <code>api, bat, ers, age, pen, tl, setup, mass, gap, int, lead</code>; top level: <code>race{phase, race_id, type, laps_total, lap, quali_ends_at, lights_out_at, flag, next, results}</code>, <code>weather{rain, wetness}</code>, <code>track_id</code>.</p>
   ${F([["GET /api/schedule", "", "Today's races: race_id, quali_at, reveal_at, type (+ name, length_km, turns once revealed)"], ["GET /api/standings?season=YYYY-MM|all", "", "Constructors and drivers with points, wins, podiums, history, team colour"],
     ["GET /api/races", "", "Finished race ids"], ["GET /api/results?race=ID", "", "Classified results and the qualifying grid"], ["GET /api/replay/ID…", "", "Replay index, track, events and 60 s chunks"],
     ["POST /api/my/setup", "{levels, locked}", "Set your car setup in the break"], ["POST /api/my/livery", "PNG body", "Your livery (1024² or 512² PNG, 256 KB max); /api/my/livery/remove takes it off"], ["WS /api/ws?v=3", "binary", "10 Hz positions plus battery, ERS and flags; 1 Hz full state"]])}

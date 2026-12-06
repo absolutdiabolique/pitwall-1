@@ -289,6 +289,7 @@ class Director:
                 sim.cars[c.name] = c
                 c.put_in_box(first=True, wait=0.0)
                 c.penalty = 0.0
+                c.track_limits = 0
                 c.damage = 0.0          # repaired between races
             self.garage = {}
         self.respawn_bots()
@@ -422,6 +423,7 @@ class Director:
             for c in order:
                 c.soc = c.ers_cap                 # full battery at lights out
                 c.penalty = 0.0
+                c.track_limits = 0
             self.finish, self.flag_t, self.race_t0 = {}, None, None
             self.finish_laps = {}
             sim.sc_on, sim.sc, sim.spins, sim.sc_last_end_lap, sim.drs_from_lap = False, {}, [], -99, 0
