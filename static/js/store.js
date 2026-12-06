@@ -15,6 +15,7 @@ export const NET_DELAY = 0.35;  // render this far (sim s) behind the newest fra
 
 export const S = {
   api: "",                       // race server base URL ("" = same origin)
+  feed: "",                      // live feed prefix: "" = the race, "/practice" = the practice track
   conn: "connecting",            // connecting | live | polling | offline | fixtures
   sample: false,                 // true when showing fixtures instead of the live server
   track: null, trackId: null,    // geometry from /api/track
