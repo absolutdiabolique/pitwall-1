@@ -4123,6 +4123,9 @@ def main():
         if renamed:
             print("tracks: %d past races renamed" % renamed, flush=True)
         if not demo:
+            if os.environ.get("PITWALL_SHIFT_FROM") and os.environ.get("PITWALL_SHIFT_MIN"):   # race control delay
+                SIM.director.schedule = SCHED.ShiftedSchedule(SIM.director.schedule, parse_when(os.environ["PITWALL_SHIFT_FROM"]),
+                                                              60.0 * float(os.environ["PITWALL_SHIFT_MIN"]))
             SIM.director.restore(load_json(os.path.join(DATA_DIR, "director.json"), {}))
         today = SCHED.local_date(time.time())
         for d in (today, today + __import__("datetime").timedelta(days=1)):

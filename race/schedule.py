@@ -146,3 +146,33 @@ class LaunchSchedule:
         if self.launch_at - 3 * 3600 < now < self.extra[-1]["quali_at"] + 3 * 3600:
             return False                     # non-stop: no overnight break
         return is_overnight(now)
+
+
+class ShiftedSchedule:
+    """Race control delay: every slot whose (unshifted) qualifying is at or after `from_t` moves `shift_s` later.
+    Race ids stay the same, so each slot keeps its track. Set with PITWALL_SHIFT_FROM + PITWALL_SHIFT_MIN."""
+    def __init__(self, base, from_t, shift_s):
+        self.base, self.from_t, self.shift_s = base, from_t, shift_s
+
+    def _move(self, s):
+        if s["quali_at"] < self.from_t:
+            return s
+        return dict(s, quali_at=s["quali_at"] + self.shift_s, reveal_at=s["reveal_at"] + self.shift_s, shifted=True)
+
+    def shifted(self, slot):
+        """`slot` (e.g. restored from director.json) with this delay applied, unless it already has it."""
+        return slot if slot.get("shifted") else self._move(slot)
+
+    def day(self, date=None):
+        return sorted((self._move(s) for s in self.base.day(date)), key=lambda s: s["quali_at"])
+
+    def next_slot(self, now):
+        d0 = local_date(now)
+        for k in range(3):
+            for s in self.day(d0 + dt.timedelta(days=k)):
+                if s["quali_at"] > now:
+                    return s
+        return None
+
+    def is_overnight(self, now):
+        return self.base.is_overnight(now if now < self.from_t else now - self.shift_s)
