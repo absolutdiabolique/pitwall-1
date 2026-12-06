@@ -9,6 +9,7 @@ What it does (the model's own guide, F1_NOVA_Technical_Guide_v1.md, sections 4, 
 - drops the hangar, the reveal rig, the under-panel foil and the model's own "27" race numbers
 - applies modifiers (subdivision at 0, a Decimate put first so solidified shells stay closed), puts every part in the
   car frame (origin at the rig, x - 0.25 so mid-wheelbase sits where the old car had it), keeps LiveryUV on paint only
+- wing elements get "LIVW_<material>" names, so a player's livery is painted on the wings as well
 - three LODs (~265 k / 58 k / 8 k triangles) + the internals (power unit, gearbox, tanks, wiring: ~62 k), Draco
 The game rig that animates the parts is static/js/three/nova.js.
 """
@@ -72,6 +73,8 @@ def target(n, i, lod):
     t = min(T, max(t * s, 12 if lod == 2 else 24))
     return int(t)
 
+import re
+WING = re.compile(r"^F1_(FW_(Main|Flap\d|Endplate|Diveplane)|RW_(MainPlane|DRSFlap|Gurney)|BeamWing\.(Upper|Lower))")
 def bake(lod, which):
     scene_objs = []
     total = 0
@@ -94,6 +97,11 @@ def bake(lod, which):
         if dec: o.modifiers.remove(dec)
         me.transform(mw)
         me.transform(mathutils.Matrix.Translation(-ORIGIN + mathutils.Vector((XOFF, 0, 0))))
+        if WING.match(o.name):   # wings take the player's livery too: own material names so the game can tell
+            for k, m in enumerate(me.materials):
+                if m and m.name != "F1_Livery" and not m.name.startswith("LIVW_"):
+                    me.materials[k] = bpy.data.materials.get("LIVW_" + m.name) or m.copy()
+                    me.materials[k].name = "LIVW_" + m.name
         livery = any(m and m.name == "F1_Livery" for m in me.materials)
         for uv in list(me.uv_layers):
             if not (livery and uv.name == "LiveryUV"): me.uv_layers.remove(uv)

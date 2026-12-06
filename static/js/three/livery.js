@@ -7,7 +7,7 @@
 // Transparent pixels show the team colour. The template is drawn from the same numbers, so it lines up exactly.
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { novaStatic, novaPreviewMats } from "./nova.js";
+import { novaStatic, novaPreviewMats, liveryFit } from "./nova.js";
 
 // car frame: x forward, y up, z to the car's right (metres)
 export const LIV = { size: 1024, sc: 180, ox: 21, x0: -2.8, x1: 2.65, y0: -0.05, y1: 1.25, z0: -1.15, z1: 1.15, right: 40, left: 314, top: 590 };
@@ -60,7 +60,7 @@ export function liveryTexture(url) {
 // ------------------------------------------------------------------ the car model (template + preview)
 /** The car as baked geometry in the car frame: [{ g, name, src }] (the NOVA model, js/three/nova.js). */
 export const carModel = () => novaStatic();
-const isBody = (p) => p.name === "F1_Livery";
+const isBody = (p) => p.name === "F1_Livery" || p.name.startsWith("LIVW_");   // bodywork + the wing elements
 
 /** The template PNG (as a canvas): outlines of the paintable body in each view, labels in the margins. */
 export async function buildTemplate() {
@@ -69,7 +69,12 @@ export async function buildTemplate() {
   const R = new THREE.WebGLRenderer({ antialias: false, alpha: true, preserveDrawingBuffer: true });
   R.setPixelRatio(1); R.setSize(S, S, false); R.setClearColor(0x000000, 0);
   const scene = new THREE.Scene(), mat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
-  for (const p of parts) scene.add(new THREE.Mesh(p.g, mat));
+  const v = new THREE.Vector3();
+  for (const p of parts) {   // drawn where the game reads the sheet for each point of the car (nova.js liveryFit)
+    const g = p.g.clone(), pos = g.getAttribute("position");
+    for (let i = 0; i < pos.count; i++) { liveryFit(v.fromBufferAttribute(pos, i)); pos.setXYZ(i, v.x, v.y, v.z); }
+    scene.add(new THREE.Mesh(g, mat));
+  }
   const views = [
     { box: [LIV.x0, LIV.x1, LIV.y1, LIV.y0], pos: [0, 0, 10], up: [0, 1, 0], y: LIV.right, h: LIV.y1 - LIV.y0 },
     { box: [-LIV.x1, -LIV.x0, LIV.y1, LIV.y0], pos: [0, 0, -10], up: [0, 1, 0], y: LIV.left, h: LIV.y1 - LIV.y0 },

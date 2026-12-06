@@ -27,6 +27,17 @@ const DRS_P = b2g(-2.839, 0, 1.018), DRS_MAX = 0.4538;                   // flap
 const SW_P = b2g(0.66, 0, 0.585), SW_AX = b2g(0.547, 0, 0.626).sub(SW_P).normalize();   // steering column
 const STEER_MAX = 0.384, WB = 3.6, HT = 0.8, R_WHEEL = 0.36;
 export const NOVA = { wheel: WHEEL, radius: R_WHEEL };
+// Player liveries are 1024 px sheets drawn around the first car's outline (js/three/livery.js LIV). The NOVA is longer
+// and lower, so each point of it reads the sheet where the same spot of the old car was: its body + wings box is
+// stretched onto the old car's (bodywork + wings, both measured from the models). Old liveries keep fitting, and the
+// livery template is drawn through the same map, so new ones line up exactly.
+const FIT_NEW = [[-3.09, 0.035, -0.989], [2.839, 1.1, 0.989]], FIT_OLD = [[-2.757, 0.097, -1.106], [2.515, 1.108, 1.106]];
+const FIT_K = [0, 1, 2].map((i) => (FIT_OLD[1][i] - FIT_OLD[0][i]) / (FIT_NEW[1][i] - FIT_NEW[0][i]));
+const FIT_B = [0, 1, 2].map((i) => FIT_OLD[0][i] - FIT_NEW[0][i] * FIT_K[i]);
+/** A point of the NOVA (car frame) -> where it reads the livery sheet. */
+export const liveryFit = (v) => v.set(v.x * FIT_K[0] + FIT_B[0], v.y * FIT_K[1] + FIT_B[1], v.z * FIT_K[2] + FIT_B[2]);
+const f4 = (x) => x.toFixed(5);
+const FIT_GLSL = (pos) => `vec3(${pos}.x * ${f4(FIT_K[0])} + ${f4(FIT_B[0])}, ${pos}.y * ${f4(FIT_K[1])} + ${f4(FIT_B[1])}, ${pos}.z * ${f4(FIT_K[2])} + ${f4(FIT_B[2])})`;
 
 const LODS = ["l0", "l1", "l2"];
 const PARTS = ["body", "tub", "drs", "swheel", "hubs", "steer_FL", "steer_FR", "spin_FL", "spin_FR", "spin_RL", "spin_RR"];
@@ -62,9 +73,9 @@ function collect(gltf, prefix, lod = 0) {   // lod 2: one static mesh set (far c
 // Draw calls are what costs with 22 cars: every plain-coloured material of a part (carbon, titanium, rubber, steel...)
 // is baked into vertex colours and merged into one of four shared buckets (metal / not, glossy / not).
 // Paint, tyre stripes, discs, lights, glass and the interior stay separate: they change per car or at runtime.
-const KEEP = /^(F1_Livery|F1_Paint|F1_Accent|F1_TyreStripe|F1_BrakeDiscMat|F1_RainLight|DRV_Suit|HLM_Livery|F1_Interior|F1_LED|F1_Screen|F1_MirrorGlass|HLM_Visor)/;
-const KEEP_MID = /^(F1_Livery|F1_Paint|F1_Accent|F1_TyreStripe|F1_BrakeDiscMat|F1_RainLight|DRV_Suit|HLM_Livery|F1_Interior)/;
-const KEEP_FAR = /^(F1_Livery|F1_Paint|F1_Accent|F1_TyreStripe|F1_RainLight|HLM_Livery)/;
+const KEEP = /^(F1_Livery|LIVW_|F1_Paint|F1_Accent|F1_TyreStripe|F1_BrakeDiscMat|F1_RainLight|DRV_Suit|HLM_Livery|F1_Interior|F1_LED|F1_Screen|F1_MirrorGlass|HLM_Visor)/;
+const KEEP_MID = /^(F1_Livery|LIVW_|F1_Paint|F1_Accent|F1_TyreStripe|F1_BrakeDiscMat|F1_RainLight|DRV_Suit|HLM_Livery|F1_Interior)/;
+const KEEP_FAR = /^(F1_Livery|LIVW_|F1_Paint|F1_Accent|F1_TyreStripe|F1_RainLight|HLM_Livery)/;
 const buckets = new Map();
 function bucketMat(metal, rough) {
   const key = `${metal}|${rough}`;
@@ -138,7 +149,7 @@ function liveryMat(pal, liv) {
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, { livMask: { value: maskTex }, livMap: { value: liv }, cPri: { value: pal.primary }, cSec: { value: pal.secondary }, cTer: { value: pal.tertiary }, xray: m.userData.xray });
     sh.vertexShader = "varying vec3 vLivP;\nvarying vec3 vLivN;\nvarying vec2 vMaskUv;\n" + sh.vertexShader.replace("#include <begin_vertex>",
-      "#include <begin_vertex>\n  vLivP = position;\n  vLivN = normal;\n  vMaskUv = uv;");
+      "#include <begin_vertex>\n  vLivP = " + FIT_GLSL("position") + ";\n  vLivN = normal;\n  vMaskUv = uv;");
     sh.fragmentShader = `uniform sampler2D livMask; uniform vec3 cPri, cSec, cTer; uniform float xray; varying vec2 vMaskUv;
 ${liv ? liveryGLSL : "varying vec3 vLivP;\nvarying vec3 vLivN;\n"}
 ` + sh.fragmentShader
@@ -158,6 +169,20 @@ ${liv ? liveryGLSL : "varying vec3 vLivP;\nvarying vec3 vLivN;\n"}
   m.customProgramCacheKey = () => "pw-nova-livery-" + (liv ? 1 : 0);
   return m;
 }
+/** A wing material with the player's livery projected over it (pivot: where the part's geometry origin sits). */
+function wingLivery(base, liv, pivot) {
+  const m = base.clone();
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.livMap = { value: liv };
+    sh.vertexShader = "varying vec3 vLivP;\nvarying vec3 vLivN;\n" + sh.vertexShader.replace("#include <begin_vertex>",
+      `#include <begin_vertex>\n  vLivP = ${FIT_GLSL(`(position + vec3(${f4(pivot.x)}, ${f4(pivot.y)}, ${f4(pivot.z)}))`)};\n  vLivN = normal;`);
+    sh.fragmentShader = liveryGLSL + sh.fragmentShader.replace("#include <map_fragment>",
+      "#include <map_fragment>\n  { vec4 lv = livSample(vLivP, vLivN); diffuseColor.rgb = diffuseColor.rgb * (1.0 - lv.a) + lv.rgb; }");
+  };
+  m.customProgramCacheKey = () => `pw-nova-wing-${base.type}-${pivot.x.toFixed(2)}`;
+  return m;
+}
+const ZERO = new THREE.Vector3();
 const flat = (c, o = {}) => new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.32, metalness: 0.1, clearcoat: 0.8, clearcoatRoughness: 0.08, ...o });
 
 /** Per-car materials. Paint follows the team colour; tyre stripe, brake discs and rain light are live per car. */
@@ -165,7 +190,7 @@ function carMaterials(color, liv) {
   const pal = palette(color);
   const suit = pal.primary.clone().multiplyScalar(0.55);
   return {
-    pal,
+    pal, liv, wings: new Map(),
     livery: liveryMat(pal, liv),
     paint: flat(pal.primary, { metalness: 0.4 }),
     accent: flat(pal.secondary),
@@ -177,7 +202,14 @@ function carMaterials(color, liv) {
     helmet: flat(pal.primary.clone().lerp(new THREE.Color(1, 1, 1), 0.25), { metalness: 0.2 }),
   };
 }
-function matFor(name, src, M) {
+function matFor(name, src, M, part = "body") {
+  if (name.startsWith("LIVW_")) {   // wing elements: their usual paint, with the player's livery over it
+    const orig = name.slice(5), base = matFor(orig, src, M);
+    if (!M.liv) return base;
+    const key = orig + "|" + part;
+    if (!M.wings.has(key)) M.wings.set(key, wingLivery(base, M.liv, pivotOf(part) || ZERO));
+    return M.wings.get(key);
+  }
   if (name === "F1_Livery") return M.livery;
   if (name === "F1_Paint") return M.paint;
   if (name === "F1_Accent") return M.accent;
@@ -187,7 +219,7 @@ function matFor(name, src, M) {
   if (name === "F1_RainLight") return M.rain;
   if (name === "DRV_Suit") return M.suit;
   if (name === "HLM_Livery") return M.helmet;
-  return src.name && src.name.startsWith("NOVA_") ? src : sharedMat(src);
+  return src && src.name && src.name.startsWith("NOVA_") ? src : sharedMat(src);
 }
 
 // ---------------------------------------------------------- one car
@@ -223,7 +255,7 @@ export function buildNova(m, color, liv) {
 function addLod(m, i) {
   const P = proto && proto.lods[i]; if (!P || m.lodMeshes[i].length) return;
   for (const part of PARTS) for (const { geo, name, src } of P[part] || []) {
-    const mesh = new THREE.Mesh(geo, matFor(name, src, m.mats));
+    const mesh = new THREE.Mesh(geo, matFor(name, src, m.mats, part));
     mesh.castShadow = i < 2; mesh.receiveShadow = i === 0; mesh.visible = false;
     if (/^(DRV_|HLM_)/.test(name)) mesh.userData.driver = true;
     if (part === "tub" || name === "F1_Interior") { mesh.userData.solid = mesh.material; m.tub.push(mesh); }   // goes glassy in X-ray
