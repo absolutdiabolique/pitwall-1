@@ -563,6 +563,13 @@ class Director:
                 sim.weather.t, sim.weather.w = wx["t"], wx["w"]
             self.S.event("info", "Race control: server restarted, the race continues")
             return
+        if st.get("phase") in ("quali", "grid", "break") and slot and down < 600 and hasattr(self.schedule, "shifted"):
+            moved = self.schedule.shifted(slot)  # race control delay: this slot's qualifying runs again, later
+            if moved["quali_at"] > now:
+                self.reveal(moved)
+                self.S.event("info", "Race control: qualifying is delayed to %s" % SCHED.dt.datetime.fromtimestamp(
+                    moved["quali_at"], SCHED.TZ).strftime("%H:%M"))
+                return
         if st.get("phase") in ("quali", "grid") and slot and down < 600:
             self.slot = slot                     # quick restart before lights out: run qualifying again,
             self.reveal(slot)                    # once the teams have loaded (a short break, so they can join)
