@@ -1290,7 +1290,9 @@ function updateCrews(cars, dt, now) {
   if (!T || !T.pit || !T.pit.boxes) return;
   if (!crewGfx) buildCrewGfx();
   const srvNow = Date.now() / 1000 + (S.race.skew || 0);
-  const gridHold = S.race.at && S.race.at > srvNow;
+  // only the grid waits for lights out. In quali S.race.at is when the session ENDS, so it's always ahead: holding on it
+  // froze every crew for the whole session (cars parked, nobody moved)
+  const gridHold = S.race.phase !== "quali" && S.race.at && S.race.at > srvNow;
   const seen = new Set();
   for (const c of cars) {
     const b = c.slot != null && T.pit.boxes[c.slot];
