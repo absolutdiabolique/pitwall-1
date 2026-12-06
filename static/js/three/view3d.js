@@ -2,7 +2,8 @@
 // The main view. Reads app state from ../store.js (S.track, S.latest, S.selected, S.clock, S.race, S.opts) and reports
 // what the director sees through emit("director"/"flash"); the overlays themselves live in js/ui/broadcast.js.
 // Sim (x, y) -> three (x, 0, -y), y up; sim heading h -> rotation.y = h. Car model forward = +x.
-// Car: "F1 - 2022" by timo74 (Sketchfab, CC BY 4.0), decimated for the web by tools_web/export_car.py.
+// Car: "F1 NOVA", an original fully rigged car by a friend of the project (wheels, Ackermann steering, DRS, the internals);
+// baked into LODs by tools_web/export_nova.py, rigged in js/three/nova.js.
 // Asphalt rubber + brake marks (assets/rubber.png) are baked from 30 h of recorded race telemetry.
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -17,7 +18,8 @@ import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { S, interpCars, select, emit, on } from "../store.js";
-import { liveryMaterial, liveryTexture } from "./livery.js";
+import { liveryTexture } from "./livery.js";
+import { loadNova, novaReady, novaLodArrived, buildNova, novaLod, poseNova, setXray, NOVA } from "./nova.js";
 
 const CAMS = [
   ["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["heli", "Heli"],
@@ -882,88 +884,16 @@ function updateFx(cars, dt) {
 }
 
 // ---------------------------------------------------------- the car
-// pivots (Blender x fwd, y left, z up) -> three (x, z, -y)
-const PIV = { F: [1.55, 0.3695, 0.8459], R: [-2.05, 0.3695, 0.8227] };
+// wheel centres of the NOVA model (game car frame: x forward, y up, z right), used by the pit crews
+const PIV = { F: [NOVA.wheel.FR.x, NOVA.radius, NOVA.wheel.FR.z], R: [NOVA.wheel.RR.x, NOVA.radius, NOVA.wheel.RR.z] };
 function loadCar() {
-  const draco = new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/");
-  new GLTFLoader().setDRACOLoader(draco).load("/assets/car.glb", (gltf) => {
-    const parts = {};
-    gltf.scene.traverse((o) => { if (o.isMesh || o.isGroup) { const k = o.name.replace(/\.\d+$/, ""); if (/^(body|[FR][LR]_(hub|spin))$/.test(k)) parts[k] = o; } });
-    const geos = {};
-    for (const [k, o] of Object.entries(parts)) {
-      const meshes = []; o.updateWorldMatrix(true, true);
-      o.traverse((m) => { if (m.isMesh) { const g = m.geometry.clone(); g.applyMatrix4(m.matrixWorld); meshes.push({ g, mat: m.material }); } });
-      if (k !== "body") {
-        const f = k[0] === "F" ? PIV.F : PIV.R, side = k[1] === "L" ? -1 : 1;
-        for (const mm of meshes) mm.g.translate(-f[0], -f[1], -side * f[2]);
-      }
-      geos[k] = meshes;
-    }
-    carProto = geos;
-    for (const [, m] of v3.cars) m.dirty = true;
-  }, undefined, (e) => console.warn("car model failed to load", e));
+  loadNova((lod) => {
+    carProto = true;
+    for (const [, m] of v3.cars) { if (!m.lodMeshes) m.dirty = true; }
+    novaLodArrived([...v3.cars.values()], lod);
+  });
 }
-const matCache = new Map();
-function partMat(mat, color, liv) {
-  const name = (mat.name || "").toUpperCase();
-  if (name.includes("CARROSSERIE")) {
-    const p = { color: new THREE.Color(color), metalness: 0.08, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 0.8 };
-    return liv ? liveryMaterial(p, liv) : new THREE.MeshPhysicalMaterial(p);
-  }
-  if (!matCache.has(mat.uuid)) {
-    let m = mat.clone();
-    if (name.includes("PNEU")) m = std({ color: 0x141414, roughness: 0.85 });
-    else if (name.includes("JANTES")) m = std({ color: 0x24262b, metalness: 0.85, roughness: 0.3 });
-    else if (name.includes("CARBONE")) { m.roughness = 0.35; m.metalness = 0.3; }
-    matCache.set(mat.uuid, m);
-  }
-  return matCache.get(mat.uuid);
-}
-// far-away car: ~500 triangles in two draw calls (livery + carbon), shared geometry
-let loGeo = null;
-function lowPolyCar() {
-  if (loGeo) return loGeo;
-  const box = (w, h, d, x, y, z) => { const g = new THREE.BoxGeometry(w, h, d); g.translate(x, y, z); g.deleteAttribute("uv"); return g; };
-  const wheel = (x, z, r, w) => { const g = new THREE.CylinderGeometry(r, r, w, 14); g.rotateX(Math.PI / 2); g.translate(x, r, z); g.deleteAttribute("uv"); return g; };
-  const taper = (g, k) => { const p = g.attributes.position; for (let i = 0; i < p.count; i++) if (p.getX(i) > 0) { p.setY(i, p.getY(i) * k); p.setZ(i, p.getZ(i) * k); } g.computeVertexNormals(); return g; };
-  const nose = taper(new THREE.BoxGeometry(1.9, 0.26, 0.46), 0.55); nose.translate(2.05, 0.32, 0); nose.deleteAttribute("uv");
-  const cover = taper(new THREE.BoxGeometry(1.7, 0.5, 0.62), 0.6); cover.rotateZ(Math.PI); cover.translate(-1.35, 0.62, 0); cover.deleteAttribute("uv");
-  const livery = [nose, box(1.5, 0.48, 0.82, 0.45, 0.45, 0), box(1.7, 0.4, 1.42, -0.55, 0.4, 0), cover, box(0.3, 0.32, 0.34, -0.1, 0.92, 0),
-    box(0.42, 0.05, 1.0, -2.55, 0.98, 0)];
-  const carbon = [box(4.9, 0.07, 1.4, -0.2, 0.1, 0), box(0.55, 0.05, 1.95, 2.75, 0.12, 0), box(0.6, 0.5, 0.03, -2.55, 0.8, 0.5), box(0.6, 0.5, 0.03, -2.55, 0.8, -0.5),
-    box(0.7, 0.05, 0.05, 0.15, 0.95, 0), wheel(1.55, 0.85, 0.37, 0.36), wheel(1.55, -0.85, 0.37, 0.36), wheel(-2.05, 0.82, 0.37, 0.42), wheel(-2.05, -0.82, 0.37, 0.42)];
-  loGeo = { livery: mergeGeos(livery), carbon: mergeGeos(carbon), mat: std({ color: 0x15171b, roughness: 0.55, metalness: 0.2 }) };
-  return loGeo;
-}
-function buildCarMeshes(m, color) {
-  m.g.remove(...m.g.children.filter((c) => c !== m.label && c !== m.shadow));
-  m.wheels = []; m.parts = {};
-  m.hi = new THREE.Group(); m.g.add(m.hi);
-  const lo = lowPolyCar();
-  m.lo = new THREE.Group(); m.g.add(m.lo); m.lo.visible = false;
-  const loP = { color: new THREE.Color(color), metalness: 0.35, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.1 };
-  for (const [g, mat] of [[lo.livery, m.livTex ? liveryMaterial(loP, m.livTex) : new THREE.MeshPhysicalMaterial(loP)], [lo.carbon, lo.mat]]) {
-    const mesh = new THREE.Mesh(g, mat); mesh.castShadow = true; m.lo.add(mesh);
-  }
-  const body = new THREE.Group(); m.hi.add(body); m.body = body;
-  const add = (to, k, extra) => { for (const { g, mat } of carProto[k] || []) { const mesh = new THREE.Mesh(g, partMat(mat, color, m.livTex)); mesh.castShadow = true; to.add(mesh); } };
-  add(body, "body");
-  for (const k of ["FL", "FR", "RL", "RR"]) {
-    const f = k[0] === "F" ? PIV.F : PIV.R, side = k[1] === "L" ? -1 : 1;
-    const steer = new THREE.Group(); steer.position.set(f[0], f[1], side * f[2]); m.hi.add(steer);
-    add(steer, k + "_hub");
-    const spin = new THREE.Group(); steer.add(spin); add(spin, k + "_spin");
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.27, 0.31, 28), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, emissive: 0xffffff, emissiveIntensity: 0.15 }));
-    ring.position.z = side * 0.24; if (side < 0) ring.rotation.y = Math.PI; spin.add(ring);
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.16, 18), m.discMat || (m.discMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, emissive: 0xff4a10, emissiveIntensity: 0, roughness: 0.4, metalness: 0.6 })));
-    disc.position.z = side * 0.03; if (side < 0) disc.rotation.y = Math.PI; steer.add(disc);
-    m.wheels.push({ steer, spin, ring, front: k[0] === "F" });
-  }
-  const bl = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.09, 0.16), new THREE.MeshStandardMaterial({ color: 0x300000, emissive: 0xff0a0a, emissiveIntensity: 0 }));
-  bl.position.set(-2.62, 0.62, 0); body.add(bl); m.brake = bl;
-  if (!m.shadow) contactShadow(m);
-  m.dirty = false;
-}
+function buildCarMeshes(m, color) { buildNova(m, color, m.livTex); }
 let blobTex = null;
 function contactShadow(m) {   // soft dark footprint: grounds the car at every distance, costs one quad
   if (!blobTex) blobTex = canvasTex(128, 64, (x, w, h) => {
@@ -1003,32 +933,30 @@ function syncCars(cars, dt) {
       if (!liv) { m.livTex = null; m.dirty = true; }
       else liveryTexture(`${S.api || ""}/api/livery/${encodeURIComponent(c.owner)}.png?v=${liv}`).then((t) => { if (m.liv === liv) { m.livTex = t; m.dirty = true; } });
     }
-    if (m.dirty) { if (carProto) buildCarMeshes(m, m.color); else if (!m.body) simpleCar(m, m.color); }
+    if (m.dirty) { if (carProto && novaReady()) buildCarMeshes(m, m.color); else if (!m.body) simpleCar(m, m.color); }
     m.g.position.set(c.x, 0, -c.y);
     m.g.rotation.y = c.h;
-    if (m.hi) {   // level of detail: full model only when the car is big on screen
+    const isSel = c.id === S.selected;
+    if (m.lodMeshes) {   // level of detail by how big the car is on screen; the followed car is always full detail up close
       const k = camera.position.distanceTo(m.g.position) * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-      const far = v3.low || (m.lo.visible ? k > 32 : k > 38);
-      m.hi.visible = !far; m.lo.visible = far;
+      novaLod(m, k, !v3.low && isSel && k < 20, isSel && curShot() === "cockpit", v3.low ? 2 : MOBILE ? 1 : 0);   // no helmet in the onboard camera's face
+      poseNova(m, c, dt);
+      m.xrayK = Math.max(0, Math.min(1, (m.xrayK || 0) + (isSel && v3.xray ? dt : -dt) * 2.5));
+      if (m.xrayK > 0 || m.inside) setXray(m, m.xrayK);
+      const hex = TYRE_HEX[c.tyre] || 0xffffff;
+      if (m.mats.stripe.userData.hex !== hex) { m.mats.stripe.userData.hex = hex; m.mats.stripe.color.setHex(hex); }
     }
     const v = c.v || 0;
-    m.spin += v / 0.37 * dt;
-    for (const w of m.wheels) {
-      w.spin.rotation.z = -m.spin;
-      if (w.front) w.steer.rotation.y = (c.str || 0) * 0.45;
-      w.ring.material.color.setHex(TYRE_HEX[c.tyre] || 0xffffff);
-    }
     // body pitch under braking/throttle, roll with lateral load
     const pitchT = (c.brk || 0) * 0.012 - (c.thr || 0) * 0.004, rollT = -(c.str || 0) * Math.min(1, (v / 70) ** 2) * 0.018;
     m.pitch = (m.pitch || 0) + (pitchT - (m.pitch || 0)) * Math.min(1, dt * 6);
     m.roll = (m.roll || 0) + (rollT - (m.roll || 0)) * Math.min(1, dt * 6);
     if (m.body) { m.body.rotation.z = -m.pitch; m.body.rotation.x = m.roll; }
-    if (m.brake) m.brake.material.emissiveIntensity = (c.brk || 0) > 0.1 ? 14 : 0;
+    if (m.brake) m.brake.material.emissiveIntensity = (c.brk || 0) > 0.1 ? 14 : m.mats ? 0.5 : 0;
     if (m.discMat) {   // brake discs heat up under hard braking at speed and cool on the straights
       m.heat = Math.max(0, Math.min(1, (m.heat || 0) + ((c.brk || 0) * Math.min(1, v / 60) * 1.6 - (m.heat || 0) * 0.45) * dt));
       m.discMat.emissiveIntensity = m.heat * m.heat * 24;
     }
-    const isSel = c.id === S.selected;
     const tag = `${c.pos ?? ""}|${c.name}|${isSel}`;
     if (tag !== m.tag) { m.tag = tag; drawTag(m, c, isSel); }
     m.label.visible = S.opts.labels && !(isSel && ["cockpit", "tcam", "wheel"].includes(curShot()));
@@ -1535,7 +1463,7 @@ function place(c, dt) {
   const shot = c ? curShot() : "orbit";
   switch (shot) {
     case "chase": want = pos.clone().addScaledVector(fwd, -10.5).add(tmp.set(0, 3.0, 0)); target = pos.clone().addScaledVector(fwd, 7).add(tmp.set(0, 1.1, 0)); fov = 56 + Math.min(10, (c.v || 0) / 9); lerpK = 1 - Math.exp(-dt * 7); break;
-    case "cockpit": want = pos.clone().addScaledVector(fwd, -0.55).add(tmp.set(0, 0.98, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -0.6, 0)); fov = 74 + Math.min(8, (c.v || 0) / 12); break;
+    case "cockpit": want = pos.clone().addScaledVector(fwd, 0.02).add(tmp.set(0, 0.8, 0));   // the NOVA driver's eyes target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -0.6, 0)); fov = 74 + Math.min(8, (c.v || 0) / 12); break;
     case "tcam": want = pos.clone().addScaledVector(fwd, -1.05).add(tmp.set(0, 1.32, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -1.1, 0)); fov = 64; break;
     case "wheel": want = pos.clone().addScaledVector(fwd, -0.9).addScaledVector(side, 1.05).add(tmp.set(0, 0.42, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, 0.1, 0)); fov = 70; break;
     case "pitcam": case "pitwide": case "pitfront": {   // fixed cameras on the pit box: the car drives into frame

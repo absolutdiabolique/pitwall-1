@@ -1,4 +1,4 @@
-// Liveries: one 1024 x 1024 PNG painted onto the car body by projection (the car model's own UVs aren't usable).
+// Liveries: one 1024 x 1024 PNG painted onto the car body by projection (kept from the first car, so existing liveries still fit the NOVA model).
 // Three views on the image, all at 180 px per metre (the server only checks the size, 1024² or 512²):
 //   right side, nose pointing right    rows  40-274
 //   left side, nose pointing left      rows 314-548
@@ -6,15 +6,14 @@
 // Every point on the body takes the view it faces (sides vs top, blended where the surface turns).
 // Transparent pixels show the team colour. The template is drawn from the same numbers, so it lines up exactly.
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { novaStatic, novaPreviewMats } from "./nova.js";
 
 // car frame: x forward, y up, z to the car's right (metres)
 export const LIV = { size: 1024, sc: 180, ox: 21, x0: -2.8, x1: 2.65, y0: -0.05, y1: 1.25, z0: -1.15, z1: 1.15, right: 40, left: 314, top: 590 };
 
 const n = (v) => v.toFixed(4);
-const GLSL = `
+export const liveryGLSL = `
 varying vec3 vLivP;
 varying vec3 vLivN;
 uniform sampler2D livMap;
@@ -37,7 +36,7 @@ export function liveryMaterial(params, tex) {
     sh.uniforms.livMap = { value: tex };
     sh.vertexShader = "varying vec3 vLivP;\nvarying vec3 vLivN;\n" +
       sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n  vLivP = position;\n  vLivN = normal;");
-    sh.fragmentShader = GLSL + sh.fragmentShader.replace("#include <map_fragment>",
+    sh.fragmentShader = liveryGLSL + sh.fragmentShader.replace("#include <map_fragment>",
       "#include <map_fragment>\n  { vec4 lv = livSample(vLivP, vLivN); diffuseColor.rgb = diffuseColor.rgb * (1.0 - lv.a) + lv.rgb; }");
   };
   m.customProgramCacheKey = () => "pw-livery-1";
@@ -59,28 +58,9 @@ export function liveryTexture(url) {
 }
 
 // ------------------------------------------------------------------ the car model (template + preview)
-let modelP = null;
-/** The car as baked geometry in the car frame: [{ g, name, mat }]. */
-export function carModel() {
-  if (!modelP) {
-    modelP = new Promise((res, rej) => {
-      const draco = new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/");
-      new GLTFLoader().setDRACOLoader(draco).load("/assets/car.glb", (gltf) => {
-        const out = [];
-        gltf.scene.updateWorldMatrix(true, true);
-        gltf.scene.traverse((m) => {
-          if (!m.isMesh) return;
-          const g = m.geometry.clone(); g.applyMatrix4(m.matrixWorld);
-          out.push({ g, name: (m.material.name || "").toUpperCase(), mat: m.material });
-        });
-        res(out);
-      }, undefined, rej);
-    });
-    modelP.catch(() => { modelP = null; });
-  }
-  return modelP;
-}
-const isBody = (p) => p.name.includes("CARROSSERIE");
+/** The car as baked geometry in the car frame: [{ g, name, src }] (the NOVA model, js/three/nova.js). */
+export const carModel = () => novaStatic();
+const isBody = (p) => p.name === "F1_Livery";
 
 /** The template PNG (as a canvas): outlines of the paintable body in each view, labels in the margins. */
 export async function buildTemplate() {
@@ -140,22 +120,12 @@ export async function mountPreview(host, color) {
   const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(4, 8, 5); scene.add(sun);
   const cam = new THREE.PerspectiveCamera(28, 2, 0.1, 100);
   const car = new THREE.Group(); scene.add(car);
-  const paint = { color: new THREE.Color(color || "#c8ccd2"), metalness: 0.08, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 0.9 };
-  let tex = null;
-  const bodyMat = () => (tex ? liveryMaterial(paint, tex) : new THREE.MeshPhysicalMaterial(paint));
-  const bodies = [];
-  for (const p of parts) {
-    let m;
-    if (isBody(p)) m = bodyMat();
-    else if (p.name.includes("PNEU")) m = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.85 });
-    else if (p.name.includes("JANTES")) m = new THREE.MeshStandardMaterial({ color: 0x24262b, metalness: 0.85, roughness: 0.3 });
-    else { m = p.mat.clone(); if (p.name.includes("CARBONE")) { m.roughness = 0.35; m.metalness = 0.3; } }
-    const mesh = new THREE.Mesh(p.g, m); car.add(mesh);
-    if (isBody(p)) bodies.push(mesh);
-  }
+  let tex = null, col = color || "#c8ccd2", matOf = novaPreviewMats(col, null);
+  const meshes = [];
+  for (const p of parts) { const mesh = new THREE.Mesh(p.g, matOf(p)); mesh.userData.p = p; car.add(mesh); meshes.push(mesh); }
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(1, 48), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22, depthWrite: false }));
   shadow.rotation.x = -Math.PI / 2; shadow.scale.set(3.1, 1.35, 1); shadow.position.set(-0.1, 0.002, 0); car.add(shadow);
-  const repaint = () => { for (const b of bodies) { b.material.dispose(); b.material = bodyMat(); } };
+  const repaint = () => { matOf = novaPreviewMats(col, tex); for (const m of meshes) m.material = matOf(m.userData.p); };
 
   let yaw = 0.7, pitch = 0.32, auto = true, drag = null, raf = 0, alive = true;
   const el = R.domElement;
@@ -182,7 +152,7 @@ export async function mountPreview(host, color) {
   raf = requestAnimationFrame(frame);
   return {
     setTexture(t) { tex = t; repaint(); },
-    setColor(c) { paint.color = new THREE.Color(c); repaint(); },
-    dispose() { alive = false; cancelAnimationFrame(raf); ro.disconnect(); for (const b of bodies) b.material.dispose(); env.dispose(); R.dispose(); el.remove(); },
+    setColor(c) { col = c; repaint(); },
+    dispose() { alive = false; cancelAnimationFrame(raf); ro.disconnect(); env.dispose(); R.dispose(); el.remove(); },
   };
 }
