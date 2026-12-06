@@ -939,7 +939,8 @@ function syncCars(cars, dt) {
     const isSel = c.id === S.selected;
     if (m.lodMeshes) {   // level of detail by how big the car is on screen; the followed car is always full detail up close
       const k = camera.position.distanceTo(m.g.position) * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-      novaLod(m, k, !v3.low && isSel && k < 20, isSel && curShot() === "cockpit", v3.low ? 2 : MOBILE ? 1 : 0);   // no helmet in the onboard camera's face
+      // Low quality and phones skip the 265 k model but keep the rigged mid model, so wheels, steering and DRS still move
+      novaLod(m, k, isSel && k < 20, isSel && curShot() === "cockpit", v3.low || MOBILE ? 1 : 0);   // no helmet in the onboard camera's face
       poseNova(m, c, dt);
       m.xrayK = Math.max(0, Math.min(1, (m.xrayK || 0) + (isSel && v3.xray ? dt : -dt) * 2.5));
       if (m.xrayK > 0 || m.inside) setXray(m, m.xrayK);

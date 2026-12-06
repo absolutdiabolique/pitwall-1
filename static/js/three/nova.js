@@ -250,12 +250,16 @@ const q = new THREE.Quaternion(), Z = new THREE.Vector3(0, 0, 1);
 export function poseNova(m, c, dt) {
   const v = c.v || 0;
   // steering: input -> road wheels by the model's Ackermann linkage, about the real kingpin axes
-  m.steerS = (m.steerS || 0) + (((c.str || 0) * STEER_MAX) - (m.steerS || 0)) * Math.min(1, dt * 14);
+  // At racing speed a bot steers a few percent of lock; a gentle curve keeps that readable without changing full lock.
+  const sIn = Math.max(-1, Math.min(1, c.str || 0)), sVis = Math.sign(sIn) * Math.abs(sIn) ** 0.7;
+  m.steerS = (m.steerS || 0) + ((sVis * STEER_MAX) - (m.steerS || 0)) * Math.min(1, dt * 14);
   const d = m.steerS, s = Math.sin(d), co = Math.cos(d);
   const aL = Math.atan2(WB * s, WB * co - HT * s), aR = Math.atan2(WB * s, WB * co + HT * s);
   // wheel spin, rolling without slip; locks up when the car is sliding under hard braking
   const lock = (c.brk || 0) > 0.85 && c.slide && v > 15;
-  if (!lock) m.spin = ((m.spin || 0) + v / R_WHEEL * dt) % (Math.PI * 2000);
+  // At 300 km/h a wheel turns ~220 degrees per frame, which the eye reads as standing still or going backwards
+  // (the wagon-wheel effect). Cap the step per frame so it always reads as spinning forwards, faster with speed.
+  if (!lock) m.spin = ((m.spin || 0) + Math.min(v / R_WHEEL * dt, 0.28)) % (Math.PI * 2000);
   for (const w of m.wheels) {
     w.spin.rotation.z = -m.spin;
     if (w.front) w.steer.quaternion.setFromAxisAngle(m.kp[w.k], w.k === "FL" ? aL : aR);
