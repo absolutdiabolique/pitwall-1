@@ -109,8 +109,24 @@ class Markets:
             for k in ("pnl", "minted"):
                 self.house[k] = (bk.get("house") or {}).get(k, 0.0)
             self.hall = bk.get("hall", [])
+            if bk.get("makers"):
+                self._refund_makers(bk["makers"])
             if self.season < SEASON:
                 self.new_season(users)
+
+    def _refund_makers(self, makers):
+        """The maker-exchange version kept player market makers' coins in book.json ("makers"): a bond (the escrow
+        locked in open markets is part of it) plus anything still unbonding. That version is gone, so each maker
+        gets all of it back as cash, once: save() writes book.json without "makers". Players who bought from a
+        maker's book keep their shares; the market maker that replaced the books pays them out."""
+        for user, mk in makers.items():
+            back = round(float(mk.get("bond") or 0.0) + float(mk.get("unbonding") or 0.0), 6)
+            if back <= 0:
+                continue
+            w = self.wallets.setdefault(user, {"cash": START, "resets": 0})
+            w["cash"] = round(w["cash"] + back, 6)
+            self._log({"t": self.clock(), "user": user, "bond_refund": back})
+        self.save()
 
     def new_season(self, users=()):
         """Everyone back to START. Markets still running are void (stakes refunded, then reset anyway), and every
