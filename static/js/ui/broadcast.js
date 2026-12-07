@@ -356,9 +356,9 @@ export async function mount(el) {
     }
     const rb = s && s.race_b;
     if (!PR && !RB && !pill && rb && (rb.phase === "grid" || rb.phase === "race") && (rb.lineup || []).length)
-      pill = `<a class="bc__pill glass" href="/race-b" data-external><span class="chip chip--live">RACE B</span><b>${rb.phase === "race" && rb.lap ? "Lap " + rb.lap + "/" + (rb.laps_total || 50) : "On the grid"}</b><span class="muted hide-sm">${rb.lineup.length} teams outside the top 11${rb.leader ? " · " + esc(carLabel(rb.leader)) + " leads" : ""}</span><span class="btn btn--sm">Watch</span></a>`;
+      pill = `<a class="bc__pill bc__pill--link glass" href="/race-b" data-external><span class="chip chip--live">RACE B</span><b>${rb.phase === "race" && rb.lap ? "Lap " + rb.lap + "<span class=\"muted\">/" + (rb.laps_total || 50) + "</span>" : "Grid"}</b>${rb.leader ? `<span class="hide-sm">${esc(rb.leader.split("#")[0])} <span class="muted">leads</span></span>` : ""}<span class="muted">Watch ›</span></a>`;
     if (RB && s && (ph === "grid" || ph === "race") && !pill)
-      pill = `<a class="bc__pill glass" href="/" data-external><span class="chip">RACE B</span><b>${s.race && s.race.track ? esc(s.race.track) : ""}</b><span class="muted hide-sm">${(s.race && s.race.teams || []).length} teams outside the top 11 · scored separately</span><span class="btn btn--sm">Main race</span></a>`;
+      pill = `<a class="bc__pill bc__pill--link glass" href="/" data-external><span class="chip">RACE B</span><b>${s.race && s.race.track ? esc(s.race.track) : ""}</b><span class="muted hide-sm">teams outside the top 11</span><span class="muted">Main race ›</span></a>`;
     if (center._h !== html) { center.innerHTML = html; center._h = html; }
     if (pillEl._h !== pill) { pillEl.innerHTML = pill; pillEl._h = pill; }
   }
