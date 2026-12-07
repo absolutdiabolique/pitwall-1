@@ -314,3 +314,17 @@ def test_restart_mid_race_keeps_the_next_quali_estimate():
     assert abs(d2.t_phase - st["t_phase"]) < 1e-6
     nxt = d2.schedule.next_slot(now)
     assert nxt["quali_at"] > now + SC.BackToBack.RACE_EST_S - 300, (nxt["quali_at"] - now)
+
+
+def test_kick_in_qualifying_takes_the_garage_cars_too():
+    """Removing a player mid-qualifying: their #2 car waiting in the garage goes too (it used to come back at the grid)."""
+    d, seen, tmp = run_day([("template", "a"), ("template", "b")], laps=3, quali_s=120.0, until=("quali",))
+    owner = next(iter(S.SIM.cars.values())).owner
+    S.ACCOUNTS[owner] = {}
+    old = (S.ACCOUNTS_FILE, S.SESSIONS_FILE, S.SLOTS_FILE)
+    S.ACCOUNTS_FILE, S.SESSIONS_FILE, S.SLOTS_FILE = (os.path.join(tmp, f) for f in ("a.json", "s.json", "sl.json"))
+    try:
+        S.kick_player(owner)
+    finally:
+        S.ACCOUNTS_FILE, S.SESSIONS_FILE, S.SLOTS_FILE = old
+    assert not [c for c in list(S.SIM.cars.values()) + list(d.garage.values()) if c.owner == owner]
