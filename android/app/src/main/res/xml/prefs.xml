@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+    <PreferenceCategory app:title="@string/pref_cat_alerts" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat app:key="notify_quali" app:defaultValue="true" app:iconSpaceReserved="false"
+            app:title="@string/pref_notify_quali" app:summary="@string/pref_notify_quali_sum" />
+        <SwitchPreferenceCompat app:key="notify_lights" app:defaultValue="true" app:iconSpaceReserved="false"
+            app:title="@string/pref_notify_lights" app:summary="@string/pref_notify_lights_sum" />
+        <ListPreference app:key="notify_lead_min" app:defaultValue="5" app:iconSpaceReserved="false"
+            app:title="@string/pref_lead" app:entries="@array/lead_labels" app:entryValues="@array/lead_values"
+            app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+    <PreferenceCategory app:title="@string/pref_cat_watching" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat app:key="keep_awake_live" app:defaultValue="true" app:iconSpaceReserved="false"
+            app:title="@string/pref_awake" app:summary="@string/pref_awake_sum" />
+        <SwitchPreferenceCompat app:key="immersive_landscape" app:defaultValue="true" app:iconSpaceReserved="false"
+            app:title="@string/pref_immersive" app:summary="@string/pref_immersive_sum" />
+        <SwitchPreferenceCompat app:key="haptics" app:defaultValue="true" app:iconSpaceReserved="false"
+            app:title="@string/pref_haptics" />
+    </PreferenceCategory>
+    <PreferenceCategory app:title="@string/pref_cat_server" app:iconSpaceReserved="false">
+        <ListPreference app:key="site_source" app:defaultValue="live" app:iconSpaceReserved="false"
+            app:title="@string/pref_source" app:entries="@array/source_labels" app:entryValues="@array/source_values"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference app:key="site_url" app:iconSpaceReserved="false"
+            app:title="@string/pref_site" app:useSimpleSummaryProvider="true" />
+        <EditTextPreference app:key="api_url" app:iconSpaceReserved="false"
+            app:title="@string/pref_api" app:dialogMessage="@string/pref_api_dialog" />
+        <Preference app:key="check_server" app:iconSpaceReserved="false"
+            app:title="@string/pref_check" app:summary="@string/pref_check_sum" />
+        <Preference app:key="version" app:iconSpaceReserved="false" app:title="@string/pref_version" />
+    </PreferenceCategory>
+</PreferenceScreen>

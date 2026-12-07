@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the site's design tokens (static/css/tokens.css): dark only, one accent -->
+    <color name="pw_ink">#090B0F</color>
+    <color name="pw_ink1">#0F1218</color>
+    <color name="pw_ink2">#151922</color>
+    <color name="pw_line">#262C38</color>
+    <color name="pw_text">#EEF1F5</color>
+    <color name="pw_text2">#A9B1BF</color>
+    <color name="pw_text3">#717A8B</color>
+    <color name="pw_accent">#FF2D55</color>
+    <color name="pw_good">#34D27B</color>
+</resources>
