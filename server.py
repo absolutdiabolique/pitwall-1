@@ -2622,8 +2622,12 @@ def copied_from(user, code):
 
 def kick_player(user):
     """Remove a player completely, live: cars off the track, account, script, boxes, sessions."""
+    d = SIM.director
     with SIM.lock:
         team = SIM.team(user)
+        if d is not None:     # the #2 cars waiting in the garage (qualifying, or a team that didn't qualify)
+            team += [d.garage.pop(n) for n in [n for n, c in d.garage.items() if c.owner == user]]
+            d.pending.pop(user, None)
         for c in team:
             SIM.cars.pop(c.name, None)
             SLOTS.pop(c.name, None)
@@ -2640,7 +2644,8 @@ def kick_player(user):
             SESSIONS.pop(k)
         save_json(SESSIONS_FILE, SESSIONS)
     save_json(SLOTS_FILE, SLOTS)
-    for fp in (bot_path(user), livery_path(user), os.path.join(PRACTICE_BOTS, user + ".py")):
+    for fp in (bot_path(user), livery_path(user), os.path.join(PRACTICE_BOTS, user + ".py"), queued_path(user),
+               os.path.join(SUPPORT_BOTS, user + ".py")):
         try:
             os.remove(fp)
         except OSError:
