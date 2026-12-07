@@ -74,7 +74,7 @@ function paintRaceBar() {
     parts.push(`<div class="hide-sm">${w.rain > 0.1 ? icon.rain : icon.cloud}${w.rain > 0.1 ? "Rain" : wet ? "Drying" : "Dry"}${wet ? `<span class="muted">· ${pct(w.wetness)}% wet</span>` : ""}</div>`);
   }
   if (!S.feed && s.race_b && (s.race_b.phase === "grid" || s.race_b.phase === "race"))
-    parts.push(`<div class="hide-sm"><a href="/race-b" data-external><span class="muted">Race B ·</span>${s.race_b.phase === "race" && s.race_b.lap ? "L" + s.race_b.lap : "Grid"}</a></div>`);
+    parts.push(`<div class="hide-sm"><a class="plain" href="/race-b" data-external><span class="muted">Race B</span>${s.race_b.phase === "race" && s.race_b.lap ? "L" + s.race_b.lap : "Grid"}</a></div>`);
   if (r.next && (ph === "break" || ph === "overnight" || ph === "results"))
     parts.push(`<div class="hide-sm"><span class="muted">Qualifying</span>${at(r.next.quali_at)}<span class="muted">· ${until(r.next.quali_at - now)}</span></div>`);
   if (S.sample) parts.push(`<div><span class="sample">Sample data</span></div>`);

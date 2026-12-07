@@ -47,6 +47,8 @@ body:not([data-route="live"]) .acct { background: var(--ink-2); box-shadow: none
 .bc__win { display: flex; align-items: center; gap: var(--s-2); font-size: var(--fs-20); }
 .bc__pill { display: flex; align-items: center; gap: var(--s-3); height: 40px; padding: 0 14px 0 6px; white-space: nowrap; }
 .bc__pill b { font-size: var(--fs-20); }
+.bc__pill--link, .bc__pill--link:hover, a.plain, a.plain:hover { text-decoration: none; color: inherit; }
+.bc__pill--link:hover { background: var(--glass-hi, rgba(255,255,255,.12)); }
 .bc__battle { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: 600px; max-width: calc(100vw - 48px - 380px - 24px - 360px); min-width: 420px; padding: var(--s-3) var(--s-4) 14px; }
 .bt__h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .bt__row { display: grid; grid-template-columns: minmax(0, 1fr) 130px minmax(0, 1fr); align-items: center; gap: var(--s-4); }
