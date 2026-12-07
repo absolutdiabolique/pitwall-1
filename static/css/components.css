@@ -341,7 +341,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   transition: transform var(--t-med) var(--ease-out); touch-action: none;
 }
 .sheet__handle { width: 36px; height: 4px; border-radius: 2px; background: var(--line-3); margin: 0 auto 10px; border: 0; padding: 0; cursor: grab; flex: none; }
-.sheet__tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--ink-2); border-radius: var(--r-3); padding: 3px; margin: 0 var(--s-4) var(--s-2); flex: none; }
+.sheet__tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); background: var(--ink-2); border-radius: var(--r-3); padding: 3px; margin: 0 var(--s-4) var(--s-2); flex: none; }
 .sheet__tabs button { height: 38px; border: 0; border-radius: var(--r-3); background: none; color: var(--text-2); font-size: var(--fs-14); font-weight: var(--fw-semi); cursor: pointer; }
 .sheet__tabs .on { background: var(--line-2); color: var(--text); }
 .sheet__body { overflow-y: auto; min-height: 0; flex: 1; touch-action: pan-y; }
@@ -371,3 +371,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .nextrace__trk .trackmap { margin: 0; }
 .nextrace__trk .trackmap { height: 64px; }
 .nextrace__trk .trackmap svg { width: 96px; height: 60px; }
+/* GRID tower mode: four tabs fit the 272px tower; places gained / lost since the start */
+.tower__head { padding-left: var(--s-2); }
+.tower__head .seg button { padding: 2px 6px; letter-spacing: .03em; }
+.trow__g .good, .trow__g .bad { font-size: 11px; margin-left: 2px; }

@@ -2,13 +2,14 @@
 // timing tower, event banner, battle panel, selected-car card, camera picker, start lights / quali sheet,
 // and on phones the top-3 strip plus a bottom sheet.
 import { S, on, select, unlock, selectedCar, multiCar, phase, serverNow, myCars } from "../store.js";
-import { want, api, setView } from "../net.js";
+import { want, api, setView, getData } from "../net.js";
 import { setQualityPref, nextPref } from "../quality.js";
 import * as C from "./components.js";
 import { esc, lap, gap as fmtGap, countdown, kmh, pct, tyreName, carParts, carLabel, hhmm, cap, inkFor, at, until } from "../fmt.js";
 import { v3ready } from "../three/boot.js";
 import { setMap } from "../map2d.js";
 import { openScript, openLogin, openPractice } from "./account.js";
+import { teamColor } from "./pages/common.js";
 import { act } from "../track.js";
 import { attachSound, toggleSound, onSound, soundState, setSoundView } from "../sound/index.js";
 import { paintSoundBtn, toggleSoundPanel, closeSoundPanel } from "../sound/panel.js";
@@ -66,7 +67,7 @@ export async function mount(el) {
     <div class="bc__mtop glass" id="mtop"></div>
     <a class="bc__odds glass" id="odds" href="/markets" aria-label="Win chances: open the markets"></a>
     <div class="sheet bc__sheet" id="sheet"><button class="sheet__handle" aria-label="Expand or collapse"></button>
-      <div class="sheet__tabs" role="tablist"><button data-tab="car" role="tab">Car</button><button data-tab="standings" role="tab">Standings</button><button data-tab="rc" role="tab">Race control</button></div>
+      <div class="sheet__tabs" role="tablist"><button data-tab="car" role="tab">Car</button><button data-tab="standings" role="tab">Standings</button><button data-tab="grid" role="tab" hidden>Grid</button><button data-tab="rc" role="tab">Race control</button></div>
       <div class="sheet__body" id="sheetbody"></div></div>
   </div>`;
   const $ = (id) => el.querySelector("#" + id);
@@ -123,19 +124,60 @@ export async function mount(el) {
 
   // ---------------------------------------------------------------- tower
   const towerEl = $("tower");
-  let towerMode = "int", collapsed = MOBILE.matches ? false : localStorage.getItem("pw_tower") === "min";
+  let towerMode = "int", towerPicked = false, collapsed = MOBILE.matches ? false : localStorage.getItem("pw_tower") === "min";
   const rowEls = new Map(), flashes = new Map();
   towerEl.innerHTML = `<div class="tower__head" id="twh"></div><div class="tower__list" id="twl"></div><div id="twt"></div>`;
   const twl = $("twl"), twh = $("twh"), twt = $("twt");
   towerEl.addEventListener("click", (e) => {
     const m = e.target.closest("[data-mode]");
-    if (m) { towerMode = m.dataset.mode; return paint(); }
+    if (m) { towerMode = m.dataset.mode; towerPicked = true; return paint(); }
     if (e.target.closest("[data-collapse]")) { collapsed = !collapsed; try { localStorage.setItem("pw_tower", collapsed ? "min" : ""); } catch {} return paint(); }
     const r = e.target.closest(".trow[data-id]");
-    if (r) pick(+r.dataset.id);
+    if (r && r.dataset.id) pick(+r.dataset.id);
   });
   function pick(id) { select(id, "user"); if (v3 && v3.director) v3.director.until = 0; }   // locks the camera on it
   subs.push(on("flash", ({ id, dir }) => flashes.set(id, { dir, at: performance.now() })));
+
+  // ---------------------------------------------------------------- qualifying grid (GRID tower mode, Grid tab)
+  // Saved when the grid forms (race/director.py form_grid): /api/results?race=<id> has it as quali (main race)
+  // and race_b_quali (Race B). Until it loads, the live quali times stand in.
+  let qg = { rid: null, data: null, at: 0 };
+  function loadGrid(s) {
+    const rid = s && s.race && s.race.race_id, ph = phase(s);
+    if (!rid || PR || !["grid", "race", "results"].includes(ph)) return;
+    if (qg.rid === rid && (qg.data || Date.now() - qg.at < 15000)) return;
+    if (qg.rid !== rid) qg = { rid, data: null, at: 0 };
+    qg.at = Date.now();
+    getData("/api/results?race=" + rid, `results/${rid}.json`).then(({ data: j }) => { const q = RB ? j.race_b_quali : j.quali; if (q && q.grid && qg.rid === rid) { qg.data = q; paint(); paintSheet(); } }).catch(() => {});
+  }
+  const hasGrid = (s) => !PR && ["grid", "race", "results"].includes(phase(s)) && (!!qg.data || Object.keys(s.quali || {}).length > 0);
+  /** The cars in grid order: [{car (live, may be missing), name, gpos, time}], then cars that weren't on it. */
+  function gridRows(s) {
+    const byName = new Map(s.cars.map((c) => [c.name, c]));
+    const times = (qg.data && qg.data.times) || s.quali || {};
+    let grid = qg.data && qg.data.grid ? qg.data.grid.map((g) => g.car)
+      : Object.keys(times).sort((a, b) => times[a] - times[b]);
+    const out = grid.map((name, i) => ({ car: byName.get(name), name, gpos: i + 1, time: times[name] }));
+    const seen = new Set(grid);
+    for (const c of s.cars.filter((c) => c.pos != null && !seen.has(c.name)).sort((a, b) => a.pos - b.pos)) out.push({ car: c, name: c.name, gpos: null, time: null });
+    return out;
+  }
+  function gridGap(r, pole, racing) {
+    const q = r.time == null ? `<span class="faint">no time</span>` : r.gpos === 1 ? lap(r.time) : "+" + (r.time - pole).toFixed(3);
+    const c = r.car, d = racing && c && c.pos != null && r.gpos != null ? r.gpos - c.pos : 0;
+    return q + (d ? ` <span class="${d > 0 ? "good" : "bad"}" title="${d > 0 ? "Up" : "Down"} ${Math.abs(d)} since the start">${d > 0 ? "▲" : "▼"}${Math.abs(d)}</span>` : "");
+  }
+  function gridRowHTML(r, pole, racing, mine) {
+    const c = r.car || { id: "", color: teamColor(r.name.split("#")[0]) };
+    const [o, n] = carParts(r.name);
+    return C.towerRow({ id: c.id, pos: r.gpos ?? "–", color: c.color, owner: o, num: multiCar() ? n : "", gapHTML: gridGap(r, pole, racing),
+      cls: [mine.has(c.id) && "own", c.id === S.selected && "sel", (!r.car || out(r.car)) && "out"].filter(Boolean).join(" ") });
+  }
+  function gridFoot() {
+    const dnq = qg.data && qg.data.dnq;
+    if (RB || !dnq || !dnq.length) return "";
+    return `<div class="tower__foot"><span>Didn't qualify: ${dnq.map((o) => esc(String(o).toUpperCase())).join(", ")} · <a href="/race-b" data-external>racing in Race B</a></span></div>`;
+  }
 
   function gapHTML(c, i, rows, inQ) {
     if (c.retired) return C.chip("OUT", "alert");
@@ -161,6 +203,10 @@ export async function mount(el) {
     const s = S.latest;
     if (!s) { towerEl.hidden = true; return; }
     const ph = phase(s), inQ = ph === "quali" || PR;
+    loadGrid(s);
+    const gridOk = hasGrid(s);
+    if (towerMode === "grid" && !gridOk) towerMode = "int";
+    const mode = gridOk && (towerMode === "grid" || (ph === "grid" && !towerPicked)) ? "grid" : towerMode;   // on the grid: the grid
     const rows = s.cars.filter((c) => c.pos != null).sort((a, b) => a.pos - b.pos);
     if (inQ) rows.sort((a, b) => (a.best ?? 1e9) - (b.best ?? 1e9));
     const pair = battlePair(rows);
@@ -173,8 +219,9 @@ export async function mount(el) {
     twh.className = "tower__head" + (sc && collapsed ? " tower__head--sc" : "");
     const head = collapsed
       ? (sc ? `<span>SC</span>` : `<span class="label">${PR ? "PRACTICE" : inQ ? "QUALI" : "LAP " + (s.race?.lap ?? rows[0]?.laps ?? "")}</span>`) + `<button class="btn--icon btn" data-collapse aria-label="Expand timing tower">${C.icon.chevronR}</button>`
-      : PR ? `<span class="label">BEST LAPS</span><button class="btn btn--icon" data-collapse aria-label="Collapse timing tower">${C.icon.chevronL}</button>` : `<div class="seg" role="group" aria-label="Tower shows">${[["int", "INT"], ["leader", "LEADER"], ["tyres", "TYRES"]].map(([k, n]) => `<button data-mode="${k}" class="${towerMode === k ? "on" : ""}">${n}</button>`).join("")}</div><button class="btn btn--icon" data-collapse aria-label="Collapse timing tower">${C.icon.chevronL}</button>`;
+      : PR ? `<span class="label">BEST LAPS</span><button class="btn btn--icon" data-collapse aria-label="Collapse timing tower">${C.icon.chevronL}</button>` : `<div class="seg" role="group" aria-label="Tower shows">${[["int", "INT"], ["leader", "LEADER"], ["tyres", "TYRES"], ...(gridOk ? [["grid", "GRID", "Qualifying: the starting grid and lap times"]] : [])].map(([k, n, t]) => `<button data-mode="${k}" class="${mode === k ? "on" : ""}"${t ? ` title="${t}"` : ""}>${n}</button>`).join("")}</div><button class="btn btn--icon" data-collapse aria-label="Collapse timing tower">${C.icon.chevronL}</button>`;
     if (twh._h !== head) { twh.innerHTML = head; twh._h = head; }
+    if (mode === "grid" && !collapsed && !MOBILE.matches) return paintGridTower(s, mine);
     let list = rows;
     if (MOBILE.matches) list = rows.filter((c, i) => i < 3 || mine.has(c.id) || c.id === S.selected);
     twl.style.height = list.length * ROW_H + "px";
@@ -206,6 +253,28 @@ export async function mount(el) {
     }
     if (twt._h !== foot) { twt.innerHTML = foot; twt._h = foot; }
     paintBattle(pair);
+  }
+
+  function paintGridTower(s, mine) {
+    const g = gridRows(s), pole = g[0] && g[0].time, racing = phase(s) === "race" || phase(s) === "results";
+    twl.style.height = g.length * ROW_H + "px";
+    const seen = new Set(), now = performance.now();
+    g.forEach((r, i) => {
+      const key = r.car ? r.car.id : "g:" + r.name;
+      seen.add(key);
+      const html = gridRowHTML(r, pole, racing, mine);
+      let el2 = rowEls.get(key);
+      if (!el2) { el2 = document.createElement("div"); el2.style.transform = `translateY(${i * ROW_H}px)`; twl.append(el2); rowEls.set(key, el2); }
+      if (el2._h !== html) { el2.innerHTML = html; el2._h = html; }
+      const ty = `translateY(${i * ROW_H}px)`;
+      if (el2.style.transform !== ty) { const was = el2._i ?? i; el2.style.transform = ty; el2._moveUntil = now + 450; el2._up = i < was; }
+      el2._i = i;
+      el2.className = "tower__slot" + (el2._moveUntil > now ? " is-moving" + (el2._up ? " is-up" : "") : "");
+    });
+    for (const [id, r] of rowEls) if (!seen.has(id)) { r.remove(); rowEls.delete(id); }
+    const foot = gridFoot() || `<div class="tower__foot"><span>Grid from qualifying${racing ? " · ▲▼ places since the start" : ""}</span></div>`;
+    if (twt._h !== foot) { twt.innerHTML = foot; twt._h = foot; }
+    paintBattle(null);
   }
 
   // ---------------------------------------------------------------- battle panel
@@ -374,7 +443,7 @@ export async function mount(el) {
     if (t) { sheetTab = t.dataset.tab; sheetOpen = true; paintSheet(); }
     if (e.target.closest(".sheet__handle")) { sheetOpen = !sheetOpen; paintSheet(); }
     const r = e.target.closest(".trow[data-id]");
-    if (r) { pick(+r.dataset.id); sheetTab = "car"; paintSheet(); }
+    if (r && r.dataset.id) { pick(+r.dataset.id); sheetTab = "car"; paintSheet(); }
   });
   sheet.addEventListener("pointerdown", (e) => { if (e.button === 0 && e.target.closest("[data-lock]")) { e.preventDefault(); toggleLock(); paintSheet(); } });
   function paintSheet() {
@@ -382,8 +451,14 @@ export async function mount(el) {
     sheet.querySelectorAll("[data-tab]").forEach((b) => { b.classList.toggle("on", b.dataset.tab === sheetTab); b.setAttribute("aria-selected", String(b.dataset.tab === sheetTab)); });
     const s = S.latest;
     if (!s) { sheetBody.innerHTML = ""; return; }
+    const gridOk = hasGrid(s), gt = sheet.querySelector('[data-tab="grid"]');
+    if (gt.hidden === gridOk) gt.hidden = !gridOk;
+    if (sheetTab === "grid" && !gridOk) sheetTab = "standings";
     let html = "";
-    if (sheetTab === "standings") {
+    if (sheetTab === "grid") {
+      const mine = new Set(myCars().map((c) => c.id)), g = gridRows(s), racing = phase(s) === "race" || phase(s) === "results";
+      html = g.map((r) => gridRowHTML(r, g[0] && g[0].time, racing, mine)).join("") + gridFoot();
+    } else if (sheetTab === "standings") {
       const mine = new Set(myCars().map((c) => c.id));
       html = s.cars.filter((c) => c.pos != null).sort((a, b) => PR ? (a.best ?? 1e9) - (b.best ?? 1e9) : a.pos - b.pos).map((c, i, rows) => {
         const [o, n] = carParts(c);
