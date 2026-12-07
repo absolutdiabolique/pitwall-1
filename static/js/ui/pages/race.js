@@ -6,11 +6,22 @@ import { page, sampleNote, teamColor, loading, errorBox } from "./common.js";
 
 export async function mount(el, { id }) {
   const main = page(el, loading());
+  main.addEventListener("click", (e) => { const tr = e.target.closest("tr[data-href]"); if (tr) { history.pushState(null, "", tr.dataset.href); dispatchEvent(new PopStateEvent("popstate")); } });
   if (!/^\d{4}-\d{2}-\d{2}-\d{4}$/.test(id)) { main.innerHTML = errorBox("race ids look like 2026-12-01-1530"); return; }
   let res, sample;
   try { ({ data: res, sample } = await getData("/api/results?race=" + id, `results/${id}.json`)); } catch (e) { main.innerHTML = errorBox(e); return; }
-  const r = res.results || res, q = res.quali || null, rb = res.race_b && res.race_b.rows && res.race_b.rows.length ? res.race_b : null;
-  if (!r || !r.rows) { main.innerHTML = `<div class="empty">No results for race ${esc(id)} yet.</div>`; return; }
+  const r = res.results || (res.quali ? null : res), q = res.quali || null, rb = res.race_b && res.race_b.rows && res.race_b.rows.length ? res.race_b : null;
+  const qb = res.race_b_quali && res.race_b_quali.grid && res.race_b_quali.grid.length ? res.race_b_quali : null;
+  if (!r || !r.rows) {   // qualifying is done but the race isn't: the grids, and a way to the live race
+    if (!q || !q.grid) { main.innerHTML = `<div class="empty">No results for race ${esc(id)} yet.</div>`; return; }
+    const pole = q.grid[0];
+    main.innerHTML = `<div class="title"><h1>${esc(raceTime(id))} · live</h1><span class="muted">${day(raceEpoch(id))} · qualifying is done${pole ? ` · <b>${esc(carParts(pole.car).join(" "))}</b> on pole${q.times && q.times[pole.car] != null ? " with " + lap(q.times[pole.car]) : ""}` : ""}</span>${sampleNote(sample)}</div>
+      <div class="row" style="margin-bottom:16px"><a class="btn btn--primary" href="/">Watch the race</a>${qb ? `<a class="btn" href="/race-b" data-external>Watch Race B</a>` : ""}</div>
+      <div class="grid2"><div class="stack">${gridCard(q, "Grid", `set by each team's #1 car${q.dnq && q.dnq.length ? " · " + q.dnq.length + " didn't qualify" : ""}`)}</div>
+      <div class="stack">${qb ? gridCard(qb, "Race B grid", "teams outside the top 11") : ""}
+      <section class="card card--pad"><span class="muted">Results land here when the chequered flag falls. During the race, the GRID tab on the timing tower shows this grid and places gained.</span></section></div></div>`;
+    return;
+  }
   let evs = [];
   try { const e = await getData(`/api/replay/${id}/events`, `events-${id}.json`); evs = Array.isArray(e.data) ? e.data : e.data.events || []; } catch {}
   const win = r.rows[0];
@@ -34,8 +45,12 @@ export async function mount(el, { id }) {
       <div class="stack">
         <section class="card card--pad"><span class="label">Replay</span><div class="replay-ph">${C.icon.code}<span>Full replays and moment links (<code>/race/${esc(id)}?t=&amp;car=</code>) arrive with the replay stream.</span></div></section>
         <section class="card"><h2 class="card__h">Race control<small>safety car, weather, flags</small></h2>${marks.length ? `<ul class="rclog">${marks.map((e) => `<li class="k-${esc(e.kind)}"><span class="faint">${e.lap ? "L" + e.lap : ""}</span>${esc(e.text)}</li>`).join("")}</ul>` : `<div class="empty">Nothing from race control.</div>`}</section>
-        ${q && q.grid ? `<section class="card"><h2 class="card__h">Grid<small>set by each team's #1 car</small></h2><div class="table-wrap"><table class="tbl tbl--compact"><tbody>${q.grid.map((g) => `<tr style="${C.teamStyle(teamColor(g.owner))}"><td class="pos">${g.pos}</td><td class="l"><div class="team"><i class="tick"></i><b>${esc(carParts(g.car).join(" "))}</b></div></td><td>${q.times && q.times[g.car] != null ? lap(q.times[g.car]) : ""}</td></tr>`).join("")}</tbody></table></div></section>` : ""}
+        ${q && q.grid ? gridCard(q, "Grid", "set by each team's #1 car") : ""}
+        ${rb && qb ? gridCard(qb, "Race B grid", "teams outside the top 11") : ""}
       </div></div>`;
-  main.addEventListener("click", (e) => { const tr = e.target.closest("tr[data-href]"); if (tr) { history.pushState(null, "", tr.dataset.href); dispatchEvent(new PopStateEvent("popstate")); } });
+}
+function gridCard(q, title, sub) {
+  const pole = q.grid[0] && q.times ? q.times[q.grid[0].car] : null;
+  return `<section class="card"><h2 class="card__h">${esc(title)}<small>${esc(sub)}</small></h2><div class="table-wrap"><table class="tbl tbl--compact"><tbody>${q.grid.map((g) => { const t = q.times && q.times[g.car]; return `<tr style="${C.teamStyle(teamColor(g.owner))}" data-href="/team/${encodeURIComponent(g.owner)}"><td class="pos">${g.pos}</td><td class="l"><div class="team"><i class="tick"></i><b>${esc(carParts(g.car).join(" "))}</b></div></td><td>${t != null ? lap(t) : '<span class="faint">no time</span>'}</td><td class="muted">${t != null && pole != null && g.pos > 1 ? "+" + (t - pole).toFixed(3) : ""}</td></tr>`; }).join("")}</tbody></table></div>${q.dnq && q.dnq.length && title === "Grid" ? `<div class="note" style="padding:8px 12px">Didn't qualify: ${q.dnq.map((o) => esc(String(o).toUpperCase())).join(", ")} (they race in Race B)</div>` : ""}</section>`;
 }
 function fmtTotal(t) { const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + s.toFixed(3).padStart(6, "0"); }

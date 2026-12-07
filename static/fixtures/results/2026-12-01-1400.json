@@ -1,0 +1,175 @@
+{
+ "results": null,
+ "quali": {
+  "race_id": "2026-12-01-1400",
+  "times": {
+   "will#1": 56.143,
+   "riaan#3": 56.263,
+   "ohhorizon#2": 56.411,
+   "nathan#3": 56.545,
+   "will#2": 56.651,
+   "logan#1": 56.823,
+   "pyzerest#1": 56.952,
+   "sshd#2": 57.074,
+   "nathan#1": 57.198,
+   "riaan#1": 57.376,
+   "ohhorizon#3": 57.494,
+   "logan#3": 57.643,
+   "will#3": 57.788,
+   "sid#2": 57.917,
+   "sshd#1": 58.064,
+   "pyzerest#3": 58.175,
+   "sid#3": 58.332,
+   "sid#1": 58.451,
+   "pyzerest#2": 58.613,
+   "ohhorizon#1": 58.747
+  },
+  "grid": [
+   {
+    "pos": 1,
+    "car": "will#1",
+    "owner": "will"
+   },
+   {
+    "pos": 2,
+    "car": "riaan#3",
+    "owner": "riaan"
+   },
+   {
+    "pos": 3,
+    "car": "ohhorizon#2",
+    "owner": "ohhorizon"
+   },
+   {
+    "pos": 4,
+    "car": "nathan#3",
+    "owner": "nathan"
+   },
+   {
+    "pos": 5,
+    "car": "will#2",
+    "owner": "will"
+   },
+   {
+    "pos": 6,
+    "car": "logan#1",
+    "owner": "logan"
+   },
+   {
+    "pos": 7,
+    "car": "pyzerest#1",
+    "owner": "pyzerest"
+   },
+   {
+    "pos": 8,
+    "car": "sshd#2",
+    "owner": "sshd"
+   },
+   {
+    "pos": 9,
+    "car": "nathan#1",
+    "owner": "nathan"
+   },
+   {
+    "pos": 10,
+    "car": "riaan#1",
+    "owner": "riaan"
+   },
+   {
+    "pos": 11,
+    "car": "ohhorizon#3",
+    "owner": "ohhorizon"
+   },
+   {
+    "pos": 12,
+    "car": "logan#3",
+    "owner": "logan"
+   },
+   {
+    "pos": 13,
+    "car": "will#3",
+    "owner": "will"
+   },
+   {
+    "pos": 14,
+    "car": "sid#2",
+    "owner": "sid"
+   },
+   {
+    "pos": 15,
+    "car": "sshd#1",
+    "owner": "sshd"
+   },
+   {
+    "pos": 16,
+    "car": "pyzerest#3",
+    "owner": "pyzerest"
+   },
+   {
+    "pos": 17,
+    "car": "sid#3",
+    "owner": "sid"
+   },
+   {
+    "pos": 18,
+    "car": "sid#1",
+    "owner": "sid"
+   },
+   {
+    "pos": 19,
+    "car": "pyzerest#2",
+    "owner": "pyzerest"
+   },
+   {
+    "pos": 20,
+    "car": "ohhorizon#1",
+    "owner": "ohhorizon"
+   },
+   {
+    "pos": 21,
+    "car": "nathan#2",
+    "owner": "nathan"
+   },
+   {
+    "pos": 22,
+    "car": "logan#2",
+    "owner": "logan"
+   },
+   {
+    "pos": 23,
+    "car": "sshd#3",
+    "owner": "sshd"
+   },
+   {
+    "pos": 24,
+    "car": "riaan#2",
+    "owner": "riaan"
+   }
+  ],
+  "dnq": [
+   "trueadam",
+   "eric"
+  ]
+ },
+ "race_b": null,
+ "race_b_quali": {
+  "race_id": "2026-12-01-1400",
+  "times": {
+   "trueadam#1": 58.4,
+   "eric#1": 59.02
+  },
+  "grid": [
+   {
+    "pos": 1,
+    "car": "trueadam#1",
+    "owner": "trueadam"
+   },
+   {
+    "pos": 2,
+    "car": "eric#1",
+    "owner": "eric"
+   }
+  ],
+  "dnq": []
+ }
+}
