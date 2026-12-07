@@ -146,8 +146,11 @@ body:not([data-route="live"]) .acct { background: var(--ink-2); box-shadow: none
 a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
 .rc[aria-disabled] { cursor: default; }
 .rc__tm { font-size: var(--fs-20); font-weight: var(--fw-bold); }
-.st { font-size: var(--fs-12); font-weight: var(--fw-bold); letter-spacing: var(--label-track); color: var(--text-2); }
-.st.live { color: var(--alert); } .st.next { color: var(--text); }
+.st { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; font-size: var(--fs-12); font-weight: var(--fw-bold); letter-spacing: var(--label-track); line-height: 1; color: var(--text-2); }
+.st--live { color: var(--alert); }
+.st--live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: pw-pulse 1.6s infinite; }
+.st__lap { color: var(--text-2); padding-left: 8px; margin-left: 2px; border-left: 1px solid var(--line-3); }
+.st--next { color: var(--text); }
 .rc__ty { font-size: var(--fs-16); font-weight: var(--fw-bold); }
 .rc__meta { font-size: var(--fs-13); }
 .rc__win { display: flex; align-items: center; gap: var(--s-2); font-size: var(--fs-13); color: var(--text-2); border-top: 1px solid var(--ink-3); padding-top: var(--s-2); }
