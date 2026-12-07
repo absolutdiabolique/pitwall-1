@@ -568,6 +568,8 @@ class Director:
             self.quali = st.get("quali", {})
             self.phase, sim.phase, sim.rules = "race", "race", "race"
             self.race_t0 = sim.t - st.get("race_elapsed", 0.0)
+            # when lights went out (wall clock): the back-to-back schedule estimates the next qualifying from it
+            self.t_phase = st.get("t_phase") or (now - st.get("race_elapsed", 0.0))
             self.finish = st.get("finish", {})
             self.finish_laps = st.get("finish_laps", {})
             self.fastest = tuple(st.get("fastest") or (None, 1e9))

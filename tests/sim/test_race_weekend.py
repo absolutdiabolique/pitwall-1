@@ -290,3 +290,27 @@ def test_race_control_can_start_qualifying_early():
     assert seen[:5] == ["break", "quali", "grid", "race", "results"], seen
     assert clock.t < sched["quali_at"]          # all done before its scheduled qualifying would even have started
     assert d.store.load_race("2026-12-01-0800", "results")["rows"]
+
+
+def test_restart_mid_race_keeps_the_next_quali_estimate():
+    """A quick restart mid-race: the back-to-back schedule still puts the next qualifying after this race, not
+    a few minutes from now (t_phase came back as 0, so the race looked long over)."""
+    from race import schedule as SC
+    d, seen, tmp = run_day([("template", "a")], laps=50, quali_s=120.0, until=("race",))
+    dt_ = 1.0 / S.PHYS_HZ
+    for _ in range(int(60 / dt_)):
+        S.SIM.step(dt_)
+        S.SIM.clock.t += dt_
+        d.update()
+    d.save()
+    st = S.load_json(os.path.join(tmp, "director.json"), {})
+    d2 = Director(S, tmp, laps_total=50)
+    d2.schedule = SC.BackToBack(SC, d2)
+    S.SIM.director = d2
+    S.SIM.clock.t += 20
+    d2.restore(st)
+    now = S.SIM.clock()
+    assert d2.phase == "race"
+    assert abs(d2.t_phase - st["t_phase"]) < 1e-6
+    nxt = d2.schedule.next_slot(now)
+    assert nxt["quali_at"] > now + SC.BackToBack.RACE_EST_S - 300, (nxt["quali_at"] - now)
