@@ -33,5 +33,7 @@ grep -E "chromium|Pitwall|Console" "$OUT/logcat.txt" | grep -v "^$" | tail -40
 if grep -E "FATAL EXCEPTION|ANR in $PKG" "$OUT/logcat.txt"; then
   echo "app crashed"; grep -A30 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -60; exit 1
 fi
+echo "== app lifecycle"
+grep -E "$PKG|AndroidRuntime|renderer|RenderProcessGone|Process .* died" "$OUT/logcat.txt" | grep -v "RENDER WARNING" | tail -40
 adb shell pidof $PKG >/dev/null || { echo "app is not running at the end"; exit 1; }
 echo "smoke test passed"
