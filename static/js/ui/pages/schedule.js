@@ -19,7 +19,8 @@ export async function mount(el) {
   if (sample && sched.now) { const d = Math.round((Date.now() / 1000 - sched.now) / 5400) * 5400; /* keep fixture times on the 90-minute grid */ for (const r of races) { r.quali_at += d; r.reveal_at += d; } sched.now += d; }
   const now0 = sched.now || Date.now() / 1000;
   const done = races.filter((r) => r.quali_at + 75 * 60 < now0);
-  await Promise.all(done.map((r) => getData("/api/results?race=" + r.race_id, `results/${r.race_id}.json`).then((x) => { results[r.race_id] = x.data.results || x.data; }).catch(() => {})));
+  const resultsB = {};
+  await Promise.all(done.map((r) => getData("/api/results?race=" + r.race_id, `results/${r.race_id}.json`).then((x) => { results[r.race_id] = x.data.results || x.data; if (x.data.race_b) resultsB[r.race_id] = x.data.race_b; }).catch(() => {})));
   try { season = (await getData("/api/standings", "standings.json")).data; } catch {}
 
   const render = () => {
@@ -39,7 +40,7 @@ export async function mount(el) {
         <div><div class="countdown">${countdown(next.quali_at - now)}<small>to qualifying</small></div><div class="muted" style="margin-top:6px">Race ${races.indexOf(next) + 1} · qualifying at ${at(next.quali_at, true)}</div></div>
         ${next.name ? `<div class="nextrace__trk">${C.trackMap(next.outline, next.name)}<div><b>${esc(next.name)}</b><div class="muted">${esc(trackLine(next))}</div></div></div>` : `<div class="muted">Track revealed at ${at(next.reveal_at, true)}</div>`}
         <div class="timeline">
-          ${[[next.name ? "Track revealed" : "Track reveal", next.reveal_at, !!next.name], ["Qualifying · #1 cars, 15 min", next.quali_at], ["Grid forms", next.quali_at + 900], ["Lights out · 50 laps", next.quali_at + 1080]]
+          ${[[next.name ? "Track revealed" : "Track reveal", next.reveal_at, !!next.name], ["Qualifying · #1 cars, 15 min", next.quali_at], ["Grid forms", next.quali_at + 900], ["Lights out · 50 laps (Race B too)", next.quali_at + 1080]]
             .map(([t, at, on = at <= now]) => `<span class="dot${on ? " dot--on" : ""}"></span><span class="${on ? "past" : ""}">${t}</span><span class="t">${clockAt(at)}</span>`).join("")}
         </div>
         ${S.auth.user ? `<button class="btn btn--primary" data-setup>Edit setup for race ${races.indexOf(next) + 1}</button>` : `<a class="btn btn--primary" href="/rules">Enter a bot</a>`}
@@ -58,6 +59,7 @@ export async function mount(el) {
         <div class="row-between"><span class="rc__tm">${at(r.quali_at)}</span>${status}</div>${map}
         <div><div class="rc__ty">${esc(r.name || cap(r.type))}</div><div class="muted rc__meta">${esc(r.name ? trackLine(r) : r.type === "classic" ? TYPE_META.classic : res && res.length_km ? res.length_km + " km" : TYPE_META[r.type] || "")}</div></div>
         ${win ? `<div class="rc__win" style="${C.teamStyle(teamColor(win.owner))}"><i class="tick"></i><b>${esc(carLabel(win.car))}</b> won${runner && runner.time != null && win.time != null ? ` by ${(runner.time - win.time).toFixed(1)} s` : ""}</div>` : ""}
+        ${resultsB[r.race_id] && resultsB[r.race_id].rows && resultsB[r.race_id].rows[0] ? `<div class="rc__win muted" style="${C.teamStyle(teamColor(resultsB[r.race_id].rows[0].owner))}"><i class="tick"></i>Race B: <b>${esc(carLabel(resultsB[r.race_id].rows[0].car))}</b></div>` : ""}
         ${lead ? `<div class="rc__win" style="${C.teamStyle(lead.color)}"><i class="tick"></i><b>${esc(carLabel(lead))}</b> leads</div>` : ""}
       </a>`;
     }).join("");

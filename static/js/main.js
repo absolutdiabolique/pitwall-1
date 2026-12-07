@@ -10,6 +10,8 @@ import "./track.js";   // site analytics (what people click and watch), see anal
 route("/", () => import("./ui/broadcast.js"), { name: "live" });
 route("/practice", () => import("./ui/broadcast.js"), { name: "live" });   // same full-screen layout as the race
 if (/^\/practice\/?$/.test(location.pathname)) S.feed = "/practice";   // this page shows the practice track's feed
+route("/race-b", () => import("./ui/broadcast.js"), { name: "live" });     // Race B: the teams outside the top 11
+if (/^\/race-b\/?$/.test(location.pathname)) S.feed = "/race-b";
 route("/schedule", () => import("./ui/pages/schedule.js"), { name: "schedule" });
 route("/standings", () => import("./ui/pages/standings.js"), { name: "standings" });
 route("/markets", () => import("./ui/pages/markets.js"), { name: "markets" });
@@ -23,7 +25,7 @@ route("/404", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.notFoun
 
 // ---------------------------------------------------------------- top bar
 const bar = document.getElementById("topbar");
-const NAV = [["/", "Live"], ["/practice", "Practice"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/markets", "Markets"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
+const NAV = [["/", "Live"], ["/race-b", "Race B"], ["/practice", "Practice"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/markets", "Markets"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
 bar.innerHTML = `<a class="wordmark" href="/" aria-label="PITWALL home">PIT<b>WALL</b></a>
   <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}">${n}</a>`).join("")}</div></nav>
   <div class="topbar__sp"></div>
@@ -53,12 +55,13 @@ function paintRaceBar() {
   if (!s) { raceBar.hidden = S.conn !== "offline"; raceBar.innerHTML = S.conn === "offline" ? `<div><span class="dot dot--alert"></span>Server offline</div>` : ""; return; }
   const ph = phase(s), r = s.race || {}, now = serverNow();
   const parts = [];
-  if (S.feed) {   // the practice track
+  if (S.feed === "/practice") {   // the practice track
     const html = `<div><span class="big">Practice</span></div><div class="hide-sm"><span class="muted">Classic ·</span>${s.cars.length} car${s.cars.length === 1 ? "" : "s"}<span class="muted">· not scored</span></div>`;
     raceBar.hidden = false;
     if (raceBar._h !== html) { raceBar.innerHTML = html; raceBar._h = html; }
     return;
   }
+  if (S.feed === "/race-b") parts.push(`<div><span class="big">Race B</span></div>`);
   if (ph === "race") parts.push(`<div><span class="label">Lap</span><span class="big">${r.lap ?? (Math.max(0, ...s.cars.map((c) => c.laps || 0)) + 1)}${r.laps_total ? `<span class="muted"> / ${r.laps_total}</span>` : ""}</span></div>`);
   else {
     const far = !r.next || r.next.quali_at - now > 2 * 3600;   // "Overnight" only when racing is hours away
@@ -70,6 +73,8 @@ function paintRaceBar() {
     const w = s.weather, wet = w.wetness > 0.05;
     parts.push(`<div class="hide-sm">${w.rain > 0.1 ? icon.rain : icon.cloud}${w.rain > 0.1 ? "Rain" : wet ? "Drying" : "Dry"}${wet ? `<span class="muted">· ${pct(w.wetness)}% wet</span>` : ""}</div>`);
   }
+  if (!S.feed && s.race_b && (s.race_b.phase === "grid" || s.race_b.phase === "race"))
+    parts.push(`<div class="hide-sm"><a href="/race-b" data-external><span class="muted">Race B ·</span>${s.race_b.phase === "race" && s.race_b.lap ? "L" + s.race_b.lap : "Grid"}</a></div>`);
   if (r.next && (ph === "break" || ph === "overnight" || ph === "results"))
     parts.push(`<div class="hide-sm"><span class="muted">Qualifying</span>${at(r.next.quali_at)}<span class="muted">· ${until(r.next.quali_at - now)}</span></div>`);
   if (S.sample) parts.push(`<div><span class="sample">Sample data</span></div>`);

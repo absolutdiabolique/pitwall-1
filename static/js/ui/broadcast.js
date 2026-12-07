@@ -19,6 +19,7 @@ const ROW_H = 24;
 
 export async function mount(el) {
   const PR = S.feed === "/practice";   // the practice track: lap times, no race
+  const RB = S.feed === "/race-b";     // Race B: the teams outside the top 11, alongside the main race
   const release = want();
   const subs = [];
   // On Low quality the page starts on the map and fetches the 3D view (three.js + models, ~2 MB) only when the
@@ -322,12 +323,20 @@ export async function mount(el) {
   function paintCenter() {
     const s = S.latest, ph = phase(s), now = serverNow();
     let html = "", pill = "";
-    if (!s) html = S.conn === "offline" ? `<div class="bc__panel glass"><span class="label">${PR ? "Practice server" : "Race server"}</span><b>Offline right now</b><span class="muted">Trying again in a few seconds.</span></div>` : "";
+    if (!s) html = S.conn === "offline" ? `<div class="bc__panel glass"><span class="label">${PR ? "Practice server" : RB ? "Race B server" : "Race server"}</span><b>Offline right now</b><span class="muted">Trying again in a few seconds.</span></div>` : "";
     else if (PR) {
       const mine = myCars().length > 0;
       const btn = S.auth.user ? `<button class="btn btn--sm btn--primary" data-act="practice">${mine ? "My practice script" : "Run my bot here"}</button>` : `<button class="btn btn--sm btn--primary" data-act="login">Enter a bot</button>`;
       pill = `<div class="bc__pill glass"><span class="chip">PRACTICE</span><b>Classic</b><span class="muted hide-sm">${s.cars.length} car${s.cars.length === 1 ? "" : "s"} · runs all day · not scored</span>${btn}</div>`;
       if (!s.cars.length) html = `<div class="bc__panel glass bc__next"><span class="label">Practice · Classic track</span><b>Nobody is practising right now</b><span class="muted">Put your bot on the practice track any time, even during a race. Nothing here counts, and your race script isn't touched.</span><div class="row">${btn}<a class="btn btn--sm" href="/">Watch the race</a></div></div>`;
+    }
+    else if (RB && (ph === "break" || ph === "overnight" || ph === "results")) {
+      const res = s.race && s.race.results;
+      const win = res && res.rows && res.rows[0];
+      html = `<div class="bc__panel glass bc__next">
+        ${win ? `<span class="label">Last Race B · ${esc(res.name || cap(res.type || ""))}</span><b class="bc__win">${C.tick(byName(win.car)?.color, true)}${esc(carLabel(win.car))} won</b>` : `<span class="label">Race B</span><b>Nothing on track right now</b>`}
+        <span class="muted">Teams that miss the top 11 in qualifying race here instead of sitting out: same track, same weather, lights out on the same second as the main race. The next one starts when the next main-race grid forms.</span>
+        <div class="row"><a class="btn btn--primary btn--sm" href="/">Watch the main race</a><a class="btn btn--sm" href="/standings?view=race-b">Race B standings</a></div></div>`;
     }
     else if (ph === "grid" || (ph === "race" && S.race.at && S.race.at - now > -2 && S.race.at - now < 3600)) {
       const left = (s.race && s.race.lights_out_at) || S.race.at ? S.race.at - now : 0;
@@ -345,6 +354,11 @@ export async function mount(el) {
         ${nx ? `<span class="label">Next race · ${nx.name ? esc(nx.name) + " · " + (nx.length_km ? nx.length_km + " km · " : "") : ""}${esc(cap(nx.type))}</span><div class="countdown">${countdown(nx.quali_at - now)}<small>until qualifying</small></div><span class="muted">Qualifying at ${at(nx.quali_at, true)} · uploads and setup are open</span>` : `<span class="label">That's it for today</span><span class="muted">Racing resumes tomorrow morning.</span>`}
         <div class="row"><a class="btn btn--primary btn--sm" href="/schedule">Today's schedule</a>${S.auth.user ? `<button class="btn btn--sm" data-act="script">My script</button>` : `<button class="btn btn--sm" data-act="login">Enter a bot</button>`}</div></div>`;
     }
+    const rb = s && s.race_b;
+    if (!PR && !RB && !pill && rb && (rb.phase === "grid" || rb.phase === "race") && (rb.lineup || []).length)
+      pill = `<a class="bc__pill glass" href="/race-b" data-external><span class="chip chip--live">RACE B</span><b>${rb.phase === "race" && rb.lap ? "Lap " + rb.lap + "/" + (rb.laps_total || 50) : "On the grid"}</b><span class="muted hide-sm">${rb.lineup.length} teams outside the top 11${rb.leader ? " · " + esc(carLabel(rb.leader)) + " leads" : ""}</span><span class="btn btn--sm">Watch</span></a>`;
+    if (RB && s && (ph === "grid" || ph === "race") && !pill)
+      pill = `<a class="bc__pill glass" href="/" data-external><span class="chip">RACE B</span><b>${s.race && s.race.track ? esc(s.race.track) : ""}</b><span class="muted hide-sm">${(s.race && s.race.teams || []).length} teams outside the top 11 · scored separately</span><span class="btn btn--sm">Main race</span></a>`;
     if (center._h !== html) { center.innerHTML = html; center._h = html; }
     if (pillEl._h !== pill) { pillEl.innerHTML = pill; pillEl._h = pill; }
   }
@@ -394,7 +408,7 @@ export async function mount(el) {
   function paintMobileTop() {
     const s = S.latest;
     if (!s || !MOBILE.matches) { mtop.innerHTML = ""; return; }
-    const lapTxt = PR ? "Practice" : s.race && s.race.lap ? `L${s.race.lap}<span class="muted">/${s.race.laps_total || 50}</span>` : esc(cap(phase(s)));
+    const lapTxt = PR ? "Practice" : RB && !(s.race && s.race.lap) ? "Race B" : s.race && s.race.lap ? `L${s.race.lap}<span class="muted">/${s.race.laps_total || 50}</span>` : esc(cap(phase(s)));
     const lk = S.locked != null ? `<button class="bc__mlock" data-lock aria-label="Unlock the camera">${lockHTML(true)}</button>` : "";
     const snd = `<button class="bc__msnd" data-snd aria-haspopup="dialog"></button>`;   // painted in place: re-rendering it mid-tap would eat the tap
     const q = `<button class="bc__mq" data-q></button>`;
