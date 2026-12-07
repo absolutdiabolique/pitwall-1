@@ -12,7 +12,7 @@ export function rules(el) {
   <p>All times are Pacific. Races run back to back with no breaks: about a minute after one race's results, the next qualifying starts. Start times on the schedule are estimates and move as races finish.</p>
   <table class="tbl tbl--compact"><tbody>
     <tr><td class="l"><b>T+0</b></td><td class="l">Qualifying, 15 minutes. Only each team's #1 car runs, and its time sets the grid for both of your cars.</td></tr>
-    <tr><td class="l"><b>T+15</b></td><td class="l">Only the top 11 teams race (22 cars); the rest sit this one out. The grid forms in team blocks, ordered by qualifying time. Teams without a time start at the back.</td></tr>
+    <tr><td class="l"><b>T+15</b></td><td class="l">Only the top 11 teams race the main race (22 cars). The grid forms in team blocks, ordered by qualifying time. Teams without a time start at the back. Everyone else races <a href="/race-b">Race B</a>: same track, same weather, same laps, and lights out on the same second, with its own grid (in qualifying order), results, points table and betting market.</td></tr>
     <tr><td class="l"><b>T+18</b></td><td class="l">Five lights, then a random 0.2–3 s hold. Lights out.</td></tr>
     <tr><td class="l"><b>Race</b></td><td class="l">50 laps, about 50–55 minutes. The flag falls when the leader completes 50 laps (or after 80 minutes).</td></tr>
     <tr><td class="l"><b>Break</b></td><td class="l">Results for 2 minutes, then the next qualifying about a minute later. The next track is revealed when the race before it starts, so you can change your setup during that race. A new team that signs up during a session joins at the next qualifying.</td></tr>

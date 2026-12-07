@@ -13,8 +13,9 @@ export async function mount(el, _p, q) {
   async function load() {
     main.innerHTML = loading();
     const sid = tab === "alltime" ? "all" : season;
+    const RB = tab === "race-b";
     let data, sample;
-    try { ({ data, sample } = await getData("/api/standings?season=" + sid, sid === "all" ? "standings-alltime.json" : "standings.json")); }
+    try { ({ data, sample } = await getData((RB ? "/api/race-b/standings?season=" : "/api/standings?season=") + sid, sid === "all" ? "standings-alltime.json" : "standings.json")); }
     catch (e) { main.innerHTML = errorBox(e); return; }
     if (data.season && sid !== "all") season = data.season;
     const nRaces = sid === "all" ? data.races : (data.races || []).length;
@@ -35,10 +36,10 @@ export async function mount(el, _p, q) {
       ${rows.slice(0, limit || 999).map((d) => { const [o, n] = carParts(d.name); const own = d.name.split("#")[0];
         return `<tr class="${own === me ? "own" : ""}" data-href="/team/${encodeURIComponent(own)}" style="${C.teamStyle(teamColor(own))}"><td class="pos">${d.pos}</td><td class="l"><div class="team"><i class="tick"></i><b>${esc(o)} <span class="muted">${esc(n)}</span></b></div></td><td><b>${d.points}</b></td><td>${d.wins}</td>${limit ? "" : `<td>${d.podiums}</td><td>${d.starts}</td><td class="l">${last5(d)}</td>`}</tr>`; }).join("") || `<tr><td colspan="7" class="c muted">No races finished yet.</td></tr>`}
       </tbody></table></div></section>`;
-    main.innerHTML = `<div class="title"><h1>${tab === "alltime" ? "All-time" : "Season · " + esc(seasonName(season))}</h1>
-        <span class="muted">${nRaces || 0} races · F1 points (25-18-15-12-10-8-6-4-2-1), +1 for fastest lap in the top 10</span>${sampleNote(sample)}
+    main.innerHTML = `<div class="title"><h1>${tab === "alltime" ? "All-time" : RB ? "Race B · " + esc(seasonName(season)) : "Season · " + esc(seasonName(season))}</h1>
+        <span class="muted">${RB ? "Teams outside the top 11 in qualifying race Race B, alongside the main race. Scored separately. " : ""}${nRaces || 0} races · F1 points (25-18-15-12-10-8-6-4-2-1), +1 for fastest lap in the top 10</span>${sampleNote(sample)}
         <span class="sp"></span>${tab !== "alltime" ? `<label class="season-pick"><span class="sr-only">Season</span><input class="input" type="month" value="${esc(season)}"></label>` : ""}</div>
-      <nav class="tabs" aria-label="Standings views">${[["teams", "Teams"], ["cars", "Cars"], ["alltime", "All-time"]].map(([k, n]) => `<a href="/standings?view=${k}${k !== "alltime" ? "&season=" + season : ""}" data-tab="${k}" class="${tab === k ? "on" : ""}">${n}</a>`).join("")}</nav>
+      <nav class="tabs" aria-label="Standings views">${[["teams", "Teams"], ["cars", "Cars"], ["race-b", "Race B"], ["alltime", "All-time"]].map(([k, n]) => `<a href="/standings?view=${k}${k !== "alltime" ? "&season=" + season : ""}" data-tab="${k}" class="${tab === k ? "on" : ""}">${n}</a>`).join("")}</nav>
       ${tab === "cars" ? carsTable(drv) : `<div class="grid2">${teamsTable(cons)}${carsTable(drv, 12)}</div>`}`;
   }
   main.addEventListener("click", (e) => {

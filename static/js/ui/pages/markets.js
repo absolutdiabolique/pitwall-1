@@ -113,8 +113,8 @@ export async function mount(el) {
   }
 
   function card(m) {
-    const kind = m.kind === "race" ? `Race · ${m.info.laps || 50} laps${m.info.type ? " · " + esc(m.info.type) : ""}` : "Qualifying · each team's #1 car";
-    const note = m.status === "closed" ? (m.kind === "race" ? "Trading's closed. Waiting for the result." : "Trading's closed. The grid decides it.")
+    const kind = m.kind === "race_b" ? `Race B · ${m.info.laps || 50} laps · teams outside the top 11` : m.kind === "race" ? `Race · ${m.info.laps || 50} laps${m.info.type ? " · " + esc(m.info.type) : ""}` : "Qualifying · each team's #1 car";
+    const note = m.status === "closed" ? (m.kind !== "pole" ? "Trading's closed. Waiting for the result." : "Trading's closed. The grid decides it.")
       : "";
     return `<section class="card mk-card" data-m="${esc(m.id)}">
       <header class="mk-card__h">${status(m)}<h2>${esc(m.title)}</h2><span class="sp"></span><span class="muted mk-vol">${fmtC(m.volume)} coins traded</span></header>

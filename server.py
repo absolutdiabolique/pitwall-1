@@ -60,7 +60,8 @@ REPLAY_DIR = os.path.join(DATA_DIR, "replay")      # full race recording: teleme
 SCRIPT_ARCHIVE = os.path.join(DATA_DIR, "scripts")  # every version of every uploaded bot script
 LIVE_FILE = os.path.join(DATA_DIR, "live.json")   # car positions, so a restart resumes mid-race
 QUEUE_DIR = os.path.join(DATA_DIR, "queued")         # new teams that upload during a session: they join in the break
-MEM_DIR = os.path.join(DATA_DIR, "memory")        # API v2 bots' state["mem"] / state["team"], per player
+MEM_DIR = os.path.join(os.environ.get("PITWALL_MAIN_DATA") or DATA_DIR, "memory")   # API v2 bots' state["mem"] / state["team"], per
+                                                  # player (Race B server shares the race server's)
 PORT = int(os.environ.get("PORT", "8765"))
 # Practice: a second copy of this server, started by the race server as its own process (so it can never touch
 # the race), runs the Classic track all day for anyone who switches it on. Viewers reach it through the race
@@ -75,6 +76,17 @@ PRACTICE_TTL = float(os.environ.get("PITWALL_PRACTICE_HOURS", "24")) * 3600   # 
 PRACTICE_KEY = os.environ.get("PITWALL_PRACTICE_KEY") or secrets.token_hex(16)   # race server <-> practice server
 PRACTICE_PROC = [None]
 PRACTICE_VIEWERS = [0]
+# Race B (race/support.py): the teams outside the top RACE_TEAMS in qualifying race each other, on the
+# same track at the same time as the Grand Prix, in a third copy of this server (like practice). Viewers reach it
+# through the race server (/race-b/api/...); its results and standings are files under DATA_DIR/support.
+SUPPORT = os.environ.get("PITWALL_SUPPORT_MODE") == "1"     # this process is Race B server
+SUPPORT_ON = os.environ.get("PITWALL_SUPPORT", "1") == "1"   # PITWALL_SUPPORT=0: the non-qualifiers sit out
+SUPPORT_PORT = int(os.environ.get("PITWALL_SUPPORT_PORT", "18766"))
+SUPPORT_DIR = os.path.join(DATA_DIR, "support")
+SUPPORT_BOTS = os.path.join(SUPPORT_DIR, "bots")
+SUPPORT_PROC = [None]
+SUPPORT_VIEWERS = [0]
+RB_LIVE = {}            # race server: Race B's latest state (polled from its server; rb_poll)
 
 PHYS_HZ = 120
 CTRL_HZ = 20
@@ -241,7 +253,7 @@ def event(kind, text, **extra):
         EVENTS.append({"id": EV_ID[0], "kind": kind, "text": text, "t": round(SIM.t, 2) if "SIM" in globals() else 0,
                        **({"lap": lap} if lap else {}), **extra})
         del EVENTS[:-200]
-        if not PRACTICE:   # practice records nothing (the recorder drains this)
+        if not PRACTICE and not SUPPORT:   # practice records nothing (the recorder drains this)
             EV_LOG.append(dict(EVENTS[-1], w=round(time.time(), 2)))
 
 
@@ -1555,7 +1567,7 @@ class Sim:
                 used = {c.color for c in self.cars.values() if c.owner != owner}
                 used |= {a.get("color") for u, a in ACCOUNTS.items() if u != owner and a.get("color")}
                 color = fresh_color(used)
-                if owner in ACCOUNTS and not PRACTICE:
+                if owner in ACCOUNTS and not PRACTICE and not SUPPORT:
                     with ACC_LOCK:
                         ACCOUNTS[owner]["color"] = color
                         save_json(ACCOUNTS_FILE, ACCOUNTS)
@@ -1643,7 +1655,7 @@ class Sim:
         session = {"type": "practice" if PRACTICE else self.phase, "race_id": d.slot["race_id"] if d is not None and d.slot else None,
                    "lap": ranked[0].laps if ranked else 0, "laps_total": d.laps_total if d is not None else None,
                    "time_left": time_left, "flag": "chequered" if d is not None and d.flag_t is not None else "green",
-                   "lights": 0, "t": self.t}
+                   "lights": 0, "t": self.t, "series": "race_b" if SUPPORT else "practice" if PRACTICE else "grand_prix"}
         pit_lane = [{"id": c.id, "status": c.status, "u": c.pit_u, "speed": c.speed}
                     for c in cars if c.status in ("pit_in", "boxed", "pit_out")]
         out = {"session": session, "cars": ext, "pit_lane": pit_lane, "rules": V2}
@@ -2049,7 +2061,9 @@ class Sim:
                     "race": self.director.snapshot() if self.director is not None else None,
                     "weather": {"rain": round(self.weather.rain(self.weather.t), 2), "wetness": round(self.weather.w, 3)} if self.weather else None,
                     "sc": {"on": self.sc_on, "ending": bool(self.sc.get("ending"))} if self.sc_on else None,
-                    "track_id": getattr(track, "id", "classic")}
+                    "track_id": getattr(track, "id", "classic"),
+                    "race_b": {k: RB_LIVE.get(k) for k in ("race_id", "phase", "lineup", "lap", "laps_total", "flag", "leader")}
+                    if RB_LIVE.get("phase") in ("grid", "race", "results") else None}
 
     def run(self):
         """Fixed-step physics at PHYS_HZ, run self.speed times faster than real time when the CPU allows.
@@ -2343,7 +2357,8 @@ def mk_rename(store):
             if name and name != "Classic" and info.get("track") != name:
                 info["track"] = name
                 m["info"] = info
-                m["title"] = ("Who wins %s?" if m["kind"] == "race" else "Who takes pole at %s?") % name
+                m["title"] = ("Who wins Race B at %s?" if m["kind"] == "race_b" else "Who wins %s?" if m["kind"] == "race"
+                              else "Who takes pole at %s?") % name
                 changed = True
     if changed:
         MARKETS.save()
@@ -2372,9 +2387,12 @@ def mk_tick():
                              info={"ratings": ratings, "L": L, "track": name, "type": slot.get("type"),
                                    "laps": d.laps_total})
                 event("info", "MARKETS: \"%s\" is open" % title)
+    rb_markets()
     snap = None
     for m in list(MARKETS.markets.values()):
         mid = m["id"]
+        if m["kind"] == "race_b":
+            continue                      # rb_markets runs those
         if m["status"] == "open":
             if m["race_id"] == rid and phase in live[m["kind"]] and not (m["kind"] == "race" and d.flag_t is not None):
                 MARKETS.set_outcomes(mid, mk_entries(m["kind"] == "pole"))
@@ -2413,11 +2431,82 @@ def mk_tick():
         MARKETS.save()
 
 
+def rb_snapshot():
+    got = support_get("/api/snapshot", timeout=3)
+    if not got or got[0] != 200:
+        return None
+    try:
+        return json.loads(got[2])
+    except ValueError:
+        return None
+
+
+def rb_markets():
+    """Race B has its own "who wins" market: opens when its grid forms, trades through the race like the Grand
+    Prix's, closes at its flag, settles on its result. Same LMSR market maker, so the house risk per market is the same."""
+    if not SUPPORT_ON:
+        return
+    if not RB_LIVE.get("at"):
+        return                            # no word from the Race B server yet (just restarted): change nothing
+    rid, ph = RB_LIVE.get("race_id"), RB_LIVE.get("phase")
+    live = rid and ph in ("grid", "race") and not RB_LIVE.get("flag")
+    snap = None
+    mid = "%s-b" % rid if rid else None
+    if live and mid not in MARKETS.markets and support_store().load_race(rid, "results") is None:
+        snap = rb_snapshot()
+        if snap and snap.get("cars"):
+            meta = (snap.get("race") or {})
+            name = meta.get("track") or "the track"
+            ents = rb_entries(snap)
+            m = {"kind": "race", "outcomes": {o["car"]: o for o in ents}, "info": {"ratings": mk_ratings(), "L": L}}
+            title = "Who wins Race B at %s?" % name
+            MARKETS.open(mid, "race_b", rid, title, ents, mk_probs(m, snap),
+                         info={"ratings": m["info"]["ratings"], "L": L, "track": name, "type": (meta.get("type")),
+                               "laps": meta.get("laps_total"), "race_b": True})
+            event("info", "MARKETS: \"%s\" is open" % title)
+    for m in list(MARKETS.markets.values()):
+        if m["kind"] != "race_b":
+            continue
+        if m["status"] == "open":
+            if live and m["race_id"] == rid:
+                snap = snap or rb_snapshot()
+                if snap and snap.get("cars"):
+                    MARKETS.set_outcomes(m["id"], rb_entries(snap))
+                    mm = dict(m, kind="race")
+                    MARKETS.update(m["id"], mk_probs(mm, snap))
+            else:
+                MARKETS.close(m["id"])
+        if m["status"] == "closed":
+            res = support_store().load_race(m["race_id"], "results")
+            stale = time.time() - (m["closed_at"] or m["opened_at"]) > MK_STALE_S
+            if res and (res.get("void") or res.get("abandoned")):
+                MARKETS.void(m["id"], "the race was abandoned")
+            elif res and res.get("rows"):
+                top = [r for r in res["rows"] if r.get("pos") == 1]
+                if top:
+                    MARKETS.settle(m["id"], top[0]["car"])
+                    mk_announce(m, top[0]["car"])
+                else:
+                    MARKETS.void(m["id"], "no winner")
+            elif stale:
+                MARKETS.void(m["id"], "no result")
+
+
+def rb_entries(snap):
+    seen, out = set(), []
+    for c in sorted(snap.get("cars") or [], key=lambda c: (c["owner"], c["num"])):
+        if c["name"] in seen:
+            continue
+        seen.add(c["name"])
+        out.append({"car": c["name"], "owner": c["owner"], "color": c.get("color"), "api": c.get("api")})
+    return out
+
+
 def mk_announce(m, win):
     pnl = m.get("pnl") or {}
     winners = sorted(((u, v) for u, v in pnl.items() if v > 0), key=lambda x: -x[1])
     if winners:
-        event("info", "MARKETS: %s %s. %s" % (win, "wins" if m["kind"] == "race" else "takes pole",
+        event("info", "MARKETS: %s %s. %s" % (win, "wins" if m["kind"] in ("race", "race_b") else "takes pole",
                                                ", ".join("%s +%d" % (u, v) for u, v in winners[:5])))
 
 
@@ -2463,7 +2552,7 @@ def mk_trade(user, data):
         m = MARKETS.markets.get(mid)
         if not m:
             raise MKE.TradeError("no such market", 404)
-        if m["status"] == "open":
+        if m["status"] == "open" and m["kind"] != "race_b":   # Race B: rb_markets keeps it current
             MARKETS.update(mid, mk_probs(m))        # only flags cars that are out; trading sets the prices
         rec = MARKETS.trade(user, mid, car, side, coins=coins, shares=shares, limit=limit)
     return rec
@@ -3031,6 +3120,174 @@ def write_practice_script(user, code):
     os.replace(tmp, fp)
 
 
+# ---------------- Race B (race/support.py) ----------------
+def support_supervisor():
+    """Race server: keep the Race B server running (restart it if it dies)."""
+    os.makedirs(SUPPORT_BOTS, exist_ok=True)
+    fails = 0
+    while True:
+        p = SUPPORT_PROC[0]
+        if p is None or p.poll() is not None:
+            if p is not None:
+                fails += 1
+                print("Race B server exited (%s); restarting" % p.returncode, flush=True)
+            env = {k: v for k, v in os.environ.items()
+                   if not any(x in k for x in ("TOKEN", "SECRET", "LAUNCH_AT", "NONSTOP", "GRID_START", "QUALI", "DIST_FIX", "DEMO", "WEBHOOK", "SHIFT"))}
+            env.update(PITWALL_SUPPORT_MODE="1", PITWALL_DATA=SUPPORT_DIR, PITWALL_MAIN_DATA=DATA_DIR, PITWALL_PRACTICE="0",
+                       PORT=str(SUPPORT_PORT), HOST="127.0.0.1", PITWALL_ACCOUNTS_FILE=ACCOUNTS_FILE,
+                       PITWALL_PRACTICE_KEY=PRACTICE_KEY)
+            try:
+                SUPPORT_PROC[0] = subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=ROOT, env=env)
+            except Exception:
+                traceback.print_exc()
+            time.sleep(min(60, 5 * fails))
+        time.sleep(5)
+
+
+def support_get(path, timeout=5.0):
+    """Race server -> Race B server GET; (status, content type, body) or None if it is down."""
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (SUPPORT_PORT, path), headers={"X-Practice-Key": PRACTICE_KEY})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.headers.get("Content-Type", "application/json"), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type", "application/json"), e.read()
+    except Exception:
+        return None
+
+
+def support_store():
+    from race.store import Store
+    return Store(SUPPORT_DIR)
+
+
+def rb_start(out, cars):
+    """Race server, form_grid: the teams outside the top RACE_TEAMS race Race B, lights out with the Grand Prix."""
+    from race import support as RB
+    d = SIM.director
+    if not SUPPORT_ON or d is None or len(out) < RB.MIN_TEAMS:
+        return
+    os.makedirs(SUPPORT_BOTS, exist_ok=True)
+    lineup = []
+    for owner in out:                       # `out` is in qualifying order
+        src = bot_path(owner)
+        if not os.path.exists(src):
+            continue
+        with open(src) as f:
+            code = f.read()
+        fp = os.path.join(SUPPORT_BOTS, owner + ".py")
+        with open(fp + ".tmp", "w") as f:
+            f.write(code)
+        os.replace(fp + ".tmp", fp)
+        lineup.append(owner)
+    if len(lineup) < RB.MIN_TEAMS:
+        return
+    wx = SIM.weather
+    meta = {k: v for k, v in (getattr(d, "meta", None) or {}).items() if k != "outline"}
+    job = {"id": "%s-%d" % (d.slot["race_id"], int(time.time())), "slot": d.slot, "laps": d.laps_total,
+           "start_at": SIM.start_at, "lineup": lineup, "meta": meta,
+           "quali": {k: v for k, v in d.quali.items() if k.split("#")[0] in lineup},
+           "setups": {c.name: c.setup for c in cars if c.setup},
+           "weather": {"seed": wx.seed, "cells": wx.cells, "t": wx.t, "w": wx.w} if wx is not None else None,
+           "created": time.time()}
+    save_json(os.path.join(SUPPORT_DIR, RB.JOB), job)
+    RB_LIVE.update(race_id=d.slot["race_id"], lineup=lineup, phase="grid", at=time.time())
+    event("info", "RACE B: %s race each other on the same track, lights out with the Grand Prix" % ", ".join(lineup))
+
+
+def rb_teams():
+    """Teams racing Race B right now (their uploads go there)."""
+    if RB_LIVE.get("phase") in ("grid", "race"):
+        return set(RB_LIVE.get("lineup") or ())
+    return set()
+
+
+def rb_poll():
+    """Race server: keep RB_LIVE (shown in the race's live state, used by the markets) up to date."""
+    while True:
+        try:
+            got = support_get("/api/internal/race", timeout=3)
+            if got and got[0] == 200:
+                st = json.loads(got[2])
+                RB_LIVE.update(st, at=time.time())
+            elif RB_LIVE.get("phase") in ("grid", "race") and time.time() - RB_LIVE.get("at", 0) > 120:
+                RB_LIVE["phase"] = "break"
+        except Exception:
+            traceback.print_exc()
+        time.sleep(2)
+
+
+def scan_support():
+    """Race B server: start each new job; put the line-up's scripts on track, reload them when they change."""
+    from race import support as RB
+    os.makedirs(BOT_DIR, exist_ok=True)
+    d = SIM.director
+    acc_at = 0.0
+    while True:
+        try:
+            if time.time() - acc_at > 10:
+                acc_at = time.time()
+                acc = load_json(ACCOUNTS_FILE, None)
+                if isinstance(acc, dict):
+                    ACCOUNTS.update(acc)
+            job = load_json(os.path.join(DATA_DIR, RB.JOB), None)
+            if job and job.get("id") != (d.job or {}).get("id") and time.time() - job.get("created", 0) < 1800:
+                if d.phase == "race":          # still racing the last one (it ran long): classify it as it stands
+                    event("flag", "CHEQUERED FLAG: Race B is called, the next grid is forming")
+                    d.results()
+                d.start_job(job)
+            if d.phase in ("grid", "race"):
+                for owner in list(d.lineup) + sorted(getattr(d, "rejoin", ()) or ()):
+                    path = bot_path(owner)
+                    if not os.path.exists(path):
+                        continue
+                    team = SIM.team(owner)
+                    if not team:
+                        d.late_join(owner, path)
+                    elif os.path.getmtime(path) != team[0].mtime:
+                        SIM.reload_team(owner)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(0.5)
+
+
+def support_main():
+    """Race B server: a director that only runs the races the race server hands it; localhost only."""
+    from race import support as RB
+    os.makedirs(BOT_DIR, exist_ok=True)
+    if _linux_bot_user():
+        os.chmod(DATA_DIR, 0o700)
+    ACCOUNTS.update(load_json(ACCOUNTS_FILE, {}))
+    STATS.update(load_json(STATS_FILE, {}))
+    SLOTS.update(load_json(SLOTS_FILE, {}))
+    live = load_json(LIVE_FILE, {})
+    if time.time() - live.get("saved_at", 0) < 600:
+        LIVE.update(live.get("cars", {}))
+        SIM.start_at = float(live.get("start_at", 0) or 0)
+    signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    SIM.director = RB.SupportDirector(sys.modules[__name__], DATA_DIR, os.environ.get("PITWALL_MAIN_DATA") or DATA_DIR,
+                                      laps_total=int(os.environ.get("PITWALL_LAPS", "50")),
+                                      results_s=float(os.environ.get("PITWALL_RESULTS_S", "120")))
+    SIM.phase = "break"
+    SIM.director.restore(load_json(os.path.join(DATA_DIR, "director.json"), {}), load_json(os.path.join(DATA_DIR, RB.JOB), None))
+    threading.Thread(target=SIM.run, daemon=True).start()
+    threading.Thread(target=scan_support, daemon=True).start()
+    threading.Thread(target=stats_saver, daemon=True).start()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv.daemon_threads = True
+    print("PITWALL Race B server on 127.0.0.1:%d" % PORT, flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        save_stats()
+        save_live()
+        SIM.director.save()
+        for c in list(SIM.cars.values()):
+            c.worker.stop()
+
+
 # ---------------- HTTP ----------------
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -3103,6 +3360,57 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path.startswith("/race-b/api/") and not PRACTICE and not SUPPORT:   # Race B's live feed, from its server
+            if not SUPPORT_ON:
+                return self._send(404, {"error": "Race B is off"})
+            sub = path[len("/race-b"):]
+            if sub == "/api/ws":
+                return self._child_ws(SUPPORT_PORT, SUPPORT_VIEWERS, "Race B")
+            if sub not in ("/api/track", "/api/snapshot", "/api/params"):
+                return self._send(404, {"error": "not found"})
+            qs = urlparse(self.path).query
+            got = support_get(sub + ("?" + qs if qs else ""))
+            if got is None:
+                return self._send(503, {"error": "the Race B server is starting, try again in a few seconds"})
+            code, ctype, body = got
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self._cors()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if SUPPORT and path == "/api/internal/race":   # race server only (shared key): where Race B is
+            if not hmac.compare_digest(self.headers.get("X-Practice-Key", "").encode(), PRACTICE_KEY.encode()):
+                return self._send(403, {"error": "forbidden"})
+            dd = SIM.director
+            snap = dd.snapshot()
+            return self._send(200, {"race_id": snap.get("race_id"), "phase": dd.phase, "lineup": list(dd.lineup),
+                                    "lap": snap.get("lap"), "laps_total": snap.get("laps_total"), "flag": snap.get("flag"),
+                                    "lights_out_at": snap.get("lights_out_at"), "cars": len(SIM.cars),
+                                    "leader": next((c.name for c in SIM.rank()[:1]), None) if dd.phase == "race" else None})
+        if path.startswith("/api/race-b/") and not PRACTICE and not SUPPORT:   # Race B results + standings (files)
+            from race import schedule as SCHED
+            st = support_store()
+            q = parse_qs(urlparse(self.path).query)
+            if path == "/api/race-b/standings":
+                season = (q.get("season") or [SCHED.season_id(SCHED.race_id(SCHED.local_date(SIM.clock()), 0))])[0]
+                if season == "all":
+                    return self._send(200, team_colours(st.alltime()))
+                if not re.match(r"^\d{4}-\d{2}$", season):
+                    return self._send(400, {"error": "season is YYYY-MM or 'all'"})
+                return self._send(200, team_colours(st.season(season)))
+            if path == "/api/race-b/races":
+                return self._send(200, {"races": st.race_ids()})
+            if path == "/api/race-b/results":
+                rid = (q.get("race") or [""])[0]
+                if not re.match(r"^\d{4}-\d{2}-\d{2}-\d{4}$", rid):
+                    return self._send(400, {"error": "race=YYYY-MM-DD-HHMM"})
+                return self._send(200, {"results": st.load_race(rid, "results"), "quali": st.load_race(rid, "quali")})
+            if path == "/api/race-b/live":
+                return self._send(200, dict(RB_LIVE, on=SUPPORT_ON))
+            return self._send(404, {"error": "not found"})
         if PRACTICE and path == "/api/internal/status":   # race server only (shared key): one player's practice car
             if not hmac.compare_digest(self.headers.get("X-Practice-Key", "").encode(), PRACTICE_KEY.encode()):
                 return self._send(403, {"error": "forbidden"})
@@ -3199,7 +3507,9 @@ class Handler(BaseHTTPRequestHandler):
             rid = (q.get("race") or [""])[0]
             if not re.match(r"^\d{4}-\d{2}-\d{2}-\d{4}$", rid):
                 return self._send(400, {"error": "race=YYYY-MM-DD-HHMM"})
-            return self._send(200, {"results": d.store.load_race(rid, "results"), "quali": d.store.load_race(rid, "quali")})
+            st = support_store()
+            return self._send(200, {"results": d.store.load_race(rid, "results"), "quali": d.store.load_race(rid, "quali"),
+                                    "race_b": st.load_race(rid, "results"), "race_b_quali": st.load_race(rid, "quali")})
         if path == "/api/admin/export":
             return self._export()
         if path == "/api/admin/analytics":   # ?day=YYYY-MM-DD[&off=<bytes you have>]: that day's events; no day: the days
@@ -3426,7 +3736,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if PRACTICE:   # the practice server takes no writes: the race server manages its scripts
+        if PRACTICE or SUPPORT:   # these take no writes: the race server manages their scripts
             return self._send(404, {"error": "not found"})
         if path == "/api/admin/import":
             return self._import()
@@ -3603,6 +3913,15 @@ class Handler(BaseHTTPRequestHandler):
             if twin:
                 event("info", "%s tried to deploy a copy of %s's script (blocked)" % (user, twin))
                 return self._send(403, {"error": "that script is a copy of another player's. Write your own: one account per person."})
+            if user in rb_teams():   # racing Race B: the new script goes straight to the cars there
+                fp = os.path.join(SUPPORT_BOTS, user + ".py")
+                with open(fp + ".tmp", "w") as f:
+                    f.write(code)
+                os.replace(fp + ".tmp", fp)
+                event("reload", "%s: new script loaded in Race B" % user)
+                if d is not None and not d.uploads_open() and not SIM.team(user):   # no cars in the main race now:
+                    queue_script(user, code)                                        # they get it at the break
+                    return self._send(200, {"ok": True, "swapped": True, "race_b": True})
             if d is not None and not d.uploads_open():
                 try:   # a session is on: swap it into the running cars right now (if it loads and drives)
                     if hot_swap(user, code):
@@ -3683,13 +4002,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def _practice_ws(self):
-        """Relay a viewer's WebSocket to the practice server, byte for byte (it does the handshake itself)."""
+        return self._child_ws(PRACTICE_PORT, PRACTICE_VIEWERS, "practice")
+
+    def _child_ws(self, port, viewers, what):
+        """Relay a viewer's WebSocket to the practice / Race B server, byte for byte (it does the handshake itself)."""
+        PRACTICE_PORT, PRACTICE_VIEWERS = port, viewers
         if PRACTICE_VIEWERS[0] >= 300:
             return self._send(503, {"error": "too many viewers"})
         try:
             up = socket.create_connection(("127.0.0.1", PRACTICE_PORT), timeout=5)
         except OSError:
-            return self._send(503, {"error": "the practice server is starting, try again in a few seconds"})
+            return self._send(503, {"error": "the %s server is starting, try again in a few seconds" % what})
         qs = urlparse(self.path).query
         head = "GET /api/ws%s HTTP/1.1\r\n" % ("?" + qs if qs else "")
         for k, v in self.headers.items():
@@ -4082,6 +4405,8 @@ def practice_main():
 def main():
     if PRACTICE:
         return practice_main()
+    if SUPPORT:
+        return support_main()
     os.makedirs(BOT_DIR, exist_ok=True)
     if _linux_bot_user():
         os.chmod(DATA_DIR, 0o700)   # bots run as another user and must not read this
@@ -4118,6 +4443,7 @@ def main():
                                               if os.environ.get("PITWALL_LAUNCH_AT") else None),
                                 weather_cells=[(20.0, 6000.0, float(os.environ["PITWALL_DEMO_RAIN"]))]
                                 if demo and os.environ.get("PITWALL_DEMO_RAIN") else None)
+        SIM.director.on_dnq = rb_start      # the teams outside the top RACE_TEAMS race Race B
         from trackgen import track_name
         renamed = SIM.director.store.rename_tracks(track_name)   # venue names changed 2026-12-03: past races too
         if renamed:
@@ -4150,6 +4476,9 @@ def main():
     threading.Thread(target=stats_saver, daemon=True).start()
     if v2 and PRACTICE_ON:
         threading.Thread(target=practice_supervisor, daemon=True).start()
+    if v2 and SUPPORT_ON:
+        threading.Thread(target=support_supervisor, daemon=True).start()
+        threading.Thread(target=rb_poll, daemon=True).start()
     host = os.environ.get("HOST", "127.0.0.1")
     srv = ThreadingHTTPServer((host, PORT), Handler)
     srv.daemon_threads = True
@@ -4163,12 +4492,13 @@ def main():
         save_live()
         if SIM.director is not None:
             SIM.director.save()
-        if PRACTICE_PROC[0] is not None:
-            try:
-                PRACTICE_PROC[0].terminate()
-                PRACTICE_PROC[0].wait(5)
-            except Exception:
-                pass
+        for pr in (PRACTICE_PROC[0], SUPPORT_PROC[0]):
+            if pr is not None:
+                try:
+                    pr.terminate()
+                    pr.wait(5)
+                except Exception:
+                    pass
         for c in list(SIM.cars.values()):
             c.worker.stop()
 

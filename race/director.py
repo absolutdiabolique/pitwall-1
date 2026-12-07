@@ -316,7 +316,7 @@ class Director:
         if slot.get("classic") or slot.get("type") == "classic":
             return Track()
         from trackgen import pregen
-        p = pregen.path_for(self.store.dir, slot["race_id"])
+        p = pregen.path_for(self.track_dir(), slot["race_id"])
         try:
             from trackgen import generate, track_name
             if os.path.exists(p):
@@ -330,6 +330,10 @@ class Director:
         except Exception:
             self.S.traceback.print_exc()
             return Track()
+
+    def track_dir(self):
+        """Where pregenerated tracks live (Race B reads the race server's)."""
+        return self.store.dir
 
     def respawn_bots(self):
         """New track: every bot process restarts with it (and gets setup(ctx) during the break)."""
@@ -438,7 +442,13 @@ class Director:
                 "dnq": out})
         if out:
             self.S.event("quali", "Only the top %d teams race: %s did not qualify" % (RACE_TEAMS, ", ".join(out)))
-            self.park_hosts(set(out))      # their bots have nothing to drive until the next qualifying
+            hook = getattr(self, "on_dnq", None)
+            if hook is not None:           # Race B: they race each other instead (race/support.py)
+                try:
+                    hook(out, [c for c in self.garage.values() if c.owner in out])
+                except Exception:
+                    self.S.traceback.print_exc()
+            self.park_hosts(set(out))      # their bots have nothing to drive in the Grand Prix until the next qualifying
         self.save()
 
     def results(self):
