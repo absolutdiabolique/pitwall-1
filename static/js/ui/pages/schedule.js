@@ -48,7 +48,7 @@ export async function mount(el) {
       : `<aside class="card card--pad nextrace"><span class="label">Next race</span><b style="font-size:20px">Tomorrow morning</b><span class="muted">The day's schedule is published at midnight.</span></aside>`;
     const cards = races.map((r, i) => {
       const res = results[r.race_id], live = r.race_id === liveId, isNext = next && r.race_id === next.race_id;
-      const status = live ? `<span class="st live">LIVE${ph === "race" && s.race ? " · LAP " + s.race.lap : ""}</span>` : res ? `<span class="st">FINISHED</span>` : isNext ? `<span class="st next">NEXT</span>` : r.quali_at < now ? `<span class="st">DONE</span>` : `<span class="st">LATER</span>`;
+      const status = live ? `<span class="st st--live">LIVE${ph === "race" && s.race ? `<span class="st__lap">LAP ${s.race.lap}</span>` : ""}</span>` : res ? `<span class="st">FINISHED</span>` : isNext ? `<span class="st st--next">NEXT</span>` : r.quali_at < now ? `<span class="st">DONE</span>` : `<span class="st">LATER</span>`;
       const map = r.outline ? C.trackMap(r.outline, r.name || `${cap(r.type)} track`)
         : live && S.track ? C.trackMap(S.track.centerline, `${cap(r.type)} track`)
         : !res ? `<div class="trackmap trackmap--hidden">${r.reveal_at > now ? "Revealed at " + at(r.reveal_at) : "Revealing…"}</div>` : "";
