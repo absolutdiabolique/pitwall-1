@@ -23,9 +23,9 @@ adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 1
 sleep 12; shot 4-live-landscape
 adb shell settings put system user_rotation 0
-adb shell am start -W -n $PKG/app.pitwall.android.SettingsActivity || true
-sleep 4; shot 5-settings
-adb shell input keyevent KEYCODE_BACK
+sleep 12; shot 5-live-portrait
+# portrait: the site's own nav pills give way to the native bottom bar
+if grep -q 'text="Practice"' "$OUT/5-live-portrait.xml"; then echo "WARN: site nav pills still showing in portrait"; fi
 adb shell dumpsys jobscheduler | grep -c "$PKG" | sed 's/^/scheduled jobs for app: /'
 adb logcat -d > "$OUT/logcat.txt"
 echo "== WebView console / app log"
