@@ -480,6 +480,7 @@ function build() {
       for (let k = -25; k <= 25; k++) if (Math.abs(T.curvature[(i + k + n) % n]) > 0.003) { straight = false; break; }
       if (!straight) continue;
       for (const sd of [1, -1]) {
+        if (i >= n) break;   // a stand placed near the end of the lap pushed i past the last point
         const p = offset(cl, i, sd * (W + 9));
         if (!clearOf(p[0], p[1], W + 6) || placed >= 6) continue;
         const g = new THREE.Group(), len = 70;
@@ -1466,7 +1467,7 @@ function place(c, dt) {
   const shot = c ? curShot() : "orbit";
   switch (shot) {
     case "chase": want = pos.clone().addScaledVector(fwd, -10.5).add(tmp.set(0, 3.0, 0)); target = pos.clone().addScaledVector(fwd, 7).add(tmp.set(0, 1.1, 0)); fov = 56 + Math.min(10, (c.v || 0) / 9); lerpK = 1 - Math.exp(-dt * 7); break;
-    case "cockpit": want = pos.clone().addScaledVector(fwd, 0.02).add(tmp.set(0, 0.8, 0));   // the NOVA driver's eyes target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -0.6, 0)); fov = 74 + Math.min(8, (c.v || 0) / 12); break;
+    case "cockpit": want = pos.clone().addScaledVector(fwd, 0.02).add(tmp.set(0, 0.8, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -0.6, 0)); fov = 74 + Math.min(8, (c.v || 0) / 12); break;   // want = the NOVA driver's eyes
     case "tcam": want = pos.clone().addScaledVector(fwd, -1.05).add(tmp.set(0, 1.32, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, -1.1, 0)); fov = 64; break;
     case "wheel": want = pos.clone().addScaledVector(fwd, -0.9).addScaledVector(side, 1.05).add(tmp.set(0, 0.42, 0)); target = want.clone().addScaledVector(fwd, 20).add(tmp.set(0, 0.1, 0)); fov = 70; break;
     case "pitcam": case "pitwide": case "pitfront": {   // fixed cameras on the pit box: the car drives into frame
