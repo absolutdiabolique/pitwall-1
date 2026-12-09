@@ -35,7 +35,10 @@ export async function api(path, body, method = body === undefined || body === nu
   const headers = {};
   if (body != null) headers["Content-Type"] = "application/json";
   if (S.auth.token) headers.Authorization = "Bearer " + S.auth.token;
-  const r = await fetch(S.api + path, { method, headers, body: body != null ? JSON.stringify(body) : undefined });
+  // GETs give up after 10 s: when the server's machine goes down mid-request (a Windows Update restart) a fetch
+  // can hang for minutes, and the page would sit blank instead of saying "offline" and retrying.
+  const signal = method === "GET" && AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined;
+  const r = await fetch(S.api + path, { method, headers, signal, body: body != null ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(j.error || r.statusText || "request failed"); e.status = r.status; throw e; }
   return j;
@@ -284,7 +287,7 @@ async function startPolling() {
     if (!closedForIdle) {
       try {
         const t0 = performance.now();
-        const r = await fetch(S.api + S.feed + "/api/snapshot?since=" + lastEv + profileQS(), { cache: "no-store" });
+        const r = await fetch(S.api + S.feed + "/api/snapshot?since=" + lastEv + profileQS(), { cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined });
         const txt = await r.text();
         notePoll((performance.now() - t0) / 1000, txt.length);
         const s = JSON.parse(txt); onFull(s); ingest(s); fails = 0; setConn("polling");
