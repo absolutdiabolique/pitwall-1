@@ -1315,16 +1315,19 @@ function updateCrews(cars, dt, now) {
     if (cr.relT < 0 && cr.backT < 0) {
       if (!cr.cued && c.st === "pit_in" && d < 45 && v > 0.4 && !held) {   // the car's arriving: tell the director
         cr.cued = true;
-        director.events.push({ kind: "stop", id: c.id, at: now, prio: 4, text: `${dname(c)} · PIT STOP` });
+        director.events.push({ kind: "stop", id: c.id, at: now, prio: 4, text: `${dname(c)} · PIT STOP${c.pen > 0.05 && S.race.phase === "race" ? ` · ${Math.round(c.pen)}s PENALTY TO SERVE` : ""}` });
       }
       if (stopped) {
         cr.frame.x = c.x; cr.frame.y = c.y; cr.frame.h = c.h;   // lock exactly onto where the car stopped
         if (cr.stopT === 0) { cr.oldTyre = c.tyre; cr.newTyre = TYRE_HEX[c.next] ? c.next : "medium"; cr.dur = 2.4 + 6 * (c.dmg || 0); }
-        if (!held) cr.stopT += dt;
+        // serving a time penalty: the crew stands back until it's done (the stop clock on screen says why)
+        if (c.psv > 0) { cr.penT = (cr.penT || 0) + dt; cr.stopT = Math.max(cr.stopT, 1e-6); cr.serving = true;
+          if (S.selected === c.id && director.shot.startsWith("pit") && c.psv < 20) director.until = Math.max(director.until, now + 1500); }
+        else if (!held) { cr.serving = false; cr.stopT += dt; }
       } else if (cr.stopT > 0 && (v > 0.4 || c.st === "pit_out" || c.st === "track")) {
         cr.relT = 0;
         if (S.selected === c.id && director.shot.startsWith("pit")) director.until = Math.min(director.until, now + 1600);
-        if (S.selected === c.id && director.shot.startsWith("pit")) showCaption(`${dname(c)} · ${Math.max(cr.stopT, 2).toFixed(1)}s STOP`, "stop");
+        if (S.selected === c.id && director.shot.startsWith("pit")) showCaption(`${dname(c)} · ${Math.max(cr.stopT + (cr.penT || 0), 2).toFixed(1)}s STOP${cr.penT > 0.5 ? ` (${Math.round(cr.penT)}s PENALTY)` : ""}`, "stop");
       } else if (cr.stopT === 0 && !inPit) cr.backT = 0;   // never stopped (left the lane): stand down
     } else if (cr.relT >= 0) {
       cr.relT += dt;
