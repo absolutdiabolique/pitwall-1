@@ -62,6 +62,14 @@ body:not([data-route="live"]) .acct { background: var(--ink-2); box-shadow: none
 .bt__gap span { font-size: var(--fs-13); font-weight: var(--fw-semi); }
 .good { color: var(--good); } .bad { color: var(--alert); }
 .bc__card { position: absolute; right: max(24px, env(safe-area-inset-right, 0px)); bottom: 28px; width: 360px; }
+/* time penalty being served in the pit box (the followed car) */
+.bc__pen { width: 440px; max-width: 100%; padding: var(--s-3) var(--s-4) 14px; display: flex; flex-direction: column; gap: 10px; border-top: 3px solid var(--alert); }
+.bc__pen[hidden] { display: none; }
+.pc__h { display: flex; align-items: center; gap: var(--s-2); font-size: var(--fs-16); font-weight: var(--fw-bold); letter-spacing: .02em; }
+.pc__row { display: flex; align-items: center; gap: var(--s-4); font-size: var(--fs-13); line-height: 1.35; }
+.pc__t { font-size: var(--fs-48, 48px); font-weight: var(--fw-bold); line-height: 1; min-width: 2.4ch; font-variant-numeric: tabular-nums; color: var(--alert); }
+.pc__bar { height: 6px; border-radius: 3px; background: var(--hair); overflow: hidden; }
+.pc__bar > i { display: block; height: 100%; background: var(--alert); transition: width .15s linear; }
 .cc__h { display: flex; align-items: center; gap: 10px; height: 44px; padding-right: 14px; border-bottom: 1px solid var(--hair); }
 .cc__p { width: 44px; height: 44px; display: grid; place-items: center; background: var(--text); color: var(--on-light); font-size: var(--fs-20); font-weight: var(--fw-black); border-radius: var(--r-3) 0 0 0; flex: none; }
 .cc__nm { font-size: var(--fs-16); font-weight: var(--fw-bold); letter-spacing: .03em; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -239,6 +247,8 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
   .bc__banner .banner__k { font-size: var(--fs-12); padding: 0 10px; }
   .bc__banner .banner__t { font-size: var(--fs-13); padding: 0 12px; }
   .bc__card, .bc__cam, .bc__credit { display: none; }
+  .bc__pen { width: 100%; }
+  .pc__t { font-size: var(--fs-32, 32px); }
   .bc__center { top: 34%; width: calc(100vw - 24px); }
   .bc__next { min-width: 0; }
   .bc__mtop { display: flex; position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); top: calc(max(12px, env(safe-area-inset-top, 0px)) + 48px); height: 36px; align-items: center; gap: 10px; padding: 0 10px; font-size: var(--fs-13); font-weight: var(--fw-semi); }

@@ -58,7 +58,7 @@ export async function mount(el) {
   el.innerHTML = `<div class="bc">
     <div class="bc__scrim"></div>
     <div class="bc__tower glass" id="tower"></div>
-    <div class="bc__top"><div class="bc__pillslot" id="pill"></div><div class="bc__banner" id="banner"></div></div>
+    <div class="bc__top"><div class="bc__pillslot" id="pill"></div><div class="bc__banner" id="banner"></div><div class="bc__pen glass" id="penclock" role="status" hidden></div></div>
     <div class="bc__center" id="center"></div>
     <div class="bc__battle glass" id="battle" hidden></div>
     <div class="bc__card glass" id="card" hidden></div>
@@ -331,6 +331,7 @@ export async function mount(el) {
           <div class="kv"><span class="kv__k">ERS</span><span class="meter"><i style="width:${pct(Math.abs(c.ers || 0) / 150)}%;background:var(--text-2)"></i></span><span class="kv__v">${Math.round(c.ers || 0)} kW</span></div>`
           : `<div class="kv"><span class="kv__k">BATTERY</span><span class="meter"></span><span class="kv__v">${C.chip("v1")} no ERS</span></div>`}
         <div class="kv"><span class="kv__k">TYRE</span><span class="meter"><i style="width:${pct(c.wear)}%;background:var(--tc)" class="tyre--${(c.tyre || "m")[0].toUpperCase()}"></i></span><span class="kv__v">${tyreName(c.tyre)} · ${pct(c.wear)}% worn${c.age != null ? ` · ${c.age} L` : ""}</span></div>
+        ${penRow(c)}
         ${c.dmg > 0.02 ? `<div class="kv"><span class="kv__k">DAMAGE</span><span class="meter"><i style="width:${pct(c.dmg)}%;background:var(--alert)"></i></span><span class="kv__v">${pct(c.dmg)}%</span></div>` : ""}
         ${setup ? `<div class="cc__su" aria-label="Setup">${SU.map(([k, l]) => `<div><span class="label">${l} ${setup[k] ?? 0}</span>${C.pips(setup[k] ?? 0)}</div>`).join("")}</div>` : ""}
         <div class="cc__tel"><div class="cc__telh"><span>Speed · this lap vs last</span><span>${kmh(top)} km/h top</span></div>
@@ -343,6 +344,49 @@ export async function mount(el) {
   cardEl.addEventListener("click", (e) => { if (e.target.closest('[data-act="script"]')) PR ? openPractice() : openScript(); });
   // the card is redrawn several times a second, so a click can land on a replaced button: act on the press
   cardEl.addEventListener("pointerdown", (e) => { if (e.button === 0 && e.target.closest("[data-lock]")) { e.preventDefault(); toggleLock(); paintCard(); } });
+
+  // ---------------------------------------------------------------- time penalties: served in the pit box
+  // A car that owes time penalties is held stationary in its box at its next stop, before the crew touches it. When
+  // the camera follows that car, the stop clock says so: otherwise a 15 s stop just looks like a botched one.
+  const penEl = $("penclock");
+  const serve = new Map();   // car id -> { total, doneAt } for the stop in progress
+  const racing = () => !PR && phase() === "race";
+  function serveInfo(c) {
+    let sv = serve.get(c.id);
+    const left = c.psv > 0 ? c.psv : 0;
+    if (left > 0) {
+      if (!sv || sv.doneAt) serve.set(c.id, sv = { total: left, doneAt: 0 });
+      sv.total = Math.max(sv.total, left);
+    } else if (sv && !sv.doneAt) sv.doneAt = performance.now();
+    if (sv && sv.doneAt && (c.st !== "boxed" || performance.now() - sv.doneAt > 4000)) { serve.delete(c.id); sv = null; }
+    return { left, total: sv ? sv.total : 0, justDone: !!(sv && sv.doneAt) };
+  }
+  const secs = (x) => (Math.round(x * 10) / 10).toFixed(x >= 10 ? 0 : 1);
+  function penRow(c) {
+    if (!racing()) return "";
+    const p = serveInfo(c);
+    if (p.left > 0) return `<div class="kv kv--pen"><span class="kv__k">PENALTY</span><span class="meter"><i style="width:${(100 * p.left / Math.max(p.total, 0.1)).toFixed(1)}%;background:var(--alert)"></i></span><span class="kv__v"><b>Serving</b> · ${secs(p.left)} s left</span></div>`;
+    if (c.pen > 0.05) return `<div class="kv kv--pen"><span class="kv__k">PENALTY</span><span class="muted">next stop</span><span class="kv__v">${C.chip("+" + Math.round(c.pen) + " s", "live")} to serve</span></div>`;
+    return "";
+  }
+  function paintPen() {
+    const c = selectedCar();
+    let html = "";
+    if (c && racing() && (c.st === "boxed" || c.st === "pit_in")) {
+      const p = serveInfo(c), [o, n] = carParts(c), who = `${C.tick(c.color, true)}<span>${esc(o)}${multiCar() && n ? " " + esc(n) : ""}</span>`;
+      if (p.left > 0)
+        html = `<div class="pc__h">${C.chip("PENALTY", "live")}${who}</div>
+          <div class="pc__row"><b class="pc__t">${secs(p.left)}</b><span>Serving a <b>${Math.round(p.total)} s</b> time penalty.<br><span class="muted">Held in the box: the crew can't touch the car until it's done.</span></span></div>
+          <div class="pc__bar"><i style="width:${(100 * p.left / Math.max(p.total, 0.1)).toFixed(1)}%"></i></div>`;
+      else if (p.justDone && c.st === "boxed")
+        html = `<div class="pc__h">${C.chip("SERVED", "good")}${who}</div><div class="pc__row"><span>${Math.round(p.total)} s penalty served. Crew at work.</span></div>`;
+      else if (c.st === "pit_in" && c.pen > 0.05)
+        html = `<div class="pc__h">${C.chip("PENALTY", "live")}${who}</div><div class="pc__row"><span>Pitting with a <b>${Math.round(c.pen)} s</b> penalty to serve: a long stop is coming.</span></div>`;
+    } else if (c) serveInfo(c);
+    penEl.hidden = !html;
+    penEl.classList.toggle("bc__pen--on", !!html);
+    if (html && penEl._h !== html) { penEl.innerHTML = html; penEl._h = html; }
+  }
 
   // ---------------------------------------------------------------- banners
   const banners = new C.BannerStack($("banner"));
@@ -526,7 +570,7 @@ export async function mount(el) {
   const tick = () => {
     const now = performance.now();
     if (now - t1 < 120) return; t1 = now;
-    paint(); paintCenter(); paintMobileTop(); paintOdds(); paintLock(); paintQuality(qBtn);
+    paint(); paintCenter(); paintMobileTop(); paintOdds(); paintLock(); paintQuality(qBtn); paintPen();
     if (MOBILE.matches) { if (sheetTab !== "rc") paintSheet(); } else paintCard();
   };
   subs.push(on("snap", tick));

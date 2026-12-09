@@ -5,7 +5,8 @@
 //   type 1: v2 fast frame, 10 Hz: <BdH> type,t,n then n x <IffHhbBb> (19 B: id,x,y,h,v,thr,brk,str),
 //           sparks (u8 count, then <ffB> each), then lidar of the one selected car (<I> id, 36 x u16, 36 hit chars)
 //   type 3: v3 fast frame: same as type 1 with 3 more bytes per car (22 B): <BbB> battery u8 (/255),
-//           ERS kW int8 (x150/127), flags u8 (1 DRS open, 2 deploying, 4 harvesting, 8 in pit lane, 16 retired, 32 penalty)
+//           ERS kW int8 (x150/127), flags u8 (1 DRS open, 2 deploying, 4 harvesting, 8 in pit lane, 16 retired, 32 penalty owed,
+//           64 serving a penalty in the pit box)
 //   type 4: v4 state: ONE deflate-raw stream per socket, each state newline-terminated JSON without the fast-frame
 //           keys (x,y,h,v,thr,brk,str); v4 sends type 3 positions 5x/s instead of 10x/s.
 //   type 5: lean positions for the 2D map: type 1 header, then n x <HhhHhbBB> (13 B: id, x/y in dm, h, v, thr,
@@ -216,8 +217,11 @@ function onBinary(buf, sock) {
       if (base.bat != null) c.bat = dv.getUint8(o + 19) / 255;
       c.ers = dv.getInt8(o + 20) / 127 * 150;
     }
-    if (f >= 0) { c.drsOpen = !!(f & 1); c.deploying = !!(f & 2); c.harvesting = !!(f & 4); c.inPit = !!(f & 8); c.retired = !!(f & 16); c.penalised = !!(f & 32); }
+    if (f >= 0) { c.drsOpen = !!(f & 1); c.deploying = !!(f & 2); c.harvesting = !!(f & 4); c.inPit = !!(f & 8); c.retired = !!(f & 16); c.penalised = !!(f & 32); c.serving = !!(f & 64); }
     if (base.lt != null && !slow.paused) c.lt = base.lt + Math.max(0, t - slow.t);
+    // penalty being served in the box: count it down between full states (sim time, like the lap clock)
+    if (base.psv > 0) c.psv = f >= 0 && !c.serving ? 0 : Math.max(0, base.psv - (slow.paused ? 0 : Math.max(0, t - slow.t)));
+    else if (c.serving) c.psv = base.pen || 0.1;   // started since the last full state: all it owes
     cars.push(c);
   }
   const sparks = [];

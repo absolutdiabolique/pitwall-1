@@ -115,7 +115,7 @@ class SupportDirector(Director):
             sim.start_at = max(float(job.get("start_at") or 0), now + 20.0 + LIGHTS_S)
             for c in order:
                 c.soc = c.ers_cap
-                c.penalty = 0.0
+                c.penalty = c.pen_left = c.pen_served = 0.0
                 c.track_limits = 0
             self.seen_laps = {c.id: c.laps for c in sim.cars.values()}
         self.store.save_race(slot["race_id"], "quali", {

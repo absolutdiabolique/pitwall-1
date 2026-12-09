@@ -670,7 +670,10 @@ class Car:
         self.soc = 0.0           # J stored
         self.deploy_lap = 0.0    # J deployed since the line
         self.ers_now = 0.0       # W, + deploying / - harvesting (telemetry)
-        self.penalty = 0.0       # s added to race time (unsafe release, ...)
+        self.penalty = 0.0       # s of time penalties owed: served stationary at the next pit stop in a race, and
+                                 # whatever is still owed at the flag is added to race time
+        self.pen_left = 0.0      # s still to serve in the box right now (the crew can't touch the car until 0)
+        self.pen_served = 0.0    # s of penalties served in the pits this race
         self.track_limits = 0    # track limits penalties this race (all four wheels off)
         self.off_track = False   # all four wheels past the white line right now
         self.tl_armed = True     # the next four-wheels-off counts
@@ -897,6 +900,31 @@ class Car:
     def held(self):
         return SIM.car_held(self)
 
+    def begin_serve(self):
+        """Stopped in the box during a race: serve every time penalty owed, stationary, before the crew starts work."""
+        if self.penalty > 0.05 and self.pen_left <= 0 and SIM.rules == "race" and SIM.phase == "race":
+            self.pen_left = self.penalty
+            event("penalty", "%s serving a %.0f s penalty in the pit box" % (self.name, self.penalty), car=self.id)
+
+    def serve_tick(self, dt):
+        """Count down a penalty being served. True while the car must stay put."""
+        if self.pen_left <= 0:
+            return False
+        d = min(dt, self.pen_left)
+        self.pen_left -= d
+        self.penalty = max(0.0, self.penalty - d)
+        self.pen_served += d
+        if self.pen_left <= 1e-6:
+            self.pen_left = 0.0
+            self.penalty = 0.0 if self.penalty < 1e-3 else round(self.penalty, 3)
+            self.pen_served = round(self.pen_served, 3)
+            event("pit", "%s has served the penalty: the crew goes to work" % self.name, car=self.id)
+        return True
+
+    def owed_note(self):
+        """Tail for a penalty event: where it will be paid."""
+        return ", to serve at the next stop" if SIM.rules == "race" else ""
+
     def box_wait(self, bu):
         """One pit box per team: is a teammate in it? (then this car waits short of it). Announced once a stop."""
         mate = SIM.box_mate(self)
@@ -937,6 +965,7 @@ class Car:
                     t = P["pit_stop_time"] + P["repair_time_per_damage"] * self.damage
                 self.box_timer = t
                 self.pit_stops += 1
+                self.begin_serve()
                 old = self.compound
                 new = self.next_tyre if self.next_tyre in TYRES else "medium"
                 if legacy and SIM.weather is not None:
@@ -946,7 +975,7 @@ class Car:
             self.pit_v = 0.0
             held = SIM.car_held(self)
             # grid start: everyone waits in their box; single-car quali: only the car on its run may leave
-            if not held:
+            if not held and not self.serve_tick(dt):
                 self.box_timer -= dt
             if self.box_timer <= 0 and not held and legacy and SIM.lane_busy(self, V2["legacy_clear_s"]):
                 held = True   # the legacy crew waits for a big gap before releasing
@@ -989,6 +1018,8 @@ class Car:
             self.pit_v = 0.0
             if self.held():
                 return
+            if self.serve_tick(dt):              # serving a time penalty: nobody touches the car
+                return
             if self.service_left > 0:
                 self.service_left -= dt
                 if self.service_left <= 0:
@@ -1004,7 +1035,7 @@ class Car:
                 self.box_idle = 0.0
                 if rel is True and SIM.lane_busy(self, 1.5, behind=30.0):
                     self.penalty += V2["unsafe_release_penalty_s"]
-                    event("penalty", "%s: unsafe release, +%.0f s" % (self.name, V2["unsafe_release_penalty_s"]), car=self.id)
+                    event("penalty", "%s: unsafe release, +%.0f s%s" % (self.name, V2["unsafe_release_penalty_s"], self.owed_note()), car=self.id)
                 self.status = "pit_out"
             return
         elif self.status == "pit_out":
@@ -1065,7 +1096,8 @@ class Car:
                 pen += V2["pit_speeding_bad_penalty_s"]
             self.speeding_tier = tier
             self.penalty += pen
-            event("penalty", "%s: speeding in the pit lane (%.0f km/h), +%.0f s" % (self.name, self.pit_v * 3.6, pen), car=self.id)
+            event("penalty", "%s: speeding in the pit lane (%.0f km/h), +%.0f s%s" % (self.name, self.pit_v * 3.6, pen,
+                  ", to serve at this stop" if self.status == "pit_in" and SIM.rules == "race" else self.owed_note()), car=self.id)
 
     def park(self, err):
         """Stopped near the box: grade the stop, start the service the bot asked for."""
@@ -1099,6 +1131,7 @@ class Car:
         self._plan = (tyres, comp, repair)
         self.pit_stops += 1
         self.park_err = err
+        self.begin_serve()
         event("pit", "%s pit stop: %s, parked %+.2f m, %s%s (%.1fs)" % (
             self.name, "%d tyres %s" % (tyres, comp) if tyres else "no tyres", err,
             "repair " if repair else "", "+%.1fs parking" % extra if extra else "", t), car=self.id)
@@ -1635,7 +1668,7 @@ class Sim:
                          "deployed_lap_mj": c.deploy_lap / 1e6,
                          "deploy_left_mj": max(0.0, V2["ers_deploy_per_lap_mj"] - c.deploy_lap / 1e6) if c.ers_cap else 0.0,
                          "power_kw": c.ers_now / 1e3},
-                 "setup": c.setup, "mass": c.mass, "penalty_s": c.penalty,
+                 "setup": c.setup, "mass": c.mass, "penalty_s": c.penalty, "penalty_served_s": c.pen_served,
                  "track_limits": c.track_limits, "off_track": c.off_track,
                  "drs_zone": bool(DRS_MASK[c.idx]) if c.status == "track" else False,
                  "drs_available": (self.drs_ok(c, nb, lead_laps) if self.rules == "race" else bool(DRS_MASK[c.idx]))
@@ -1646,6 +1679,7 @@ class Sim:
                             "limit_to_u": track.pit_len - V2["pit_limit_to_end_m"], "lane_length": track.pit_len,
                             "service_left_s": (c.service_left if c.api == 2 else c.box_timer) if c.status == "boxed" else None,
                             "serviced": c.serviced,
+                            "penalty_left_s": c.pen_left if c.status == "boxed" else 0.0,
                             "box_busy": c.status == "pit_in" and self.box_mate(c) is not None}   # teammate in your box: wait
             ext[str(c.id)] = e
         d = self.director
@@ -1768,7 +1802,7 @@ class Sim:
                     since = sc["pass"].setdefault(c.id, self.t)
                     if self.t - since > 10.0:
                         c.penalty += 5.0
-                        event("penalty", "%s: overtook under the safety car, +5 s" % c.name, car=c.id)
+                        event("penalty", "%s: overtook under the safety car, +5 s%s" % (c.name, c.owed_note()), car=c.id)
                         sc["order"] = [x.id for x in order]
                         sc["pass"] = {}
                         break
@@ -1968,6 +2002,7 @@ class Sim:
                     if self.rules == "race":
                         c.penalty += WRECK_PENALTY_S
                         event("penalty", "%s wrecked — towed to the pits, +%.0f s" % (c.name, WRECK_PENALTY_S), car=c.id)
+                        c.begin_serve()   # served right there in the box, before the crew rebuilds it
                         self.incident("%s wrecked" % c.name)
                     else:
                         event("tow", "%s wrecked — towed to the pits" % c.name, car=c.id)
@@ -2006,7 +2041,7 @@ class Sim:
                 c.track_limits += 1
                 pen = V2["track_limits_penalty_s"]
                 c.penalty += pen
-                event("penalty", "%s: track limits, all four wheels off at %d m, +%.0f s" % (c.name, c.s, pen), car=c.id)
+                event("penalty", "%s: track limits, all four wheels off at %d m, +%.0f s%s" % (c.name, c.s, pen, c.owed_note()), car=c.id)
 
     def rank(self):
         def progress(c):   # where the car really is: laps done + metres into the current lap
@@ -2051,7 +2086,7 @@ class Sim:
                     "glat": round(c.a_lat / 9.81, 2), "glong": round(c.a_long / 9.81, 2),
                     "err": bool(err), "ms": round(ms, 2), "alive": alive,
                     "api": c.api, "bat": round(c.soc / c.ers_cap, 3) if c.ers_cap else None, "ers": round(c.ers_now / 1e3, 1),
-                    "age": c.laps - c.tyre_laps0, "pen": c.penalty, "tl": c.track_limits, "liv": (ACCOUNTS.get(c.owner) or {}).get("livery"), "setup": c.setup, "mass": round(c.mass, 1),
+                    "age": c.laps - c.tyre_laps0, "pen": round(c.penalty, 2), "psv": round(c.pen_left, 2), "psd": round(c.pen_served, 1), "tl": c.track_limits, "liv": (ACCOUNTS.get(c.owner) or {}).get("livery"), "setup": c.setup, "mass": round(c.mass, 1),
                     "gap": (lambda g: round(g, 3) if g is not None else None)(nb.get(c.id, (None, None))[1]),
                     "int": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[len(out) - 1]) if out else None),
                     "lead": (lambda g: round(g, 3) if g is not None else None)(self.timing.race_gap(c, cars[0]) if out else 0.0),
@@ -2135,7 +2170,8 @@ def save_json(path, obj):
 
 LIVE_FIELDS = ("x", "y", "h", "vx", "vy", "status", "pit_u", "pit_v", "pit_blend", "box_timer", "s", "idx", "lat",
                "wear", "compound", "next_tyre", "damage", "ghost", "slot", "cp", "drs", "dist",
-               "setup", "mass", "k_down_m", "k_drag_m", "wear_m", "ers_cap", "soc", "deploy_lap")   # v2 setup + battery
+               "setup", "mass", "k_down_m", "k_drag_m", "wear_m", "ers_cap", "soc", "deploy_lap",   # v2 setup + battery
+               "penalty", "pen_left", "pen_served", "track_limits")                    # penalties owed / being served
 
 
 FROZEN = threading.Event()   # set while an import replaces the data files; nothing may overwrite them
@@ -4271,9 +4307,10 @@ def _q(v, k, lo, hi):
 
 
 def car_flags(c):
-    """v3 per-car flag bits: 1 DRS open, 2 deploying, 4 harvesting, 8 in the pit lane, 16 retired, 32 penalty."""
+    """v3 per-car flag bits: 1 DRS open, 2 deploying, 4 harvesting, 8 in the pit lane, 16 retired, 32 penalty owed,
+    64 serving a penalty in the box right now."""
     return ((c.drs > 0.5) | (c.ers_now > 1.0) << 1 | (c.ers_now < -1.0) << 2 | (c.status in ("pit_in", "boxed", "pit_out")) << 3
-            | (c.status == "retired") << 4 | (c.penalty > 0) << 5)
+            | (c.status == "retired") << 4 | (c.penalty > 0) << 5 | (c.pen_left > 0) << 6)
 
 
 def fast_frame(ver=2, lean=False):
