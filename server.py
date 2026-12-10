@@ -323,6 +323,8 @@ class BotHost:
         ws = list(self.workers.values())
         if not ws:
             return
+        if PRACTICE:
+            self.setups = {}    # the new script picks its own (neutral if it has no setup())
         for w in ws:
             with w.lock:
                 w.error, w.log = None, []
@@ -361,6 +363,8 @@ class BotHost:
         d = SIM.director
         if d is not None and d.phase in ("break", "overnight") and d.setup_ctx():
             init["setup_ctx"] = d.setup_ctx()
+        elif PRACTICE:   # practice runs API v2 too: every (re)load picks a setup for the Classic track
+            init["setup_ctx"] = PRACTICE_SETUP_CTX()
         return init
 
     def _listen(self, out_lines, err_lines, gen):
@@ -3076,6 +3080,27 @@ def drop_team(owner):
         event("info", "%s left practice" % owner)
 
 
+def PRACTICE_SETUP_CTX():
+    return {"race_id": "practice", "type": "practice", "laps": 50, "track": GEOM, "budget": 60}
+
+
+def practice_setups():
+    """Practice server: API v2 cars run with the setup their bot's setup(ctx) chose (else neutral) and a battery,
+    as in a race; a car whose script goes back to v1 loses them again. Re-applied when the bot picks a new one."""
+    with SIM.lock:
+        for c in list(SIM.cars.values()):
+            h = getattr(c.worker, "host", None)
+            if c.api == 2:
+                want = (getattr(h, "setups", None) or {}).get(c.name)
+                lv = SETUP.validate(want)[0] if want else None
+                lv = lv or SETUP.NEUTRAL
+                if c.ers_cap <= 0.0 or c.setup != lv:
+                    c.apply_setup(lv)
+            elif c.ers_cap > 0.0 or c.setup is not None:
+                c.setup, c.mass, c.k_down_m, c.k_drag_m, c.wear_m = None, P["mass"], 1.0, 1.0, 1.0
+                c.ers_cap = c.soc = c.deploy_lap = c.ers_now = 0.0
+
+
 def scan_practice():
     """Practice server: run every script the race server put in bots/ (one car each, hot-reloaded when it
     changes) and drop cars whose script was removed. Accounts are re-read now and then for colours and liveries."""
@@ -3098,6 +3123,7 @@ def scan_practice():
                     SIM.reload_team(name)
             for owner in {c.owner for c in list(SIM.cars.values())} - names:
                 drop_team(owner)
+            practice_setups()
         except Exception:
             traceback.print_exc()
         time.sleep(0.5)
@@ -3115,7 +3141,7 @@ def practice_supervisor():
                 print("practice server exited (%s); restarting" % p.returncode, flush=True)
             env = {k: v for k, v in os.environ.items()
                    if not any(x in k for x in ("TOKEN", "SECRET", "LAUNCH_AT", "NONSTOP", "GRID_START", "QUALI", "DIST_FIX", "DEMO", "WEBHOOK"))}
-            env.update(PITWALL_PRACTICE_MODE="1", PITWALL_DATA=PRACTICE_DIR, PITWALL_V2="0", PITWALL_CARS="1",
+            env.update(PITWALL_PRACTICE_MODE="1", PITWALL_DATA=PRACTICE_DIR, PITWALL_CARS="1",
                        PORT=str(PRACTICE_PORT), HOST="127.0.0.1", PITWALL_ACCOUNTS_FILE=ACCOUNTS_FILE,
                        PITWALL_PRACTICE_KEY=PRACTICE_KEY)
             try:
