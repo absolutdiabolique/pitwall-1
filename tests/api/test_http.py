@@ -180,6 +180,31 @@ def test_practice_track(server):
             assert False, path
         except urllib.error.HTTPError as e:
             assert e.code == 404
+    # v2: an API v2 bot gets its setup and a battery; practice follows the track the race server hands it
+    with open(os.path.join(ROOT, "examples", "v2_template.py")) as f:
+        assert post(base, "/api/practice/bot", {"code": f.read()}, tok)[0] == 200
+    for _ in range(100):
+        snap = get(base, "/practice/api/snapshot")
+        car = next((c for c in snap["cars"] if c["owner"] == "painter"), None)
+        if car and car["api"] == 2 and car["bat"] is not None and car["setup"]:
+            break
+        time.sleep(0.2)
+    else:
+        assert False, car
+    from trackgen import generate
+    t = generate(1234)
+    t.meta["name"] = "Test Ring"
+    with open(os.path.join(tmp, "practice", "track.json"), "w") as f:
+        json.dump({"race_id": "2026-12-10-0900", "id": t.id, "name": "Test Ring", "pts": t.pts, "meta": t.meta}, f)
+    for _ in range(100):
+        snap = get(base, "/practice/api/snapshot")
+        car = next((c for c in snap["cars"] if c["owner"] == "painter"), None)
+        if snap.get("track_name") == "Test Ring" and car and car["v"] > 5 and car["bat"] is not None:
+            break
+        time.sleep(0.2)
+    else:
+        assert False, (snap.get("track_name"), car)
+    assert abs(get(base, "/practice/api/track")["length"] - t.length) < 1
     assert post(base, "/api/practice/stop", {}, tok)[0] == 200
     for _ in range(50):
         if not any(c["owner"] == "painter" for c in get(base, "/practice/api/snapshot")["cars"]):
