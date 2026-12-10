@@ -56,7 +56,7 @@ function paintRaceBar() {
   const ph = phase(s), r = s.race || {}, now = serverNow();
   const parts = [];
   if (S.feed === "/practice") {   // the practice track
-    const html = `<div><span class="big">Practice</span></div><div class="hide-sm"><span class="muted">Classic ·</span>${s.cars.length} car${s.cars.length === 1 ? "" : "s"}<span class="muted">· not scored</span></div>`;
+    const html = `<div><span class="big">Practice</span></div><div class="hide-sm"><span class="muted">${esc(s.track_name || "Classic")} ·</span>${s.cars.length} car${s.cars.length === 1 ? "" : "s"}<span class="muted">· not scored</span></div>`;
     raceBar.hidden = false;
     if (raceBar._h !== html) { raceBar.innerHTML = html; raceBar._h = html; }
     return;

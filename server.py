@@ -71,10 +71,13 @@ PRACTICE_ON = os.environ.get("PITWALL_PRACTICE", "1") == "1"   # on (PITWALL_PRA
 PRACTICE_PORT = int(os.environ.get("PITWALL_PRACTICE_PORT", "18765"))
 PRACTICE_DIR = os.path.join(DATA_DIR, "practice")
 PRACTICE_BOTS = os.path.join(PRACTICE_DIR, "bots")
-PRACTICE_MAX = int(os.environ.get("PITWALL_PRACTICE_MAX", "10"))       # cars on the practice track at once
+PRACTICE_MAX = int(os.environ.get("PITWALL_PRACTICE_MAX", "30"))       # cars on the practice track at once (full: the
+                                                                       # car saved longest ago makes room for a new one)
 PRACTICE_TTL = float(os.environ.get("PITWALL_PRACTICE_HOURS", "24")) * 3600   # a car stops this long after its last upload
 PRACTICE_KEY = os.environ.get("PITWALL_PRACTICE_KEY") or secrets.token_hex(16)   # race server <-> practice server
 PRACTICE_PROC = [None]
+PRACTICE_TRACK = "track.json"   # the race server writes the next Grand Prix's track here; the practice server drives it
+PRACTICE_SETUPS = os.environ.get("PITWALL_PRACTICE_SETUPS")   # practice server: the race server's manual setups (read only)
 PRACTICE_VIEWERS = [0]
 # Race B (race/support.py): the teams outside the top RACE_TEAMS in qualifying race each other, on the
 # same track at the same time as the Grand Prix, in a third copy of this server (like practice). Viewers reach it
@@ -361,6 +364,8 @@ class BotHost:
         d = SIM.director
         if d is not None and d.phase in ("break", "overnight") and d.setup_ctx():
             init["setup_ctx"] = d.setup_ctx()
+        elif PRACTICE:   # practice: API v2 bots choose a setup for the practice track, like in a race weekend's break
+            init["setup_ctx"] = practice_ctx()
         return init
 
     def _listen(self, out_lines, err_lines, gen):
@@ -2097,6 +2102,7 @@ class Sim:
                     "weather": {"rain": round(self.weather.rain(self.weather.t), 2), "wetness": round(self.weather.w, 3)} if self.weather else None,
                     "sc": {"on": self.sc_on, "ending": bool(self.sc.get("ending"))} if self.sc_on else None,
                     "track_id": getattr(track, "id", "classic"),
+                    "track_name": track.meta.get("name") or "Classic",
                     "race_b": {k: RB_LIVE.get(k) for k in ("race_id", "phase", "lineup", "lap", "laps_total", "flag", "leader")}
                     if RB_LIVE.get("phase") in ("grid", "race", "results") else None}
 
@@ -3098,6 +3104,8 @@ def scan_practice():
                     SIM.reload_team(name)
             for owner in {c.owner for c in list(SIM.cars.values())} - names:
                 drop_team(owner)
+            practice_load_track()
+            practice_setups()
         except Exception:
             traceback.print_exc()
         time.sleep(0.5)
@@ -3117,7 +3125,7 @@ def practice_supervisor():
                    if not any(x in k for x in ("TOKEN", "SECRET", "LAUNCH_AT", "NONSTOP", "GRID_START", "QUALI", "DIST_FIX", "DEMO", "WEBHOOK"))}
             env.update(PITWALL_PRACTICE_MODE="1", PITWALL_DATA=PRACTICE_DIR, PITWALL_V2="0", PITWALL_CARS="1",
                        PORT=str(PRACTICE_PORT), HOST="127.0.0.1", PITWALL_ACCOUNTS_FILE=ACCOUNTS_FILE,
-                       PITWALL_PRACTICE_KEY=PRACTICE_KEY)
+                       PITWALL_PRACTICE_KEY=PRACTICE_KEY, PITWALL_PRACTICE_SETUPS=os.path.join(DATA_DIR, "setups"))
             try:
                 PRACTICE_PROC[0] = subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=ROOT, env=env)
             except Exception:
@@ -3130,7 +3138,97 @@ def practice_supervisor():
                     os.remove(fp)
         except OSError:
             pass
+        try:
+            practice_track_sync()
+        except Exception:
+            traceback.print_exc()
         time.sleep(5)
+
+
+PRACTICE_TRACK_AT = [None]
+
+
+def practice_track_sync():
+    """Race server: practice drives the next Grand Prix's track (announced at reveal time, before qualifying),
+    else the one racing now. Written to practice/track.json when it changes; the practice server switches to it."""
+    d = SIM.director
+    nxt = getattr(d, "_next", None) if d is not None else None
+    t = nxt[1] if nxt else WORLD
+    rid = nxt[0] if nxt else (d.slot or {}).get("race_id") if d is not None and d.slot else None
+    key = (rid, t.id)
+    if key == PRACTICE_TRACK_AT[0]:
+        return
+    classic = t.meta.get("type") == "classic" or t.id == "classic"
+    save_json(os.path.join(PRACTICE_DIR, PRACTICE_TRACK),
+              {"race_id": rid, "id": t.id, "name": t.meta.get("name") or "Classic",
+               "pts": None if classic else t.pts, "meta": t.meta})
+    PRACTICE_TRACK_AT[0] = key
+
+
+def practice_ctx():
+    """Practice server: what an API v2 bot's setup(ctx) gets (as in a race weekend's break)."""
+    return {"race_id": PRACTICE_ON_TRACK.get("race_id"), "type": "practice", "laps": None, "track": GEOM, "budget": 60}
+
+
+PRACTICE_ON_TRACK = {}   # practice server: the track.json it is driving
+
+
+def practice_load_track():
+    """Practice server: switch to the track the race server put in track.json (if it changed). Every car goes back
+    to its box on the new track, lap times start over and the bots restart with it (and choose a new setup)."""
+    fp = os.path.join(DATA_DIR, PRACTICE_TRACK)
+    try:
+        mt = os.path.getmtime(fp)
+    except OSError:
+        return
+    if PRACTICE_ON_TRACK.get("_mt") == mt:
+        return
+    j = load_json(fp, None)
+    PRACTICE_ON_TRACK["_mt"] = mt
+    if not isinstance(j, dict) or (j.get("id"), j.get("race_id")) == (PRACTICE_ON_TRACK.get("id"), PRACTICE_ON_TRACK.get("race_id")):
+        return
+    try:
+        t = Track(j["pts"], tuple(j["pts"][0]), j.get("meta"), dense=True) if j.get("pts") else Track()
+    except Exception:
+        traceback.print_exc()
+        return
+    with SIM.lock:
+        set_world(t)
+        SIM.timing = Timing(L)
+        for c in list(SIM.cars.values()):
+            c.put_in_box(first=True, wait=0.0)
+            c.laps, c.best_lap, c.last_lap = 0, None, None
+            c.tyre_laps0 = 0
+            c.damage = 0.0
+            c.ers_cap = 0.0          # a fresh setup (and battery) once the bot has chosen one for this track
+            c.setup = None
+    with HOSTS_LOCK:
+        hosts = [h for h in HOSTS.values() if h.workers]
+    for h in hosts:
+        h.setups = {}
+        h.dirty = True
+    PRACTICE_ON_TRACK.update({k: j.get(k) for k in ("id", "race_id", "name")})
+    event("track", "PRACTICE: now on %s, the next Grand Prix's track" % (j.get("name") or "the Classic")
+          if j.get("pts") else "PRACTICE: now on the Classic track")
+
+
+def practice_setups():
+    """Practice server: API v2 cars run the setup a race would give them: the locked manual setup (Car setup on the
+    site), else what the bot's setup(ctx) returned for this track, else neutral. The battery fills when it changes."""
+    for c in list(SIM.cars.values()):
+        if c.api != 2:
+            continue
+        manual = load_json(os.path.join(PRACTICE_SETUPS, "%s.json" % c.owner), {}) if PRACTICE_SETUPS else {}
+        want = manual.get("levels") if isinstance(manual, dict) and manual.get("locked") else None
+        if want is None:
+            want = (getattr(c.worker.host, "setups", None) or {}).get(c.name) if getattr(c.worker, "host", None) else None
+            if want is None:
+                want = getattr(c.worker, "setup_reply", None)
+        lv, err = SETUP.validate(want) if want is not None else (None, "none")
+        lv = lv or SETUP.NEUTRAL
+        if c.ers_cap <= 0.0 or c.setup != lv:
+            with SIM.lock:
+                c.apply_setup(lv)
 
 
 def practice_running():
@@ -3481,6 +3579,7 @@ class Handler(BaseHTTPRequestHandler):
                     car = json.loads(got[2]).get("car")
             return self._send(200, {"running": code is not None, "code": code, "car": car, "until": until_t,
                                     "cars": len(practice_running()), "max": PRACTICE_MAX,
+                                    "track": (load_json(os.path.join(PRACTICE_DIR, PRACTICE_TRACK), {}) or {}).get("name") or "Classic",
                                     "has_race_bot": os.path.exists(bot_path(user))})
         q = parse_qs(urlparse(self.path).query)
         d = SIM.director
@@ -3521,8 +3620,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, tr) if tr else self._send(404, {"error": "no track"})
             if what == "events":
                 try:
+                    evs = []
                     with open(os.path.join(rdir, "events.jsonl")) as f:
-                        return self._send(200, {"events": [json.loads(x) for x in f if x.strip()]})
+                        for x in f:
+                            try:
+                                evs.append(json.loads(x)) if x.strip() else None
+                            except ValueError:   # a line cut short (a restart mid-write): skip it
+                                pass
+                    return self._send(200, {"events": evs})
                 except OSError:
                     return self._send(200, {"events": []})
             if what.isdigit():
@@ -3929,8 +4034,17 @@ class Handler(BaseHTTPRequestHandler):
             except SyntaxError as e:
                 return self._send(400, {"error": "SyntaxError line %s: %s" % (e.lineno, e.msg)})
             running = practice_running()
-            if user not in running and len(running) >= PRACTICE_MAX:
-                return self._send(409, {"error": "practice is full (%d cars), try again later" % PRACTICE_MAX})
+            if user not in running and len(running) >= PRACTICE_MAX:   # full: the car saved longest ago makes room
+                def saved_at(u):
+                    try:
+                        return os.path.getmtime(os.path.join(PRACTICE_BOTS, u + ".py"))
+                    except OSError:
+                        return 0.0
+                for u in sorted(running, key=saved_at)[:len(running) - PRACTICE_MAX + 1]:
+                    try:
+                        os.remove(os.path.join(PRACTICE_BOTS, u + ".py"))
+                    except OSError:
+                        pass
             write_practice_script(user, code)
             return self._send(200, {"ok": True})
         if path == "/api/practice/stop":
