@@ -83,7 +83,7 @@ export async function openScript() {
   });
 }
 
-/** Practice: one car on the Classic track, all day, separate from the races (its own server; nothing is scored).
+/** Practice: one car on the next Grand Prix's track, all day, separate from the races (its own server; nothing is scored).
  *  Saving here never touches your race script. */
 export async function openPractice() {
   if (!S.auth.user) return openLogin(false);
@@ -96,7 +96,7 @@ export async function openPractice() {
   const stopBtn = `<button class="btn btn--ghost" data-stop ${running ? "" : "hidden"}>Stop</button>`;
   const ed = scriptEditor({
     title: `practice/${S.auth.user}.py`, code, label: "Practice script", deployLabel: (running ? "Restart" : "Run in practice") + " ⌘S",
-    note: `Practice runs on the Classic track all day, apart from the races: nothing here counts, and your race script isn't touched. Saving restarts your car with the new code. ${me.cars}/${me.max} cars on track; a car stops 24 h after its last save.`,
+    note: `Practice runs on ${me.track || "the next race's track"}, the next Grand Prix's track, all day, apart from the races: nothing here counts, and your race script isn't touched. API v2 cars get their setup (your locked Car setup, else setup(ctx)) and a full battery, as in a race. Saving restarts your car with the new code. ${me.cars}/${me.max} cars on track; a car stops 24 h after its last save, and when practice is full the car saved longest ago makes room.`,
     extra: stopBtn,
     deploy: async (src) => {
       await api("/api/practice/bot", { code: src });

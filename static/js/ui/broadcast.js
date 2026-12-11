@@ -440,8 +440,8 @@ export async function mount(el) {
     else if (PR) {
       const mine = myCars().length > 0;
       const btn = S.auth.user ? `<button class="btn btn--sm btn--primary" data-act="practice">${mine ? "My practice script" : "Run my bot here"}</button>` : `<button class="btn btn--sm btn--primary" data-act="login">Enter a bot</button>`;
-      pill = `<div class="bc__pill glass"><span class="chip">PRACTICE</span><b>Classic</b><span class="muted hide-sm">${s.cars.length} car${s.cars.length === 1 ? "" : "s"} · runs all day · not scored</span>${btn}</div>`;
-      if (!s.cars.length) html = `<div class="bc__panel glass bc__next"><span class="label">Practice · Classic track</span><b>Nobody is practising right now</b><span class="muted">Put your bot on the practice track any time, even during a race. Nothing here counts, and your race script isn't touched.</span><div class="row">${btn}<a class="btn btn--sm" href="/">Watch the race</a></div></div>`;
+      pill = `<div class="bc__pill glass"><span class="chip">PRACTICE</span><b>${esc(s.track_name || "Classic")}</b><span class="muted hide-sm">${s.cars.length} car${s.cars.length === 1 ? "" : "s"} · runs all day · not scored</span>${btn}</div>`;
+      if (!s.cars.length) html = `<div class="bc__panel glass bc__next"><span class="label">Practice · ${esc(s.track_name || "Classic")}</span><b>Nobody is practising right now</b><span class="muted">Put your bot on the practice track any time, even during a race. Nothing here counts, and your race script isn't touched.</span><div class="row">${btn}<a class="btn btn--sm" href="/">Watch the race</a></div></div>`;
     }
     else if (RB && (ph === "break" || ph === "overnight" || ph === "results")) {
       const res = s.race && s.race.results;
