@@ -210,21 +210,28 @@ function build() {
   sky.material.uniforms.sunPosition.value.copy(sun);
   scene.add(sky);
   sunDirV = sun.clone();
-  // clouds: a dome shaded with layered noise, lit from the sun side, drifting slowly
+  // clouds: a dome shaded with layered noise, lit from the sun side, carried by the wind and slowly changing shape
   clouds = new THREE.Mesh(new THREE.SphereGeometry(5000, 48, 24), new THREE.ShaderMaterial({
     uniforms: { time: TIME, sunDir: { value: sun.clone() }, cover: WX.cover },
     vertexShader: "varying vec3 vDir; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vDir = w.xyz - cameraPosition; gl_Position = projectionMatrix * viewMatrix * w; }",
     fragmentShader: GLSL_NOISE + `
       uniform float time; uniform vec3 sunDir; uniform float cover; varying vec3 vDir;
       float fb5(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.02 + 11.3; a *= 0.5; } return s; }
+      // p is a point on a flat cloud deck (1 unit ~ 0.6 x its height): a ~1.5 km deck in a 12 m/s wind moves 0.013
+      // units a second; the domain warp drifts too, so the clouds billow and break up as they go instead of sliding as one sheet
+      float cl(vec2 p){
+        p += vec2(0.024, 0.009) * time;
+        p += 0.42 * (vec2(vn(p * 0.45 + time * 0.0045), vn(p * 0.45 + 9.1 - time * 0.0045)) - 0.5);
+        return fb5(p);
+      }
       void main(){
         vec3 d = normalize(vDir);
         if (d.y < 0.004) discard;
-        vec2 p = d.xz / (d.y + 0.06) * 1.6 + vec2(time * 0.006, time * 0.002);
-        float n = fb5(p);
+        vec2 p = d.xz / (d.y + 0.06) * 1.6;
+        float n = cl(p);
         float cov = smoothstep(0.5 - cover * 0.42, 0.8 - cover * 0.32, n);
         if (cov < 0.01) discard;
-        float n2 = fb5(p + sunDir.xz * 0.18);
+        float n2 = cl(p + sunDir.xz * 0.18);
         float lit = clamp(1.0 - (n2 - n) * 5.0, 0.3, 1.15);
         float toward = pow(max(dot(d, sunDir), 0.0), 5.0);
         vec3 col = mix(vec3(0.42, 0.46, 0.56), vec3(1.0, 0.9, 0.78), lit) + vec3(1.0, 0.62, 0.3) * toward * 0.9 * (1.0 - cover);
@@ -289,6 +296,7 @@ function build() {
     g = mix(g, g * vec3(1.18, 1.05, 0.7), 0.6 * smoothstep(0.52, 0.78, fbm(wp * 0.0021 + 3.0)));
     g *= mix(1.0, mix(0.975, 1.025, stripe), 1.0 - smoothstep(60.0, 260.0, dcam));
     diffuseColor.rgb *= g;`);
+  if (PHOTO) PH.setTrackField(grassMat, cl, T.heading, hw + kerb + 2.2);   // worn verges and track-following mowing stripes (grass starts past the run-off strip)
   const ground = new THREE.Mesh(new THREE.CircleGeometry(span * 5, 96), grassMat);
   ground.rotation.x = -Math.PI / 2; ground.position.set(cx, -0.03, -cy); ground.receiveShadow = true;
   scene.add(ground);

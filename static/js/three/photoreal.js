@@ -470,6 +470,33 @@ function groundShader(mat, { tex, normal, tile, bumpNear, bumpFar, albedo, rubbe
 // the ground's colour variation as one function of world position, so the blades (vertex shader) and the ground
 // texture under and beyond them (fragment shader) are always the same colour
 const GRASS_MACRO = `
+uniform sampler2D uTF; uniform vec4 uTFbox; uniform float uTFedge;
+// The ground near a real circuit is not one lawn. Cars running wide wear the first couple of metres past the run-off
+// to dry, thin grass, and the verges are mowed in passes alongside the track, the mower going one way on one stripe
+// and back on the next. Each stripe's grass is bent along the pass, so it shows its sheen looking one way along the
+// track and its shaded side looking the other: a stripe swaps between light and dark as the camera turns around.
+// uTF (trackField) holds the distance to the centre line and the track's direction, both in world xz.
+vec3 grassTrack(vec2 wp) {
+  vec2 tuv = (wp - uTFbox.xy) / uTFbox.zw;
+  vec4 tf = (tuv.x < 0.0 || tuv.x > 1.0 || tuv.y < 0.0 || tuv.y > 1.0) ? vec4(999.0, 1.0, 0.0, 0.0) : textureLod(uTF, tuv, 0.0);
+  vec2 v = normalize(wp - cameraPosition.xz + vec2(1e-4));
+  // stripes: 5.5 m passes alongside the track out to ~45 m, then straight passes across the open field
+  float nearT = 1.0 - smoothstep(38.0, 52.0, tf.x);
+  float bandT = fract(tf.x / 5.5 + 0.08 * (vn(wp * 0.05) - 0.5)), bandF = fract(dot(wp, vec2(0.82, 0.57)) / 7.0 + 0.08 * (vn(wp * 0.04) - 0.5));
+  float altT = smoothstep(0.42, 0.58, bandT) * 2.0 - 1.0, altF = smoothstep(0.42, 0.58, bandF) * 2.0 - 1.0;
+  float look = mix(dot(v, vec2(-0.57, 0.82)) * altF, dot(v, tf.yz) * altT, nearT);
+  float wear = 0.0;
+  if (tf.x < 900.0) {
+    float de = tf.x - uTFedge;                                                     // metres past the edge of the run-off
+    float reach = 0.4 + 3.6 * smoothstep(0.3, 0.75, vn(wp * 0.07 + 3.0));          // how far cars ran wide here: some places hardly, some a lot
+    wear = (1.0 - smoothstep(0.0, reach, de + 0.6 * (vn(wp * 1.3) - 0.5))) * smoothstep(0.38, 0.62, fbm(wp * 0.45 + 2.0));
+  }
+  return vec3(look, wear, nearT);
+}
+vec3 grassWorn(vec3 g, float wear, vec2 wp) {
+  g = mix(g, g * vec3(1.5, 1.12, 0.95), wear * 0.75);                             // dry, thin, flattened
+  return mix(g, g * vec3(1.45, 0.86, 1.35), smoothstep(0.55, 0.9, wear * vn(wp * 2.3 + 5.0) * 1.6) * 0.8);   // bare soil where it's worn through
+}
 vec3 grassMacro(vec2 wp, float dcam) {
   vec3 g = vec3(1.0);
   float m1 = fbm(wp * 0.006), m2 = fbm(wp * 0.04 + 5.0), m3 = fbm(wp * 0.45 + 9.0);
@@ -479,9 +506,9 @@ vec3 grassMacro(vec2 wp, float dcam) {
   float t1 = vn(wp * 26.0), t2 = vn(wp * 8.0 + 3.0), t3 = vn(wp * 2.6 + 7.0);
   g *= 1.0 + nd * ((t1 - 0.5) * 0.46 + (t2 - 0.5) * 0.5 + (t3 - 0.5) * 0.4);
   g = mix(g, g * vec3(1.25, 1.1, 0.6), 0.5 * smoothstep(0.5, 0.78, fbm(wp * 0.0027 + 3.0)));          // sun-dried patches
-  float st = smoothstep(0.32, 0.68, fract((wp.x * 0.82 + wp.y * 0.57) / 20.0));                         // mowing stripes: bent grass catches light differently
-  g *= mix(1.0, mix(0.955, 1.045, st), 1.0 - smoothstep(120.0, 500.0, dcam));
-  return g;
+  vec3 tk = grassTrack(wp);
+  g *= 1.0 + mix(0.085, 0.12, tk.z) * tk.x * (1.0 - smoothstep(350.0, 900.0, dcam));   // mowing stripes
+  return grassWorn(g, tk.y, wp);
 }
 float fbm2(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 2; i++) { s += a * vn(p); p = p * 2.03 + 17.1; a *= 0.5; } return s * 1.25; }
 vec3 grassMacroLite(vec2 wp, float dcam) {
@@ -490,16 +517,47 @@ vec3 grassMacroLite(vec2 wp, float dcam) {
   float nd = 1.0 - smoothstep(25.0, 140.0, dcam);
   g *= 1.0 + nd * ((vn(wp * 26.0) - 0.5) * 0.46 + (vn(wp * 8.0 + 3.0) - 0.5) * 0.5 + (vn(wp * 2.6 + 7.0) - 0.5) * 0.4);
   g = mix(g, g * vec3(1.25, 1.1, 0.6), 0.5 * smoothstep(0.5, 0.78, fbm2(wp * 0.0027 + 3.0)));
-  float st = smoothstep(0.32, 0.68, fract((wp.x * 0.82 + wp.y * 0.57) / 20.0));
-  return g * mix(1.0, mix(0.955, 1.045, st), 1.0 - smoothstep(120.0, 500.0, dcam));
+  vec3 tk = grassTrack(wp);
+  g *= 1.0 + mix(0.085, 0.12, tk.z) * tk.x;
+  return grassWorn(g, tk.y, wp);
 }`;
+// Distance to the track's centre line and the track's direction there, for every ~1.2 m of ground within 70 m of the
+// track, as a half-float texture over the circuit's bounding box (grassTrack() above reads it). Built once on the CPU
+// by stamping each centre-line point's neighbourhood, about 50 ms for a 5 km lap.
+const NO_FIELD = (() => { const t = new THREE.DataTexture(new Uint16Array([THREE.DataUtils.toHalfFloat(999), 0, 0, 0]), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType); t.needsUpdate = true; return t; })();
+export function setTrackField(grassMat, cl, heading, edge, { R = 70, N = 1024 } = {}) {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [x, y] of cl) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, -y); z1 = Math.max(z1, -y); }
+  x0 -= R; z0 -= R; const size = Math.max(x1 - x0, z1 - z0) + R, px = size / N;
+  const dist = new Float32Array(N * N).fill(R * 4), dirx = new Float32Array(N * N), dirz = new Float32Array(N * N).fill(1);
+  const rp = Math.ceil(R / px);
+  for (let i = 0; i < cl.length; i++) {
+    const wx = cl[i][0], wz = -cl[i][1], tx = Math.cos(heading[i]), tz = -Math.sin(heading[i]);   // sim (x, y) -> world (x, -y)
+    const ci = Math.round((wx - x0) / px), cj = Math.round((wz - z0) / px);
+    for (let j = Math.max(0, cj - rp); j <= Math.min(N - 1, cj + rp); j++) {
+      const dz = z0 + (j + 0.5) * px - wz;
+      for (let k = Math.max(0, ci - rp); k <= Math.min(N - 1, ci + rp); k++) {
+        const dx = x0 + (k + 0.5) * px - wx, d = Math.hypot(dx, dz), o = j * N + k;
+        if (d < dist[o]) { dist[o] = d; dirx[o] = tx; dirz[o] = tz; }
+      }
+    }
+  }
+  const data = new Uint16Array(N * N * 4), H = THREE.DataUtils.toHalfFloat;
+  for (let o = 0; o < N * N; o++) { data[o * 4] = H(dist[o] >= R * 4 ? 999 : dist[o]); data[o * 4 + 1] = H(dirx[o]); data[o * 4 + 2] = H(dirz[o]); }
+  const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat, THREE.HalfFloatType);   // row j = world z0 + j px: matches the shader's (wp - box.xy) / box.zw
+  tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
+  const u = grassMat.userData.tfU;
+  u.uTF.value = tex; u.uTFbox.value.set(x0, z0, size, size); u.uTFedge.value = edge;
+  return tex;
+}
 export function grassMaterial() {
   const { map, normal, mean } = grassTextures();
   const bladeU = { value: 0 };   // 1 once the blade field exists: the ground under it is then the dark undergrowth
   const maskU = { value: null }, maskCU = { value: new THREE.Vector3(1e9, 1e9, 112) };   // the blades' cover mask, so only ground that has blades on it darkens
+  const tfU = { uTF: { value: NO_FIELD }, uTFbox: { value: new THREE.Vector4(0, 0, 1, 1) }, uTFedge: { value: 12 } };   // trackField(), set once the track is laid
   const m = groundShader(new THREE.MeshStandardMaterial({ map, roughness: 0.94, metalness: 0, envMapIntensity: 0.9 }), {
     normal, tile: GRASS_TILE, bumpNear: 1.1, bumpFar: 0.0,
-    uniforms: { uBlade: bladeU, uMaskG: maskU, uMaskCG: maskCU }, defs: "\nuniform float uBlade; uniform sampler2D uMaskG; uniform vec3 uMaskCG;" + GRASS_MACRO,
+    uniforms: { uBlade: bladeU, uMaskG: maskU, uMaskCG: maskCU, ...tfU }, defs: "\nuniform float uBlade; uniform sampler2D uMaskG; uniform vec3 uMaskCG;" + GRASS_MACRO,
     albedo: `
       g *= grassMacro(wp, dcam);
       float under = uBlade * (1.0 - smoothstep(9.0, 24.0, dcam));
@@ -509,7 +567,7 @@ export function grassMaterial() {
         g *= mix(1.0, 0.6, under * (1.0 - smoothstep(0.05, 0.6, cov)));   // same falloff as the blades' height
       }`,
   });
-  m.userData.mean = mean; m.userData.bladeU = bladeU; m.userData.maskU = maskU; m.userData.maskCU = maskCU;
+  m.userData.mean = mean; m.userData.bladeU = bladeU; m.userData.maskU = maskU; m.userData.maskCU = maskCU; m.userData.tfU = tfU;
   return m;
 }
 // What a real circuit surface has that a tiling texture cannot: it was laid in passes (a joint between lanes, staggered
@@ -559,12 +617,20 @@ export function asphaltMaterial(rubberTex, { tint = 1.0, trackLen = 0 } = {}) {
       }
       g *= 1.0 - 0.17 * rpatch;
       edgeZ = smoothstep(5.2, 7.2, abs(lat));                                                     // dust blown to the edges
-      ` : ""}
+      // resurfacing: the lap was relaid a section at a time over the years, so it changes tone (newer = darker and
+      // bluer, older = paler and browner) at a joint straight across the track every few hundred metres
+      float rsl = (sTr + 6.0 * (vn(vec2(lat * 0.35, 3.0)) - 0.5)) / 160.0 + 0.37, rsn = floor(rsl), age = h21(vec2(rsn, 12.7));
+      g *= mix(0.86, 1.13, age) * mix(vec3(0.96, 0.98, 1.04), vec3(1.04, 1.0, 0.94), age);
+      seam = max(seam, (1.0 - smoothstep(0.0, max(0.03, fwidth(sTr) * 1.2), min(fract(rsl), 1.0 - fract(rsl)) * 160.0)) * 0.9);
+      ` : `
+      g *= mix(0.84, 1.1, fbm(wp * 0.07 + 21.0));                                                  // run-off: blotchy, rarely driven, never relaid
+      g = mix(g, g * vec3(1.1, 1.04, 0.92), 0.5 * smoothstep(0.55, 0.75, fbm(wp * 0.18 + 5.0)));  // dried mud and dust from the verge`}
       g *= 1.0 - 0.24 * seam * (1.0 - smoothstep(12.0, 40.0, dcam));
       float rr = rb.r * mix(0.82, 1.12, vn(wp * 2.6));                                            // the telemetry racing line, never a clean stripe
-      g *= 1.0 - 0.5 * rr - 0.4 * rb.g;
+      ${lanes ? "rr *= mix(0.62, 1.3, vn(vec2(sTr * 0.06, lat * 3.2))) * mix(0.85, 1.15, vn(vec2(sTr * 0.5, lat * 9.0)));   // laid down by tyres: streaks along the direction of travel" : ""}
+      g *= 1.0 - 0.56 * rr - 0.4 * rb.g;
       float offLine = 1.0 - clamp(rb.r * 2.0 + rb.g, 0.0, 1.0);
-      g *= 1.0 + 0.07 * edgeZ * offLine;
+      g = mix(g, g * vec3(1.2, 1.14, 1.05), edgeZ * offLine * mix(0.5, 1.0, fbm(wp * 0.4 + 7.0)));   // dust and grit, warmer than the stone
       float marb = smoothstep(0.80, 0.93, vn(wp * 38.0)) * smoothstep(0.4, 0.8, fbm(wp * 0.8)) * offLine * (0.25 + 0.75 * edgeZ);   // rubber crumbs
       g *= 1.0 - 0.5 * marb * (1.0 - smoothstep(5.0, 16.0, dcam));
       float ck = clamp(crackAt(wp, 7.0, 0.78) + 0.6 * crackAt(wp * 1.37 + 40.0, 3.1, 0.86), 0.0, 1.0) * (1.0 - smoothstep(10.0, 30.0, dcam));
@@ -681,7 +747,7 @@ const MASK_N = 1024, MASK_SIZE = 112;
 export function buildGrass({ scene, renderer, cover, time, density = 1, ground }) {
   const U = {
     uCam: { value: new THREE.Vector3() }, uFwd: { value: new THREE.Vector3(0, 0, -2) }, uTimeG: time,
-    uMask: ground.userData.maskU, uMaskC: ground.userData.maskCU,
+    uMask: ground.userData.maskU, uMaskC: ground.userData.maskCU, ...ground.userData.tfU,
     uWindDir: { value: new THREE.Vector2(0.8, 0.6) }, uWind: { value: 0.55 },
     uMean: { value: new THREE.Vector3(...ground.userData.mean) }, uGain: { value: new THREE.Vector2(1.46, 1.9) }, uWet: { value: 0 },
   };
