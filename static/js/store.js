@@ -9,7 +9,7 @@
 //   "auth"     login state changed
 //   "lock"     the camera lock changed (car id or null)
 //   "conn"     connection status changed (S.conn)
-//   "quality"  the live feed / graphics quality changed (S.quality: "high" | "low"; js/quality.js)
+//   "quality"  the live feed quality changed (S.quality: "high" | "low"; js/quality.js)
 import { lerp, lerpAngle } from "./fmt.js";
 
 export const NET_DELAY = 0.35;  // render this far (sim s) behind the newest frame; positions arrive 5x/s (v4)

@@ -78,7 +78,7 @@ export async function mount(el) {
     if (e.target.closest("[data-q]")) return cycleQuality();
     const b = e.target.closest("[data-cam]"); if (b) setCamMode(b.dataset.cam, true);
   });
-  // stream quality: Auto (measured, js/quality.js) / High / Low. Low = fewer, leaner frames and a lighter 3D picture
+  // stream quality: Auto (measured, js/quality.js) / High / Low. Low = fewer, leaner frames; it doesn't change how the 3D picture is drawn
   const qBtn = camBar.querySelector("[data-q]");
   function cycleQuality() { setQualityPref(nextPref()); act("quality", { pref: S.qualityPref }); }
   const qLabel = () => S.qualityPref === "auto" ? `Auto<span class="muted"> · ${S.quality === "low" ? "Low" : "High"}</span>` : S.qualityPref === "low" ? "Low" : "High";
@@ -88,7 +88,7 @@ export async function mount(el) {
     if (b._h !== html) { b.innerHTML = html; b._h = html; }
     b.setAttribute("aria-label", `Stream quality: ${S.qualityPref}${S.qualityPref === "auto" ? ", now " + S.quality : ""}. Change`);
     b.title = `Stream quality: ${S.qualityPref === "auto" ? "Auto (picks Low on a slow or unsteady connection)" : S.qualityPref === "low" ? "Low" : "High"}.`
-      + ` Low sends fewer, smaller updates and draws a lighter 3D picture; the race itself is the same.`
+      + ` Low sends fewer, smaller updates; the picture and the race itself are the same.`
       + (n.kbps ? ` Now ${n.kbps.toFixed(0)} kbit/s, ${(n.delay * 1000).toFixed(0)} ms behind.` : "");
   }
   subs.push(on("quality", () => { paintQuality(qBtn); paintMobileTop(); upgrade3d(); }));

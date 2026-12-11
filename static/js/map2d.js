@@ -31,7 +31,7 @@ export function setMap(onoff) {
 export const mapOn = () => active;
 
 function fitCanvas(c) {
-  const dpr = Math.min(window.devicePixelRatio || 1, S.quality === "low" ? 1.5 : 4);   // Low quality: fewer pixels
+  const dpr = Math.min(window.devicePixelRatio || 1, 4);
   const r = c.getBoundingClientRect();
   const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }

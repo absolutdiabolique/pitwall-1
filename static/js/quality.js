@@ -1,5 +1,5 @@
-// Connection quality: High or Low for what the live feed sends and how heavy the 3D view draws.
-// Only what the browser receives and renders changes; the simulation runs on the server and is the same for everyone.
+// Connection quality: High or Low for what the live feed sends. Only what the browser receives changes (how the 3D
+// view is drawn is a separate matter, not tied to the connection); the simulation runs on the server and is the same for everyone.
 //
 // Auto watches the feed itself:
 //   delay   a queue building up on a slow link: each state carries the server's wall clock when it was made

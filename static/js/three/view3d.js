@@ -940,7 +940,7 @@ function syncCars(cars, dt) {
     const isSel = c.id === S.selected;
     if (m.lodMeshes) {   // level of detail by how big the car is on screen; the followed car is always full detail up close
       const k = camera.position.distanceTo(m.g.position) * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-      // Low quality and phones skip the 265 k model but keep the rigged mid model, so wheels, steering and DRS still move
+      // Phones skip the 265 k model but keep the rigged mid model, so wheels, steering and DRS still move
       novaLod(m, k, isSel && k < 20, isSel && curShot() === "cockpit", v3.low || MOBILE ? 1 : 0);   // no helmet in the onboard camera's face
       poseNova(m, c, dt);
       m.xrayK = Math.max(0, Math.min(1, (m.xrayK || 0) + (isSel && v3.xray ? dt : -dt) * 2.5));
@@ -1562,10 +1562,12 @@ function govern(dt, now) {
   else if (now - gov.at > 1500) gov.at = now - 1000;
 }
 v3.gov = gov;
-// Low quality (a bad connection, or the viewer's choice; js/quality.js): a lighter picture. Lower resolution, no
-// shadow map, ambient occlusion, bloom or speed blur, the low-poly car at every distance, one pit crew drawn.
+// v3.low is the lighter picture: lower resolution, no shadow map, ambient occlusion, bloom or speed blur, the
+// low-poly car at every distance, one pit crew drawn. Stream quality (js/quality.js) is about the feed and no longer
+// sets it: a slow connection says nothing about the GPU, and the frame-time governor above already backs the
+// resolution and AO off on a slow machine. Nothing sets it yet.
 function applyQuality() {
-  v3.low = S.quality === "low";
+  v3.low = false;
   Object.assign(gov, v3.low ? gov.lo : gov.hi);
   if (!renderer) return;
   const pr = renderer.getPixelRatio(), next = Math.max(gov.min, Math.min(gov.max, v3.low ? pr : gov.max));
@@ -1574,7 +1576,6 @@ function applyQuality() {
   if (v3.ao) v3.ao.enabled = !v3.low && !gov.aoOff;
   if (v3.bloom) v3.bloom.enabled = !v3.low && renderer.getPixelRatio() >= 1;
 }
-on("quality", applyQuality);
 applyQuality();
 function loop(now) {
   requestAnimationFrame(loop);
