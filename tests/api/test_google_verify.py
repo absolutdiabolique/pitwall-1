@@ -48,6 +48,15 @@ class FakeGoogle(BaseHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def server():
+    yield from _server()
+
+
+@pytest.fixture(scope="module")
+def past_deadline():
+    yield from _server(PITWALL_VERIFY_BY="2026-01-01T00:00:00Z")
+
+
+def _server(**extra):
     g = ThreadingHTTPServer(("127.0.0.1", 0), FakeGoogle)
     threading.Thread(target=g.serve_forever, daemon=True).start()
     tmp = tempfile.mkdtemp()
@@ -56,8 +65,8 @@ def server():
         json.dump({"oldie": pw_account("ab" * 16, "correct horse 42", old), "drdre": pw_account("cd" * 16, "dre password 1", old)}, f)
     port = free_port()
     env = dict(os.environ, PITWALL_DATA=tmp, PORT=str(port), PITWALL_CARS="3", PITWALL_NO_PREGEN="1", PITWALL_SAME_ORIGIN="1",
-               PITWALL_PRACTICE="0", PITWALL_GOOGLE_CLIENT_ID=CLIENT, PITWALL_EXPORT_TOKEN="admintok",
-               PITWALL_GOOGLE_TOKENINFO="http://127.0.0.1:%d/tokeninfo" % g.server_address[1])
+               PITWALL_PRACTICE="0", PITWALL_SUPPORT_PORT=str(free_port()), PITWALL_GOOGLE_CLIENT_ID=CLIENT, PITWALL_EXPORT_TOKEN="admintok",
+               PITWALL_GOOGLE_TOKENINFO="http://127.0.0.1:%d/tokeninfo" % g.server_address[1], **extra)
     p = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = "http://127.0.0.1:%d" % port
     for _ in range(100):
@@ -137,3 +146,24 @@ def test_trusted_player_is_verified_and_cant_be_kicked(server):
     code, j = admin_post(base, "/api/admin/kick", {"user": "drdre"})
     assert code == 403 and "trusted" in j["error"]
     assert login(base, "drdre", "dre password 1")["user"] == "drdre"
+
+
+def me(base, token):
+    req = urllib.request.Request(base + "/api/me", headers={"Authorization": "Bearer " + token})
+    return json.loads(urllib.request.urlopen(req, timeout=5).read())
+
+
+def test_unverified_are_benched_after_the_deadline(past_deadline):
+    base, _ = past_deadline
+    r = login(base, "oldie", "correct horse 42")
+    assert me(base, r["token"])["benched"] is True
+    code, j = post(base, "/api/my/bot", {"code": "def drive(s):\n    return {}\n"}, token=r["token"])
+    assert code == 403 and "benched" in j["error"]
+    code, j = post(base, "/api/markets/trade", {"market": "x", "car": "y", "side": "buy", "coins": 1}, token=r["token"])
+    assert code == 403 and "verify" in j["error"]
+    dre = login(base, "drdre", "dre password 1")
+    assert me(base, dre["token"])["benched"] is False                    # trusted: never benched
+    assert post(base, "/api/my/verify/google", {"credential": tok("777")}, token=r["token"])[0] == 200
+    assert me(base, r["token"])["benched"] is False                      # verifying lifts it
+    code, j = post(base, "/api/my/bot", {"code": "def drive(s):\n    return {}\n"}, token=r["token"])
+    assert code == 200, j

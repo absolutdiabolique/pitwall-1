@@ -2278,6 +2278,50 @@ def verified(user):
     return bool(acc) and (bool(acc.get("google")) or bool(acc.get("admin")) or trusted(user))
 
 
+def verify_deadline():
+    """VERIFY_BY as a unix time (None: no deadline)."""
+    try:
+        import calendar
+        return calendar.timegm(time.strptime(VERIFY_BY, "%Y-%m-%dT%H:%M:%SZ")) if VERIFY_BY else None
+    except ValueError:
+        return None
+
+
+def benched(user, now=None):
+    """Past the verify-by deadline, an unverified account is benched (Siddhartha's call, Dec 11): its cars sit out
+    every session from the next qualifying and it can't deploy, trade or send coins. Nothing is deleted:
+    verifying with Google lifts it, and the team rejoins at the next qualifying."""
+    dl = verify_deadline()
+    return bool(GOOGLE_CLIENT_ID and dl and (now or time.time()) >= dl and user in ACCOUNTS and not verified(user))
+
+
+def bench_sweep():
+    """Start of qualifying: take benched teams' cars out of the weekend (accounts, scripts and wallets stay)."""
+    d = SIM.director
+    gone = []
+    with SIM.lock:
+        owners = {c.owner for c in SIM.cars.values()} | ({c.owner for c in d.garage.values()} if d is not None else set())
+        for user in sorted(o for o in owners if benched(o)):
+            team = SIM.team(user)
+            if d is not None:
+                team += [d.garage.pop(n) for n in [n for n, c in d.garage.items() if c.owner == user]]
+                d.pending.pop(user, None)
+            for c in team:
+                SIM.cars.pop(c.name, None)
+                SLOTS.pop(c.name, None)
+            gone.append((user, team))
+    for user, team in gone:
+        for c in team:
+            try:
+                c.worker.stop()
+            except Exception:
+                pass
+    if gone:
+        save_json(SLOTS_FILE, SLOTS)
+        event("info", "Benched until they verify with Google: %s" % ", ".join(u for u, _ in gone))
+    return [u for u, _ in gone]
+
+
 def google_gid(sub):
     """What we keep of a Google account: a hash of its stable id (no email, no name)."""
     return hashlib.sha256(("pitwall-google:" + sub).encode()).hexdigest()[:32]
@@ -2785,8 +2829,8 @@ def apply_queued():
     done = []
     for fn in sorted(os.listdir(QUEUE_DIR)):
         user = fn[:-3]
-        if not fn.endswith(".py") or user not in ACCOUNTS:
-            continue
+        if not fn.endswith(".py") or user not in ACCOUNTS or benched(user):
+            continue                   # a benched player's queued script waits until they verify
         qp = os.path.join(QUEUE_DIR, fn)
         with open(qp) as f:
             code = f.read()
@@ -3784,7 +3828,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/me":
             user = session_user(self)
             return self._send(200, {"user": user, "admin": bool(user and ACCOUNTS.get(user, {}).get("admin")),
-                                    "verified": verified(user) if user else False,
+                                    "verified": verified(user) if user else False, "benched": benched(user) if user else False,
                                     "has_bot": bool(user and os.path.exists(bot_path(user))),
                                     "livery": (ACCOUNTS.get(user) or {}).get("livery") if user else None})
         if path == "/api/markets":
@@ -4157,6 +4201,8 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return self._send(200, {"ok": True})
+        if path == "/api/my/bot" and benched(user):
+            return self._send(403, {"error": "your team is benched: verify your account with Google (menu, top right) to race again"})
         if path == "/api/my/bot":
             d = SIM.director
             code = data.get("code", "")
@@ -4192,6 +4238,8 @@ class Handler(BaseHTTPRequestHandler):
             deploy_script(user, code)
             return self._send(200, {"ok": True})
         if path == "/api/markets/trade":   # {market, car, side: buy|sell, coins | shares, limit}
+            if benched(user):
+                return self._send(403, {"error": "verify your account with Google (menu, top right) to trade"})
             try:
                 rec = mk_trade(user, data)
             except MKE.TradeError as e:
@@ -4211,6 +4259,14 @@ class Handler(BaseHTTPRequestHandler):
                 ACCOUNTS[user].update(google=gid, verified_at=ACCOUNTS[user].get("verified_at") or round(time.time()))
                 save_json(ACCOUNTS_FILE, ACCOUNTS)
             event("info", "%s verified their account" % user)
+            if not SIM.team(user) and os.path.exists(bot_path(user)) and not os.path.exists(queued_path(user)):
+                with open(bot_path(user)) as f:   # a benched team rejoins at the next qualifying
+                    code = f.read()
+                d = SIM.director
+                if d is None or d.uploads_open():
+                    deploy_script(user, code)
+                else:
+                    queue_script(user, code)
             return self._send(200, {"ok": True, "verified": True})
         if path == "/api/wallet/transfer":   # {to, coins}: send market coins to another player
             if GOOGLE_CLIENT_ID and not verified(user):

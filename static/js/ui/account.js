@@ -10,7 +10,7 @@ export async function refreshMe() {
   try {
     const me = await api("/api/me");
     if (!me.user) { S.auth.token = null; local.set("pw_token", null); }
-    S.auth.user = me.user || null; S.auth.admin = !!me.admin; S.auth.verified = !!me.verified;
+    S.auth.user = me.user || null; S.auth.admin = !!me.admin; S.auth.verified = !!me.verified; S.auth.benched = !!me.benched;
   } catch { /* offline: keep the token */ }
   emit("auth", S.auth);
 }
@@ -106,7 +106,7 @@ export async function openVerify() {
   const on = await googleButton(m.el.querySelector("[data-g]"), async (credential) => {
     try {
       await api("/api/my/verify/google", { credential });
-      S.auth.verified = true; emit("auth", S.auth); m.close(); toast("Verified ✓ Your account is linked to Google");
+      const was = S.auth.benched; S.auth.verified = true; S.auth.benched = false; emit("auth", S.auth); m.close(); toast(was ? "Verified ✓ Your team is back from the next qualifying" : "Verified ✓ Your account is linked to Google");
     } catch (x) { err.hidden = false; err.textContent = x.message; }
   }).catch((x) => { err.hidden = false; err.textContent = x.message; return true; });
   if (!on) { err.hidden = false; err.textContent = "Google sign-in isn't switched on yet."; }

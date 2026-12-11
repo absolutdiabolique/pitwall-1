@@ -142,12 +142,17 @@ vb.className = "verify-strip glass"; vb.hidden = true; vb.setAttribute("role", "
 document.body.append(vb);
 function paintVerify() {
   const snoozed = Number(local.get("pw_verify_snooze") || 0) > Date.now();
-  const show = !!(googleOn && verifyBy && S.auth.user && !S.auth.verified && !snoozed);
+  const show = !!(googleOn && verifyBy && S.auth.user && !S.auth.verified && (!snoozed || S.auth.benched));
   vb.hidden = !show;
   if (!show) return;
   const d = new Date(verifyBy);
   const when = d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const left = Math.max(0, Math.ceil((d - Date.now()) / 86400000));
+  if (S.auth.benched || d <= Date.now()) {
+    vb.innerHTML = `<span><b>Your team is benched until you verify with Google.</b> <span class="muted">Your cars, script and coins are safe; verify and you're back from the next qualifying.</span></span>
+    <button class="btn btn--primary btn--sm" data-v>Verify now</button>`;
+    return;
+  }
   vb.innerHTML = `<span><b>Verify your account with Google by ${esc(when)}</b> <span class="muted">(${left === 0 ? "today" : left === 1 ? "1 day left" : left + " days left"}). One Google account per player.</span></span>
     <button class="btn btn--primary btn--sm" data-v>Verify now</button><button class="btn btn--ghost btn--sm" data-x aria-label="Hide for today">✕</button>`;
 }
