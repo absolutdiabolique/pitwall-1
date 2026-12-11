@@ -530,6 +530,31 @@ def test_interp_follows_fast_cars_at_low_frame_rates():
         assert all(abs(a - b) < 0.05 for a, b in zip(r["xs"], want)), r
 
 
+SPIN_JS = r"""
+globalThis.performance = { now: () => 0 };
+globalThis.window = globalThis; globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const { S, interpCars } = await import(process.argv[1] + "/static/js/store.js");
+const out = [];
+// a car sliding straight down the grass at 40 m/s while a collision spins it (its nose turns 4 rad/s, its path does not)
+for (const dt of [0.1, 0.2, 0.5]) {
+  S.snaps = [];
+  for (let k = 0; k < 8; k++) { const t = 10 + k * dt; S.snaps.push({ t, cars: [{ id: 1, x: 40 * (t - 10), y: 0, h: 4 * (t - 10), v: 40, slide: true }] }); }
+  let off = 0;   // furthest the interpolated car gets from its real line, away from the ends of the buffer
+  for (let rt = 10 + 2 * dt; rt < 10 + 5 * dt; rt += dt / 20) { const c = interpCars(rt)[0]; off = Math.max(off, Math.abs(c.y), Math.abs(c.x - 40 * (rt - 10))); }
+  out.push({ dt, off });
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def test_interp_keeps_a_spinning_car_on_its_real_path():
+    """After a collision a car faces one way and travels another. The curve between frames must follow where the car
+    goes, not where its nose points: pointing it along the nose made every frame interval bulge sideways (up to 1.4 m
+    at 5 frames/s, 3 m on Low), which the skid marks drew as a zigzag."""
+    for r in node_js(SPIN_JS):
+        assert r["off"] < 0.05, r
+
+
 def test_ws_map_viewer_with_sound_stays_lean(http, field):
     """The engines play on the map too: they need the surface (kerbs, gravel) and nothing else the map lacks, so a
     map viewer with the sound on still gets type 5 records and a state without liv/next/dist/str."""

@@ -150,19 +150,26 @@ function normalize(s, prev) {
 export function simNow(now = performance.now()) { return now / 1000 * S.clock.rate + S.clock.offset; }
 export function renderTime(now = performance.now()) { return simNow(now) - S.netDelay * Math.max(S.clock.rate, 0.0001); }
 
-/** Cars at sim time rt, interpolated between buffered frames (cubic Hermite along each car's velocity). */
+/** Cars at sim time rt, interpolated between buffered frames (cubic Hermite, its tangents the car's velocity as measured
+ *  from where the car actually was in the frames either side, not from where it is pointing: a car that is spinning or
+ *  sliding after a collision travels one way while facing another, and pointing the curve along the nose made every
+ *  frame interval bulge sideways, which the skid marks then drew as a zigzag). */
 const running = (c) => !(c.retired || c.st === "retired");   // retired cars leave the track (still listed as OUT)
 /** Metres between two frames dt apart beyond which a car teleported instead of driving (40 m at High's 0.2 s). */
 export const teleportDist = (ca, cb, dt) => Math.max(40, 1.5 * Math.max(Math.abs(ca.v || 0), Math.abs(cb.v || 0)) * Math.max(0, dt) + 10);
+const carMaps = new WeakMap();   // frame -> Map(id -> car): built once per frame, not every render
+const carsById = (snap) => { let m = carMaps.get(snap); if (!m) carMaps.set(snap, m = new Map(snap.cars.map((c) => [c.id, c]))); return m; };
 export function interpCars(rt) {
   const snaps = S.snaps;
   if (!snaps.length) return [];
   let a = snaps[0], b = snaps[snaps.length - 1];
   if (rt <= a.t) return a.cars.filter(running);
   if (rt >= b.t) return b.cars.filter(running);
-  for (let i = snaps.length - 1; i > 0; i--) { if (snaps[i - 1].t <= rt) { a = snaps[i - 1]; b = snaps[i]; break; } }
+  let bi = snaps.length - 1;
+  for (let i = snaps.length - 1; i > 0; i--) { if (snaps[i - 1].t <= rt) { a = snaps[i - 1]; b = snaps[i]; bi = i; break; } }
   const u = b.t > a.t ? (rt - a.t) / (b.t - a.t) : 1;
-  const prev = new Map(a.cars.map((c) => [c.id, c]));
+  const before = snaps[bi - 2], after = snaps[bi + 1];   // the frames either side of this pair, where the car was just before and after
+  const prev = carsById(a);
   return b.cars.filter(running).map((cb) => {
     const ca = prev.get(cb.id);
     const dt = b.t - a.t;
@@ -171,10 +178,15 @@ export function interpCars(rt) {
     if (!ca || Math.hypot(cb.x - ca.x, cb.y - ca.y) > teleportDist(ca, cb, dt)) return cb;
     if (dt > 0 && dt < 0.75) {   // Hermite along the velocity: good up to Low quality's 2 frames/s
       const u2 = u * u, u3 = u2 * u, h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
-      const ka = ca.v * dt, kb = cb.v * dt;
+      // velocity at each end of the pair: the chord from the frame before to the next (centred), or just the pair's own
+      // chord where there is no neighbour (the newest or oldest frame) or the neighbour is a teleport away
+      const along = (from, to, tf, tt) => from && Math.hypot(to.x - from.x, to.y - from.y) <= teleportDist(from, to, tt - tf) ? [(to.x - from.x) / (tt - tf), (to.y - from.y) / (tt - tf)] : null;
+      const cp = before && carsById(before).get(cb.id), cn = after && carsById(after).get(cb.id);
+      const own = [(cb.x - ca.x) / dt, (cb.y - ca.y) / dt];
+      const va = (cp && along(cp, cb, before.t, b.t)) || own, vb = (cn && along(ca, cn, a.t, after.t)) || own;
       return Object.assign({}, cb, {
-        x: h00 * ca.x + h10 * ka * Math.cos(ca.h) + h01 * cb.x + h11 * kb * Math.cos(cb.h),
-        y: h00 * ca.y + h10 * ka * Math.sin(ca.h) + h01 * cb.y + h11 * kb * Math.sin(cb.h),
+        x: h00 * ca.x + h10 * va[0] * dt + h01 * cb.x + h11 * vb[0] * dt,
+        y: h00 * ca.y + h10 * va[1] * dt + h01 * cb.y + h11 * vb[1] * dt,
         h: lerpAngle(ca.h, cb.h, u), v: lerp(ca.v, cb.v, u),
         thr: lerp(ca.thr || 0, cb.thr || 0, u), brk: lerp(ca.brk || 0, cb.brk || 0, u), str: lerp(ca.str || 0, cb.str || 0, u) });
     }
