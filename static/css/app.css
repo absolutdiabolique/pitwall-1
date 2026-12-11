@@ -431,6 +431,8 @@ a.rc:not([aria-disabled]):hover { border-color: var(--line-3); }
 .bc__gfx { display: inline-flex; align-items: center; justify-content: center; position: relative; margin-left: 4px; border-left: 1px solid var(--hair); }
 .bc__gfx .ic { width: 16px; height: 16px; }
 .bc__gfx.is-custom::after, .bc__msnd[data-gfx].is-custom::after { content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--brand); }
+.gfx__q { grid-template-columns: minmax(0, 1fr); }
+.gfx__ticks { display: flex; justify-content: space-between; margin: -6px 0 4px; font-size: var(--fs-12); }
 .gfx__row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); font-size: var(--fs-13); }
 .snd, .gfx { position: fixed; z-index: var(--z-modal); padding: var(--s-3) var(--s-4) var(--s-2); border-radius: var(--r-4); display: grid; gap: var(--s-2); }
 .snd__h { display: flex; align-items: center; justify-content: space-between; }

@@ -20,7 +20,7 @@ import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { S, interpCars, select, emit, on } from "../store.js";
 import { liveryTexture } from "./livery.js";
 import { loadNova, novaReady, novaLodArrived, buildNova, novaLod, poseNova, setXray, NOVA, PAINT } from "./nova.js";
-import { prefs as gfx, onGraphics } from "../graphics.js";
+import { prefs as gfx, onGraphics, preset as gfxPreset } from "../graphics.js";
 
 const CAMS = [
   ["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["heli", "Heli"],
@@ -28,14 +28,14 @@ const CAMS = [
 ];
 const TYRE_HEX = { soft: 0xff2a2a, medium: 0xffd21f, hard: 0xf4f4f4 };
 const MOBILE = matchMedia("(max-width: 760px), (pointer: coarse)").matches;
-// ?photo=1: the photoreal look (js/three/photoreal.js). PBR ground built from procedural blade / aggregate textures
+// Photo: the photoreal look (js/three/photoreal.js) - PBR ground built from procedural blade / aggregate textures
 // (grass blades around the camera, packed-aggregate asphalt, gravel), leaf-card trees with light transmission, a sky
-// environment with ground bounce, AgX tone mapping with a restrained grade, and metallic-lacquer paint. Opt-in and
-// heavier than the default view; photoreal.js isn't even fetched without it. Extra dials: ?grass=0 (no blade grass),
-// ?grassd= (blade density, 1), ?trees= (tree density, 1), ?mb=1 (camera motion blur, off by default), ?mblur= (its
-// shutter in ms, 3).
+// environment with ground bounce, AgX tone mapping with a restrained grade, and metallic-lacquer paint. Picked with the
+// graphics panel's top quality preset, or forced with ?photo=1 / ?photo=0. Heavier than the other presets;
+// photoreal.js isn't even fetched without it. Extra dials: ?grass=0 (no blade grass), ?grassd= (blade density, 1),
+// ?trees= (tree density, 1), ?mb=1 (camera motion blur, off by default), ?mblur= (its shutter in ms, 3).
 const PQ = new URLSearchParams(location.search);
-const PHOTO = PQ.get("photo") === "1";
+const PHOTO = PQ.has("photo") ? PQ.get("photo") === "1" : gfx.preset === "photo";
 const PH = PHOTO ? await import("./photoreal.js") : null;
 const pnum = (k, d) => { const v = parseFloat(PQ.get(k)); return Number.isFinite(v) ? v : d; };
 const v3 = { on: false, cam: "auto", shot: "tv", built: false, cars: new Map(), orbit: { yaw: 0.8, pitch: 0.55, dist: 40 } };
@@ -245,7 +245,7 @@ function build() {
   WX.hemi = hemi; hemi.userData.base = hemi.intensity;
   sunLight = new THREE.DirectionalLight(PHOTO ? 0xffe2bc : 0xffcf9a, PHOTO ? 5.2 : 6.4);
   sunLight.castShadow = true; sunLight.userData.base = sunLight.intensity;
-  const shadowRes = MOBILE ? 1024 : PHOTO ? 4096 : 2048;   // photo: crisper contact shadows under the cars and trees
+  const shadowRes = shadowSize();
   sunLight.shadow.mapSize.set(shadowRes, shadowRes);
   Object.assign(sunLight.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 900 });
   sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.03;
@@ -752,7 +752,7 @@ function build() {
     v3.mb = PH.makeMotionBlur(); v3.mb.shutter = pnum("mblur", 3) / 1000;   // shutter time; fast-shutter sports TV is ~1/250 s
     composer.addPass(v3.mb);
   }
-  composer.addPass(new SMAAPass(1, 1));
+  composer.addPass(v3.smaa = new SMAAPass(1, 1));
   if (PHOTO) Object.assign(PAINT, { clearcoatRoughness: 0.03, envMapIntensity: 1.35 });   // photo: a deep, glassy lacquer that picks up the sky
   v3.gfx = { renderer, scene, camera, composer };   // for debugging from the console
   applyQuality();
@@ -1650,6 +1650,7 @@ v3.gov = gov;
 // shadows/AO/bloom can each be forced off regardless of tier.
 function applyQuality() {
   v3.low = S.quality === "low";
+  if (gov.preset !== gfx.preset) { gov.preset = gfx.preset; gov.aoOff = false; }   // a newly picked preset gets its AO back; the governor may drop it again
   const base = v3.low ? gov.lo : gov.hi, scale = Math.max(0.5, Math.min(1.5, gfx.resolution));
   gov.max = base.max * scale; gov.min = Math.min(gov.max, base.min * scale);
   if (!renderer) return;
@@ -1660,9 +1661,19 @@ function applyQuality() {
   if (v3.bloom) v3.bloom.enabled = !v3.low && renderer.getPixelRatio() >= 1 && gfx.bloom;
   if (v3.grass) v3.grass.group.visible = !v3.low;   // photo: blade grass and motion blur go with the shadows on Low
   if (v3.mb) v3.mb.enabled = !v3.low;
+  if (sunLight) {   // the quality preset's shadow map size; a new size needs a new map, which three allocates on the next render
+    const sz = shadowSize();
+    if (sunLight.shadow.mapSize.x !== sz) { sunLight.shadow.mapSize.set(sz, sz); if (sunLight.shadow.map) { sunLight.shadow.map.dispose(); sunLight.shadow.map = null; } }
+  }
+  if (v3.smaa) v3.smaa.enabled = gfxPreset().smaa;
 }
+// sun shadow map size from the quality preset (Potato/Low 1024 up to Ultra 8192); phones get half, at most 2048
+function shadowSize() { const r = gfxPreset().shadowRes; return MOBILE ? Math.min(2048, r / 2) : r; }
 on("quality", applyQuality);
 onGraphics(applyQuality);
+// Photo builds different ground materials, trees and grass, so moving into or out of it reloads the page
+// (a ?photo= in the URL overrides the preset, so it never reloads then)
+onGraphics(() => { if (!PQ.has("photo") && (gfx.preset === "photo") !== PHOTO) location.reload(); });
 applyQuality();
 function loop(now) {
   requestAnimationFrame(loop);
