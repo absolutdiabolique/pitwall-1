@@ -1,5 +1,7 @@
 {
   "rewrites": [
-    { "source": "/((?!css/|js/|assets/|fixtures/|design/|models/|docs/v1\\.html|config\\.js).*)", "destination": "/index.html" }
+    { "source": "/rally", "destination": "/rally/index.html" },
+    { "source": "/rally/docs", "destination": "/rally/docs/index.html" },
+    { "source": "/((?!css/|js/|assets/|fixtures/|design/|models/|rally/|docs/v1\\.html|config\\.js).*)", "destination": "/index.html" }
   ]
 }

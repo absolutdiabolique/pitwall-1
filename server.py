@@ -87,6 +87,15 @@ SUPPORT_BOTS = os.path.join(SUPPORT_DIR, "bots")
 SUPPORT_PROC = [None]
 SUPPORT_VIEWERS = [0]
 RB_LIVE = {}            # race server: Race B's latest state (polled from its server; rb_poll)
+# Rally (rally/): a separate division with its own physics (3-D cars on suspension, jumps, surfaces) and its
+# own server process (python -m rally.server), started by the race server like practice. Viewers reach it
+# through /rally/api/...; scripts go to DATA_DIR/rally/bots/<user>.py.
+RALLY_ON = os.environ.get("PITWALL_RALLY", "1") == "1"
+RALLY_PORT = int(os.environ.get("PITWALL_RALLY_PORT", "18767"))
+RALLY_DIR = os.path.join(DATA_DIR, "rally")
+RALLY_BOTS = os.path.join(RALLY_DIR, "bots")
+RALLY_PROC = [None]
+RALLY_TEMPLATE = os.path.join(ROOT, "examples", "rally_template.py")
 
 PHYS_HZ = 120
 CTRL_HZ = 20
@@ -3197,6 +3206,41 @@ def support_get(path, timeout=5.0):
         return None
 
 
+def rally_supervisor():
+    """Race server: keep the rally server running (restart it if it dies)."""
+    os.makedirs(RALLY_BOTS, exist_ok=True)
+    fails = 0
+    while True:
+        p = RALLY_PROC[0]
+        if p is None or p.poll() is not None:
+            if p is not None:
+                fails += 1
+                print("rally server exited (%s); restarting" % p.returncode, flush=True)
+            env = {k: v for k, v in os.environ.items() if not any(x in k for x in ("TOKEN", "SECRET", "WEBHOOK"))}
+            env.update(PITWALL_DATA=RALLY_DIR, PITWALL_MAIN_DATA=DATA_DIR, PORT=str(RALLY_PORT), HOST="127.0.0.1",
+                       PITWALL_PRACTICE_KEY=PRACTICE_KEY)
+            try:
+                env["PITWALL_PARENT_PID"] = str(os.getpid())   # it exits when this server does (even if killed)
+                RALLY_PROC[0] = subprocess.Popen([sys.executable, "-m", "rally.server"], cwd=ROOT, env=env)
+            except Exception:
+                traceback.print_exc()
+            time.sleep(min(60, 5 * fails))
+        time.sleep(5)
+
+
+def rally_get(path, timeout=5.0):
+    """Race server -> rally server GET; returns (status, content type, body, gzipped) or None if it is down."""
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (RALLY_PORT, path),
+                                 headers={"X-Practice-Key": PRACTICE_KEY, "Accept-Encoding": "gzip"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.headers.get("Content-Type", "application/json"), r.read(), r.headers.get("Content-Encoding") == "gzip"
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type", "application/json"), e.read(), e.headers.get("Content-Encoding") == "gzip"
+    except Exception:
+        return None
+
+
 def support_store():
     from race.store import Store
     return Store(SUPPORT_DIR)
@@ -3367,6 +3411,49 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(n).decode("utf-8", "replace") if n else ""
         return json.loads(raw or "{}")
 
+    def _rally_get(self, path):
+        if not RALLY_ON:
+            return self._send(404, {"error": "the rally is closed"})
+        if path == "/rally/api/template":
+            with open(RALLY_TEMPLATE, encoding="utf-8") as f:
+                return self._send(200, f.read(), "text/x-python; charset=utf-8")
+        if path == "/api/rally/my":
+            user = session_user(self)
+            if not user:
+                return self._send(401, {"error": "log in first"})
+            try:
+                with open(os.path.join(RALLY_BOTS, user + ".py"), encoding="utf-8") as f:
+                    code = f.read()
+            except OSError:
+                code = None
+            st = None
+            if code is not None:
+                got = rally_get("/api/internal/status?user=" + user, timeout=3)
+                if got and got[0] == 200:
+                    st = json.loads(gzip.decompress(got[2]) if got[3] else got[2])
+            return self._send(200, {"user": user, "code": code, "status": st})
+        sub = path[len("/rally"):]
+        if sub not in ("/api/stage", "/api/stage/full", "/api/snapshot", "/api/standings", "/api/params", "/api/history",
+                       "/api/replays", "/api/replay"):
+            return self._send(404, {"error": "not found"})
+        qs = urlparse(self.path).query if sub == "/api/replay" else ""   # ?name=<replay file>
+        got = rally_get(sub + ("?" + qs if qs else ""), timeout=60 if qs else 8)
+        if got is None:
+            return self._send(503, {"error": "the rally server is starting, try again in a few seconds"})
+        code, ctype, body, gz = got
+        if gz and "gzip" not in self.headers.get("Accept-Encoding", ""):
+            body, gz = gzip.decompress(body), False
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Cache-Control", "no-store")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_OPTIONS(self):
         self.send_response(204)
         self._cors()
@@ -3380,6 +3467,8 @@ class Handler(BaseHTTPRequestHandler):
             path = "/index.html"
         if path == "/api/track":
             return self._send(200, GEOM)
+        if (path.startswith("/rally/api/") or path == "/api/rally/my") and not PRACTICE and not SUPPORT:
+            return self._rally_get(path)
         if (path.startswith("/practice/api/") or path == "/api/practice/me") and not PRACTICE and not PRACTICE_ON:
             return self._send(404, {"error": "practice is closed"})
         if path.startswith("/practice/api/") and not PRACTICE:   # the practice track's live feed, from the practice server
@@ -3910,6 +3999,32 @@ class Handler(BaseHTTPRequestHandler):
         user = session_user(self)
         if not user:
             return self._send(401, {"error": "log in first"})
+        if path in ("/api/rally/bot", "/api/rally/stop"):
+            if not RALLY_ON:
+                return self._send(404, {"error": "the rally is closed"})
+            fp = os.path.join(RALLY_BOTS, user + ".py")
+            if path == "/api/rally/stop":
+                try:
+                    os.remove(fp)
+                except OSError:
+                    pass
+                return self._send(200, {"ok": True})
+            code = data.get("code")
+            if not isinstance(code, str) or not code.strip():
+                return self._send(400, {"error": "empty script"})
+            if len(code) > MAX_CODE:
+                return self._send(400, {"error": "script too large (200 KB max)"})
+            try:
+                compile(code, user + ".py", "exec")
+            except SyntaxError as e:
+                return self._send(400, {"error": "SyntaxError line %s: %s" % (e.lineno, e.msg)})
+            if "def drive" not in code:
+                return self._send(400, {"error": "your script needs a function drive(state)"})
+            os.makedirs(RALLY_BOTS, exist_ok=True)
+            with open(fp + ".tmp", "w", encoding="utf-8") as f:
+                f.write(code)
+            os.replace(fp + ".tmp", fp)
+            return self._send(200, {"ok": True})
         if path.startswith("/api/practice/") and not PRACTICE_ON:
             return self._send(404, {"error": "practice is closed"})
         if path == "/api/practice/bot":   # {code} (or nothing: run my race script): put my car on the practice track
@@ -4518,6 +4633,8 @@ def main():
     threading.Thread(target=stats_saver, daemon=True).start()
     if v2 and PRACTICE_ON:
         threading.Thread(target=practice_supervisor, daemon=True).start()
+    if RALLY_ON:
+        threading.Thread(target=rally_supervisor, daemon=True).start()
     if v2 and SUPPORT_ON:
         threading.Thread(target=support_supervisor, daemon=True).start()
         threading.Thread(target=rb_poll, daemon=True).start()
@@ -4534,7 +4651,7 @@ def main():
         save_live()
         if SIM.director is not None:
             SIM.director.save()
-        for pr in (PRACTICE_PROC[0], SUPPORT_PROC[0]):
+        for pr in (PRACTICE_PROC[0], SUPPORT_PROC[0], RALLY_PROC[0]):
             if pr is not None:
                 try:
                     pr.terminate()
