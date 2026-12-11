@@ -180,6 +180,23 @@ def test_transfers(mk):
     assert cash(mk) == 2000
 
 
+def test_transfer_guards(mk):
+    """Anti-farming: new accounts can't send, an account that reset can't send, 2,000 a day at most."""
+    users = {"sid", "will"}
+    mk.wallet("sid")["cash"] = 10000
+    with pytest.raises(E.TradeError, match="days old"):
+        mk.transfer("sid", "will", 10, users=users, since=mk.clock() - 86400)
+    mk.transfer("sid", "will", 1500, users=users, since=mk.clock() - 4 * 86400)
+    with pytest.raises(E.TradeError, match="500 more"):
+        mk.transfer("sid", "will", 501, users=users)
+    mk.transfer("sid", "will", 500, users=users)
+    mk.clock.t += 86401
+    mk.transfer("sid", "will", 2000, users=users)
+    mk.wallet("will")["resets"] = 1
+    with pytest.raises(E.TradeError, match="reset"):
+        mk.transfer("will", "sid", 10, users=users)
+
+
 def test_history_and_persistence(mk):
     mk.clock.t += 5
     mk.update("r1-win")
