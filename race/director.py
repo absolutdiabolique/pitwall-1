@@ -57,6 +57,8 @@ class Director:
         self.rain_chance = rain_chance
         self.parked = False         # bot processes stopped for the break (nothing runs on track)
         self.boot_park_at = None    # when to park the bots a (re)start loaded, if it's a break (see update)
+        self.recent = []            # the last races run: [{race_id, type, nominal, quali_at, start_at, end_at}] (schedule page)
+        self.pace_s_km = None       # learned race pace: the winner's seconds per km of race distance (schedule estimates)
 
     # ---------------- queries used by the server ----------------
     def idle(self):
@@ -156,6 +158,7 @@ class Director:
                 self.phase = "race"
                 self.race_t0 = sim.t
                 self.t_phase = now
+                self._note(start_at=now)
                 self.save()
         elif self.phase == "race":
             if self.flag_t is None and self.race_t0 is not None and sim.t - self.race_t0 > MAX_RACE_S + RACE_RUNOFF_S:
@@ -364,6 +367,9 @@ class Director:
             self.t_phase = sim.clock()
             self.quali, self.lap_bad, self.quali_end = {}, {}, None
             self.last_nominal = self.slot.get("nominal", self.slot["quali_at"])   # back-to-back: the next slot is the one after this
+            self.recent = [h for h in self.recent if h["race_id"] != self.slot["race_id"]][-11:] + [{
+                "race_id": self.slot["race_id"], "type": self.slot["type"], "nominal": self.last_nominal,
+                "quali_at": self.t_phase}]
             sim.rules = "race"
             sim.phase = "quali"
             from race.weather import Weather   # one weather script for the session: quali + race
@@ -469,6 +475,8 @@ class Director:
         self.store.save_race(rid, "results", res)
         self.store.rebuild(SCHED.season_id(rid))
         self.last_results = res
+        self._note(end_at=sim.clock() + self.results_s)
+        self.learn_pace(rows, meta.get("length_km"))
         win = rows[0]["car"] if rows else "nobody"
         S.event("results", "RESULTS %s: %s wins; points awarded" % (rid, win))
         with sim.lock:
@@ -481,6 +489,23 @@ class Director:
             for c in sim.cars.values():
                 c.put_in_box(first=True, wait=0.0)
         self.save()
+
+    def _note(self, **kw):
+        """Record when this slot's race started / ended, for the schedule page."""
+        if self.slot and self.recent and self.recent[-1]["race_id"] == self.slot["race_id"]:
+            self.recent[-1].update(kw)
+
+    def learn_pace(self, rows, km):
+        """A finished race teaches the schedule how long the next ones take (weather, traffic, the field's pace)."""
+        if not rows or not km:
+            return
+        w = rows[0]
+        if not w.get("time") or not w.get("laps"):
+            return
+        p = w["time"] / (w["laps"] * km)
+        if not 3.0 < p < 60.0:               # nonsense (a test track, a 1-lap race): ignore it
+            return
+        self.pace_s_km = p if not self.pace_s_km else 0.6 * self.pace_s_km + 0.4 * p
 
     def to_break(self):
         sim = self.S.SIM
@@ -495,7 +520,8 @@ class Director:
     def state(self):
         sim = self.S.SIM
         st = {"phase": self.phase, "slot": self.slot, "revealed": self.revealed, "announced": self.announced, "t_phase": self.t_phase,
-              "quali": self.quali, "laps_total": self.laps_total, "last_nominal": getattr(self, "last_nominal", None)}
+              "quali": self.quali, "laps_total": self.laps_total, "last_nominal": getattr(self, "last_nominal", None),
+              "recent": self.recent[-12:], "pace_s_km": self.pace_s_km}
         if self.phase == "race":
             st.update(race_elapsed=sim.t - (self.race_t0 or 0.0), finish=self.finish, finish_laps=self.finish_laps,
                       fastest=list(self.fastest),
@@ -515,6 +541,8 @@ class Director:
         if not st:
             return
         down = now - st.get("saved_at", 0)
+        self.recent = list(st.get("recent") or [])
+        self.pace_s_km = st.get("pace_s_km") or None
         sl0 = st.get("slot") or {}
         self.last_nominal = st.get("last_nominal")
         if sl0 and st.get("phase") in ("quali", "grid", "race"):     # this slot has started: the next one is after it

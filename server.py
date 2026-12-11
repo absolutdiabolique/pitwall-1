@@ -3587,19 +3587,25 @@ class Handler(BaseHTTPRequestHandler):
             from race import schedule as SCHED
             now = SIM.clock()
             sch = d.schedule if d is not None and hasattr(d.schedule, "day") else None
-            rows = list(sch.day(SCHED.local_date(now)) if sch else SCHED.day(SCHED.local_date(now)))
-            nxt = sch.next_slot(now) if sch is not None and hasattr(sch, "next_slot") else None
-            if nxt and all(r["race_id"] != nxt["race_id"] for r in rows):
-                rows.append(nxt)             # late evening: tomorrow's first race is the next one
+            live = sch is not None and hasattr(sch, "timeline")   # back to back: recent, live, next few (estimates)
+            if live:
+                rows = sch.timeline(now)
+            else:
+                rows = list(sch.day(SCHED.local_date(now)) if sch else SCHED.day(SCHED.local_date(now)))
+                nxt = sch.next_slot(now) if sch is not None and hasattr(sch, "next_slot") else None
+                if nxt and all(r["race_id"] != nxt["race_id"] for r in rows):
+                    rows.append(nxt)             # late evening: tomorrow's first race is the next one
             out = []
             for sl in rows:
-                row = {k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type")}
+                row = {k: sl[k] for k in ("race_id", "quali_at", "reveal_at", "type") if k in sl}
+                row.update({k: sl[k] for k in ("state", "phase", "start_at", "end_at", "est", "nominal") if sl.get(k) is not None})
                 meta = d.store.load_race(sl["race_id"], "meta") if d is not None else None
                 if meta:   # revealed: name, length and corners are public now
                     row.update({k: meta[k] for k in ("name", "length_km", "turns", "outline") if k in meta})
                 out.append(row)
             return self._send(200, {"now": now, "races": out, "phase": d.phase if d else None,
-                                    "revealed": d.revealed if d else None})
+                                    "revealed": d.revealed if d else None, "live_estimates": live,
+                                    "pace_s_km": round(sch.pace(), 2) if live else None})
         if path == "/api/standings" and d is not None:
             from race import schedule as SCHED
             season = (q.get("season") or [SCHED.season_id(SCHED.race_id(SCHED.local_date(SIM.clock()), 0))])[0]

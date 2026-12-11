@@ -65,7 +65,10 @@ def post(base, path, body, token=None):
 def test_v2_endpoints(server):
     base, _ = server
     sched = get(base, "/api/schedule")
-    assert len(sched["races"]) in (9, 10) and sched["phase"]   # today's 9 (+ tomorrow's first once today's are done) in ("overnight", "break", "quali", "grid", "race", "results")
+    assert sched["live_estimates"] and sched["phase"]   # back to back: the race queue, times are live estimates
+    ups = [r for r in sched["races"] if r["state"] in ("next", "later")]
+    assert len(ups) == 8 and [r["state"] for r in ups].count("next") == 1
+    assert all(r["quali_at"] < r["start_at"] < r["end_at"] for r in ups)
     assert "seed" not in json.dumps(sched["races"])                 # upcoming track seeds stay secret
     st = get(base, "/api/standings")
     assert "drivers" in st and "constructors" in st
