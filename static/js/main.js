@@ -25,9 +25,9 @@ route("/404", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.notFoun
 
 // ---------------------------------------------------------------- top bar
 const bar = document.getElementById("topbar");
-const NAV = [["/", "Live"], ["/race-b", "Race B"], ["/practice", "Practice"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/markets", "Markets"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
+const NAV = [["/", "Live"], ["/race-b", "Race B"], ["/practice", "Practice"], ["/rally", "Rally"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/markets", "Markets"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
 bar.innerHTML = `<a class="wordmark" href="/" aria-label="PITWALL home">PIT<b>WALL</b></a>
-  <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}">${n}</a>`).join("")}</div></nav>
+  <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}"${h === "/rally" ? " data-external" : ""}>${n}</a>`).join("")}</div></nav>
   <div class="topbar__sp"></div>
   <div class="topbar__race glass" id="racebar" hidden></div>
   <div class="topbar__acct" id="acct"></div>

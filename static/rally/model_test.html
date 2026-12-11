@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PITWALL Rally - car model test</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #9fb4c0; overflow: hidden; font: 13px/1.4 system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud { position: fixed; left: 10px; top: 8px; padding: 6px 9px; background: rgba(10, 13, 18, .72); color: #e8eef4; border-radius: 6px; white-space: pre; }
+  #hud.err { background: rgba(140, 10, 20, .9); }
+  #help { position: fixed; right: 10px; bottom: 8px; color: #1b2430; opacity: .75; text-align: right; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud">loading...</div>
+<div id="help">?view=side|front34|rear34|top|front|rear|wheel|wheelr|low &nbsp; ?t=seconds (freeze) &nbsp; ?steer=rad &nbsp; ?c=compression &nbsp; ?brake=0|1 &nbsp; ?ref=1 (physics wheels) &nbsp; ?fade=1 &nbsp; ?cars=1 &nbsp; ?cam=x,y,z&amp;look=x,y,z&amp;fov=deg</div>
+<script type="module">
+import * as THREE from "three";
+import { loadRallyCar, makeModelCar } from "./car_model.js";
+
+const hud = document.getElementById("hud");
+const errors = [];
+function fail(msg) { errors.push(String(msg)); hud.className = "err"; hud.textContent = "ERROR\n" + errors.join("\n"); document.title = "ERROR"; }
+addEventListener("error", (e) => fail(e.message || e.error));
+addEventListener("unhandledrejection", (e) => fail(e.reason && (e.reason.stack || e.reason.message) || e.reason));
+
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => (Q.has(k) ? parseFloat(Q.get(k)) : d);
+const view = Q.get("view") || "front34";
+const freezeT = Q.has("t") ? num("t", 0) : null;
+
+const canvas = document.getElementById("gl");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fb4c0);
+const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 200);
+scene.add(new THREE.HemisphereLight(0xdfe9f3, 0x3a3326, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(6, -8, 14);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 10, bottom: -10, near: 1, far: 60 });
+sun.shadow.bias = -0.0008;
+scene.add(sun, sun.target);
+
+// ground at the physics' static ride height: centre of mass 0.592 m above flat ground (rally/car.py defaults)
+const RIDE = 0.592;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: 0x8c7d66, roughness: 0.95 }));
+ground.position.z = -RIDE; ground.receiveShadow = true; scene.add(ground);
+const grid = new THREE.GridHelper(60, 60, 0x4a4236, 0x6e6352);
+grid.rotation.x = Math.PI / 2; grid.position.z = -RIDE + 0.002; scene.add(grid);
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize); resize();
+
+const VIEWS = {
+  front34: [[5.0, 4.2, 1.7], [0, 0, -0.15], 40],
+  rear34:  [[-5.0, -4.2, 1.7], [0, 0, -0.15], 40],
+  side:    [[0, -8.5, 0.0], [0, 0, -0.05], 32],
+  sideL:   [[0, 8.5, 0.0], [0, 0, -0.05], 32],
+  front:   [[9, 0, 0.1], [0, 0, -0.05], 22],
+  rear:    [[-9, 0, 0.1], [0, 0, -0.05], 22],
+  top:     [[0.01, 0, 9], [0, 0, 0], 32],
+  wheel:   [[2.9, 2.3, 0.15], [1.2, 0.79, -0.25], 30],     // front-left wheel close-up
+  wheelr:  [[3.0, -2.6, 0.2], [1.2, -0.79, -0.25], 30],    // front-right wheel close-up
+  low:     [[5.5, -3.2, -0.35], [0, 0, -0.1], 36],
+  wide:    [[11, 10, 5], [0, 0, -0.3], 42],
+};
+let [cp, ct, fov] = VIEWS[view] || VIEWS.front34;
+if (Q.has("cam")) { cp = Q.get("cam").split(",").map(Number); ct = (Q.get("look") || "0,0,0").split(",").map(Number); fov = num("fov", 30); }
+if (Math.abs(cp[0] - ct[0]) < 0.1 && Math.abs(cp[1] - ct[1]) < 0.1) camera.up.set(1, 0, 0);   // straight down: front at the top
+camera.position.set(...cp); camera.lookAt(...ct); camera.fov = fov; camera.updateProjectionMatrix();
+
+const COLORS = ["#ff2d55", "#2d8cff", "#ffd23f"];
+const nCars = Math.max(1, Math.min(3, num("cars", 3) | 0));
+const cars = [];
+let tris = 0;
+
+try {
+  const t0 = performance.now();
+  await loadRallyCar(Q.get("model") || "/rally/models/rally_car.glb");
+  const loadMs = performance.now() - t0;
+  for (let i = 0; i < nCars; i++) {
+    const m = makeModelCar(COLORS[i]);
+    // car 0 at the origin; the others parked beside it (left/right) for colour checks
+    m.group.position.set(i === 0 ? 0 : -0.6, i === 0 ? 0 : (i === 1 ? 3.4 : -3.4), 0);
+    if (i > 0) m.group.rotation.z = i === 1 ? 0.35 : -0.35;
+    scene.add(m.group);
+    cars.push(m);
+  }
+  cars[0].group.traverse((o) => { if (o.isMesh) tris += o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3; });
+  if (Q.get("ref") === "1") addReference(cars[0].group);
+  hud.textContent = `rally_car.glb loaded in ${loadMs.toFixed(0)} ms\n${tris} triangles per car, ${nCars} cars\nview=${view}${freezeT != null ? " t=" + freezeT : ""}`;
+} catch (e) { fail(e.stack || e); }
+
+// physics reference: tyres of radius 0.32 at the physics hubs (x +1.2/-1.32, y +-0.78), drawn at the same height
+// the game puts the model wheels, plus the physics collision box (length 4.1, width 1.85, height 1.40)
+function addReference(g) {
+  const mat = new THREE.MeshBasicMaterial({ color: 0x00ff66, wireframe: true });
+  g.userData.ref = [];
+  for (const [x, y] of [[1.2, 0.78], [1.2, -0.78], [-1.32, 0.78], [-1.32, -0.78]]) {
+    const c = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.02, 32), mat);
+    c.position.set(x, y, -0.3); g.add(c); g.userData.ref.push(c);
+  }
+  const bot = -(RIDE - 0.08);
+  const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(4.1, 1.85, 1.40)), new THREE.LineBasicMaterial({ color: 0xff00ff }));
+  box.position.set(0, 0, bot + 0.70); g.add(box);
+}
+
+let last = performance.now(), simT = 0, frames = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  simT += dt;
+  const t = freezeT != null ? freezeT : simT;
+  cars.forEach((m, i) => {
+    const ph = i * 1.7;
+    const v = 8;
+    m.spin = freezeT != null ? (t * v / 0.32) % (Math.PI * 2) : (m.spin + v * dt / 0.32) % (Math.PI * 2);
+    const st = Q.has("steer") ? num("steer", 0) : 0.5 * Math.sin(0.9 * t + ph);
+    for (let k = 0; k < 4; k++) {
+      const w = m.wheels[k];
+      const c = Q.has("c") ? num("c", 0.1) : 0.12 + 0.10 * Math.sin(2.1 * t + k * 1.3 + ph);   // 0.02 .. 0.22
+      w.position.z = -0.06 - (0.30 - c);                // exactly the game's formula
+      w.rotation.z = k < 2 ? st : 0;
+      w.children[0].rotation.y = m.spin;
+      if (i === 0 && m.group.userData.ref) {
+        const r = m.group.userData.ref[k];
+        r.position.z = w.position.z; r.rotation.z = w.rotation.z;
+      }
+    }
+    const brk = Q.has("brake") ? num("brake", 0) : (Math.floor(t + ph) % 2 === 0 ? 1 : 0);
+    m.brake.material.emissiveIntensity = brk > 0.05 ? 2.5 : 0.25;
+    m.group.children[0].material.opacity = Q.get("fade") === "1" && i === 0 ? 0.55 : 1;
+  });
+  renderer.render(scene, camera);
+  if (++frames === 30 && !errors.length) document.title = "READY";
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

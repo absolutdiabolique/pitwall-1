@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%23090b0f%22/%3E%3Cpath d=%22M9 24 13 8h8l-4 16z%22 fill=%22%23ff9f0a%22/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PITWALL Rally · bot rallying</title>
+<meta name="description" content="PITWALL Rally: write a Python bot and send it flat out through forests, over jumps and across gravel, snow and tarmac, against the clock.">
+<meta name="theme-color" content="#090b0f">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/components.css">
+<link rel="stylesheet" href="/css/app.css">
+<link rel="stylesheet" href="/rally/rally.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body data-route="live">
+<div id="stage"><canvas id="gl"></canvas></div>
+
+<!-- the same top bar as the Grand Prix: wordmark, site nav, the event state, your account -->
+<header class="topbar" id="topbar">
+  <a class="wordmark" href="/" aria-label="PITWALL home" data-external>PIT<b>WALL</b></a>
+  <nav class="topbar__nav" aria-label="Site"><div class="pills" id="nav"></div></nav>
+  <div class="topbar__sp"></div>
+  <div class="topbar__race glass" id="racebar" hidden></div>
+  <div class="topbar__acct" id="acct"></div>
+</header>
+
+<div id="view">
+  <div class="bc">
+    <div class="bc__scrim"></div>
+    <div class="bc__tower glass" id="tower"></div>
+    <div class="bc__top"><div class="bc__pillslot" id="pill"></div><div class="bc__banner" id="banner"></div></div>
+    <div class="bc__center" id="center"></div>
+    <a class="bc__odds glass" id="odds" href="#results" aria-label="Rally standings: open the results"></a>
+    <div class="bc__notes glass" id="notes" hidden></div>
+    <div class="bc__map glass" id="mapbox" hidden><canvas id="minimap" width="400" height="400"></canvas></div>
+    <div class="bc__card glass" id="card" hidden></div>
+    <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera">
+      <button class="bc__lock" data-lock hidden></button>
+      <button data-cam="chase" aria-pressed="true" title="Chase (C)">Chase</button>
+      <button data-cam="bonnet" title="Bonnet">Bonnet</button>
+      <button data-cam="heli" title="Helicopter">Heli</button>
+      <button data-cam="trackside" title="Trackside">TV</button>
+      <button data-cam="orbit" title="Free orbit (drag)">Orbit</button>
+    </div>
+    <div class="bc__credit">C cameras · [ ] change car · L lock · F follow the action</div>
+  </div>
+</div>
+
+<div class="boot" id="boot"><div class="boot__in"><div class="wordmark">PIT<b>WALL</b> <span class="chip rally-chip">RALLY</span></div><p id="bootmsg">Connecting to the rally…</p></div></div>
+<script src="/config.js"></script>
+<script type="module" src="/rally/rally.js"></script>
+</body>
+</html>
