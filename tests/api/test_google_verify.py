@@ -84,7 +84,7 @@ def admin_post(base, path, body):
 
 def test_google_signup_login_and_one_account_each(server):
     base, _ = server
-    assert get(base, "/api/auth/config") == {"google_client_id": CLIENT, "google_signup_only": True}
+    assert get(base, "/api/auth/config") == {"google_client_id": CLIENT, "google_signup_only": True, "verify_by": "2026-12-18T15:42:00Z"}
     code, r = post(base, "/api/signup", {"user": "pwonly", "password": "correct horse 42"})
     assert code == 403 and "Google" in r["error"]                       # password-only sign-ups are closed
     code, r = post(base, "/api/signup/google", {"user": "gina", "credential": tok("111")})

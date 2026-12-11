@@ -64,6 +64,8 @@ ALWAYS_TRUSTED = {"drdre"}   # Siddhartha's call (Dec 11 2026): a real player, v
 GOOGLE_CLIENT_ID = os.environ.get("PITWALL_GOOGLE_CLIENT_ID", "").strip()
 # With Google on, new accounts must sign up with Google (no more free password-only alts). 0 keeps password sign-ups.
 GOOGLE_SIGNUP_ONLY = os.environ.get("PITWALL_GOOGLE_SIGNUP_ONLY", "1") != "0"
+# Everyone must verify by this time (UTC ISO); the site shows unverified players a banner with it. Empty: no banner.
+VERIFY_BY = os.environ.get("PITWALL_VERIFY_BY", "2026-12-18T15:42:00Z")   # Siddhartha, Dec 11: "before next week same time"
 GOOGLE_TOKENINFO = os.environ.get("PITWALL_GOOGLE_TOKENINFO", "https://oauth2.googleapis.com/tokeninfo")   # tests point it at a fake
 REPLAY_DIR = os.path.join(DATA_DIR, "replay")      # full race recording: telemetry frames, events, cars, track
 SCRIPT_ARCHIVE = os.path.join(DATA_DIR, "scripts")  # every version of every uploaded bot script
@@ -3774,7 +3776,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, snap)
         if path == "/api/auth/config":   # what the log-in box offers
             return self._send(200, {"google_client_id": GOOGLE_CLIENT_ID or None,
-                                    "google_signup_only": bool(GOOGLE_CLIENT_ID and GOOGLE_SIGNUP_ONLY)})
+                                    "google_signup_only": bool(GOOGLE_CLIENT_ID and GOOGLE_SIGNUP_ONLY),
+                                    "verify_by": VERIFY_BY if GOOGLE_CLIENT_ID and VERIFY_BY else None})
         if path == "/api/template":
             with open(TEMPLATE_FILE) as f:
                 return self._send(200, {"code": f.read()})

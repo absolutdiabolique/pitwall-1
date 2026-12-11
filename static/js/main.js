@@ -1,5 +1,5 @@
 // PITWALL client entry: top bar, routes, live feed, accounts.
-import { S, on, phase, serverNow, myCars } from "./store.js";
+import { S, on, phase, serverNow, myCars, local } from "./store.js";
 import { start, api } from "./net.js";
 import { route, startRouter, navigate } from "./router.js";
 import { refreshMe, openLogin, openScript, openSetup, openLivery, openPractice, openVerify, logout } from "./ui/account.js";
@@ -133,7 +133,29 @@ on("state", () => { if (S.auth.user && !acct._colored && myCars().length) { acct
 // ---------------------------------------------------------------- boot
 paintAcct();
 startRouter(document.getElementById("view"));
-start().then(refreshMe).then(() => authConfig()).then((c) => { googleOn = !!c.google_client_id; paintAcct(); });
+start().then(refreshMe).then(() => authConfig()).then((c) => { googleOn = !!c.google_client_id; verifyBy = c.verify_by || null; paintAcct(); paintVerify(); });
+
+// "verify by" banner: logged-in players who haven't linked Google yet (the site's deadline comes from the server)
+let verifyBy = null;
+const vb = document.createElement("div");
+vb.className = "verify-strip glass"; vb.hidden = true; vb.setAttribute("role", "status");
+document.body.append(vb);
+function paintVerify() {
+  const snoozed = Number(local.get("pw_verify_snooze") || 0) > Date.now();
+  const show = !!(googleOn && verifyBy && S.auth.user && !S.auth.verified && !snoozed);
+  vb.hidden = !show;
+  if (!show) return;
+  const d = new Date(verifyBy);
+  const when = d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const left = Math.max(0, Math.ceil((d - Date.now()) / 86400000));
+  vb.innerHTML = `<span><b>Verify your account with Google by ${esc(when)}</b> <span class="muted">(${left === 0 ? "today" : left === 1 ? "1 day left" : left + " days left"}). One Google account per player.</span></span>
+    <button class="btn btn--primary btn--sm" data-v>Verify now</button><button class="btn btn--ghost btn--sm" data-x aria-label="Hide for today">✕</button>`;
+}
+vb.addEventListener("click", (e) => {
+  if (e.target.closest("[data-v]")) return openVerify();
+  if (e.target.closest("[data-x]")) { local.set("pw_verify_snooze", String(Date.now() + 12 * 3600e3)); paintVerify(); }
+});
+on("auth", paintVerify);
 if (new URLSearchParams(location.search).has("signup")) { history.replaceState(null, "", location.pathname); openLogin(true); }
 if (location.pathname === "/rules/" ) navigate("/rules", { replace: true });
 if (location.pathname === "/bets") navigate("/markets", { replace: true });
