@@ -56,6 +56,7 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,15}$")
 RESERVED_NAMES = {"admin", "root", "pitwall", "system", "bot", "bots", "api", "null", "none", "undefined"}
 MIN_SPEED, MAX_SPEED = 0.1, 50.0   # admin sim-speed range
 SLOTS_FILE = os.path.join(DATA_DIR, "slots.json")   # each car's permanent (random) pit box
+BANNED_FILE = os.path.join(DATA_DIR, "banned.json")   # names removed by race control (alts): can't be signed up again
 REPLAY_DIR = os.path.join(DATA_DIR, "replay")      # full race recording: telemetry frames, events, cars, track
 SCRIPT_ARCHIVE = os.path.join(DATA_DIR, "scripts")  # every version of every uploaded bot script
 LIVE_FILE = os.path.join(DATA_DIR, "live.json")   # car positions, so a restart resumes mid-race
@@ -2681,6 +2682,9 @@ def kick_player(user):
     with ACC_LOCK:
         ACCOUNTS.pop(user, None)
         save_json(ACCOUNTS_FILE, ACCOUNTS)
+        banned = load_json(BANNED_FILE, [])
+        if user not in banned:
+            save_json(BANNED_FILE, banned + [user])   # a removed name can't simply be signed up again
     with SESS_LOCK:
         for k in [k for k, v in SESSIONS.items() if v == user]:
             SESSIONS.pop(k)
@@ -3984,6 +3988,8 @@ class Handler(BaseHTTPRequestHandler):
             pw = str(data.get("password", ""))
             ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
             now = time.time()
+            if user in set(load_json(BANNED_FILE, [])):
+                return self._send(403, {"error": "that username isn't available"})
             recent = [t for t in SIGNUPS.get(ip, []) if now - t < 3600]
             if len(recent) >= 5:
                 return self._send(429, {"error": "too many sign-ups from here, try again later"})
@@ -3999,7 +4005,8 @@ class Handler(BaseHTTPRequestHandler):
                 cap = track.max_boxes   # one pit box per team (qualifying decides who races)
                 if len(ACCOUNTS) >= cap:
                     return self._send(403, {"error": "the grid is full (%d players), ask sid" % cap})
-                ACCOUNTS[user] = {"admin": False, "color": None, "salt": salt, "hash": h, "created": round(now)}
+                ACCOUNTS[user] = {"admin": False, "color": None, "salt": salt, "hash": h, "created": round(now),
+                                 "ip": ANALYTICS.ip_hash(ip)}   # salted, like the analytics: for spotting alts
                 save_json(ACCOUNTS_FILE, ACCOUNTS)
             SIGNUPS[ip] = recent + [now]
             event("info", "%s signed up" % user)

@@ -342,3 +342,11 @@ def test_site_analytics_intake(server):
     with pytest.raises(urllib.error.HTTPError):
         get(base, "/api/admin/analytics")                         # no export token: nothing to see
 
+
+
+def test_removed_names_cant_sign_up_again(server):
+    base, tmp = server
+    with open(os.path.join(tmp, "banned.json"), "w") as f:
+        json.dump(["oldalt"], f)
+    code, r = post(base, "/api/signup", {"user": "oldalt", "password": "correct horse 42"})
+    assert code == 403 and "isn't available" in r["error"]
