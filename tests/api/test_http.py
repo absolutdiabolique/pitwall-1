@@ -320,7 +320,7 @@ def test_wallet_transfer_api(server):
     code, r = post(base, "/api/wallet/transfer", {"to": "nobody", "coins": 10}, a["token"])
     assert code == 404
     code, r = post(base, "/api/wallet/transfer", {"to": "trader", "coins": 250}, a["token"])
-    assert code == 200 and r["wallet"]["cash"] == 9750 and r["transfer"]["to"] == "trader"   # signed up in test_markets_api (sign-ups are rate-limited)
+    assert code == 403 and "days old" in r["error"]   # a brand-new account can't send (anti-alt); trader signed up in test_markets_api
 
 
 def test_site_analytics_intake(server):

@@ -246,7 +246,8 @@ export async function mount(el) {
   // ---------------------------------------------------------------- send coins
   const send = () => `<div class="mk-maker mk-send"><div class="row"><input class="input" placeholder="player" autocomplete="off" data-send-to>
       <input class="input" type="number" min="1" step="1" placeholder="coins" data-send-coins></div>
-    <button class="btn btn--sm btn--block" data-a="send">Send</button></div>`;
+    <button class="btn btn--sm btn--block" data-a="send">Send</button>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">Up to 2,000 coins a day. Accounts can send once they're 3 days old, and not after a reset this season.</p></div>`;
 
   async function sendCoins() {
     const to = (main.querySelector("[data-send-to]") || {}).value?.trim().toLowerCase();

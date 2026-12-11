@@ -4096,7 +4096,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/wallet/transfer":   # {to, coins}: send market coins to another player
             try:
                 with MARKETS.lock:
-                    rec = MARKETS.transfer(user, data.get("to"), data.get("coins"), users=set(ACCOUNTS))
+                    rec = MARKETS.transfer(user, data.get("to"), data.get("coins"), users=set(ACCOUNTS),
+                                          since=(ACCOUNTS.get(user) or {}).get("created"))
             except MKE.TradeError as e:
                 return self._send(e.status, {"error": str(e)})
             return self._send(200, {"ok": True, "transfer": rec, "wallet": MARKETS.portfolio(user)})
