@@ -13,6 +13,8 @@ import { teamColor } from "./pages/common.js";
 import { act } from "../track.js";
 import { attachSound, toggleSound, onSound, soundState, setSoundView } from "../sound/index.js";
 import { paintSoundBtn, toggleSoundPanel, closeSoundPanel } from "../sound/panel.js";
+import { onGraphics } from "../graphics.js";
+import { paintGfxBtn, toggleGfxPanel, closeGfxPanel } from "./gfxpanel.js";
 
 const MOBILE = matchMedia("(max-width: 760px)");
 const CAMS = [["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["cockpit", "Onboard"], ["heli", "Heli"], ["map", "Map"]];
@@ -62,7 +64,7 @@ export async function mount(el) {
     <div class="bc__center" id="center"></div>
     <div class="bc__battle glass" id="battle" hidden></div>
     <div class="bc__card glass" id="card" hidden></div>
-    <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera"><button class="bc__lock" data-lock hidden></button>${CAMS.map(([k, n]) => `<button data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}<button class="bc__q" data-q></button><button class="bc__snd" data-snd aria-haspopup="dialog" aria-expanded="false"></button></div>
+    <div class="bc__cam glass pills" id="cam" role="group" aria-label="Camera"><button class="bc__lock" data-lock hidden></button>${CAMS.map(([k, n]) => `<button data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}<button class="bc__q" data-q></button><button class="bc__snd" data-snd aria-haspopup="dialog" aria-expanded="false"></button><button class="bc__gfx" data-gfx aria-haspopup="dialog" aria-expanded="false"></button></div>
     <div class="bc__credit">Car: “F1 NOVA”, built for Pitwall by a friend of the grid · press X to see inside</div>
     <div class="bc__mtop glass" id="mtop"></div>
     <a class="bc__odds glass" id="odds" href="/markets" aria-label="Win chances: open the markets"></a>
@@ -74,7 +76,8 @@ export async function mount(el) {
   const camBar = $("cam");
   camBar.addEventListener("click", (e) => {
     if (e.target.closest("[data-lock]")) return toggleLock();
-    if (e.target.closest("[data-snd]")) return toggleSoundPanel(sndBtn, el);
+    if (e.target.closest("[data-snd]")) { closeGfxPanel(); return toggleSoundPanel(sndBtn, el); }
+    if (e.target.closest("[data-gfx]")) { closeSoundPanel(); return toggleGfxPanel(gfxBtn, el); }
     if (e.target.closest("[data-q]")) return cycleQuality();
     const b = e.target.closest("[data-cam]"); if (b) setCamMode(b.dataset.cam, true);
   });
@@ -97,6 +100,10 @@ export async function mount(el) {
   const detachSound = attachSound(v3);
   subs.push(onSound(tellFeed));   // engines and effects need the scene detail even on the map
   paintSoundBtn(sndBtn);
+  // graphics settings (js/graphics.js): resolution, shadows, ambient occlusion, bloom - independent of stream quality
+  const gfxBtn = camBar.querySelector("[data-gfx]");
+  subs.push(onGraphics(() => { paintGfxBtn(gfxBtn); paintMobileTop(); }));
+  paintGfxBtn(gfxBtn);
   // camera lock: picking a car locks onto it (the director varies the shot but never leaves it); one click unlocks,
   // or locks onto whatever car is on screen
   const lockBtn = camBar.querySelector("[data-lock]");
@@ -522,7 +529,8 @@ export async function mount(el) {
     if (e.target.closest("[data-lock]")) { toggleLock(); paintMobileTop(); }
     if (e.target.closest("[data-q]")) cycleQuality();
     if (e.target.closest("[data-view]") && !loading3d) setCamMode(cam === "map" ? last3d : "map", true);
-    const sb = e.target.closest("[data-snd]"); if (sb) toggleSoundPanel(sb, el);
+    const sb = e.target.closest("[data-snd]"); if (sb) { closeGfxPanel(); toggleSoundPanel(sb, el); }
+    const gb = e.target.closest("[data-gfx]"); if (gb) { closeSoundPanel(); toggleGfxPanel(gb, el); }
   });
   function paintMobileTop() {
     const s = S.latest;
@@ -530,13 +538,15 @@ export async function mount(el) {
     const lapTxt = PR ? "Practice" : RB && !(s.race && s.race.lap) ? "Race B" : s.race && s.race.lap ? `L${s.race.lap}<span class="muted">/${s.race.laps_total || 50}</span>` : esc(cap(phase(s)));
     const lk = S.locked != null ? `<button class="bc__mlock" data-lock aria-label="Unlock the camera">${lockHTML(true)}</button>` : "";
     const snd = `<button class="bc__msnd" data-snd aria-haspopup="dialog"></button>`;   // painted in place: re-rendering it mid-tap would eat the tap
+    const gfx = `<button class="bc__msnd" data-gfx aria-haspopup="dialog"></button>`;
     const q = `<button class="bc__mq" data-q></button>`;
     // phones have no camera bar: this flips between the 2D map (the lightest feed) and the 3D broadcast
     const vw = no3d ? "" : `<button class="bc__mq" data-view aria-label="${cam === "map" ? "Show the 3D broadcast" : "Show the 2D map"}">${loading3d ? "3D…" : cam === "map" ? "3D" : "Map"}</button>`;
-    const html = `<span>${lapTxt}</span><span class="flag${s.sc && s.sc.on ? " flag--sc" : ""}"></span><span class="muted">${s.weather && s.weather.rain > 0.1 ? "Rain" : "Dry"}</span>${lk}${vw}${q}${snd}`;
+    const html = `<span>${lapTxt}</span><span class="flag${s.sc && s.sc.on ? " flag--sc" : ""}"></span><span class="muted">${s.weather && s.weather.rain > 0.1 ? "Rain" : "Dry"}</span>${lk}${vw}${q}${snd}${gfx}`;
     if (mtop._h !== html) { mtop.innerHTML = html; mtop._h = html; }
     paintSoundBtn(mtop.querySelector("[data-snd]"));
     paintQuality(mtop.querySelector("[data-q]"));
+    paintGfxBtn(mtop.querySelector("[data-gfx]"));
   }
 
   // ---------------------------------------------------------------- win chance: the market's price (set by the traders)
@@ -595,7 +605,7 @@ export async function mount(el) {
     setView("none");   // no cars on screen: the feed drops to the standings
     release(); subs.forEach((f) => f()); clearInterval(iv); clearInterval(mkIv); clearInterval(slowIv); banners.clear();
     window.removeEventListener("keydown", onKey);
-    detachSound(); closeSoundPanel();
+    detachSound(); closeSoundPanel(); closeGfxPanel();
     if (v3) v3.set3d(false);
     setMap(false);
     document.getElementById("stage").hidden = true;
