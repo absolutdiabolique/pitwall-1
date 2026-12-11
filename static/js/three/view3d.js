@@ -1667,7 +1667,7 @@ function applyQuality() {
   }
   if (v3.smaa) v3.smaa.enabled = gfxPreset().smaa;
 }
-// sun shadow map size from the quality preset (Potato/Low 1024 up to Ultra 8192); phones get half, at most 2048
+// sun shadow map size from the quality preset (Potato/Low 1024, Medium 2048, High and Photo 4096, Ultra 8192); phones get half, at most 2048
 function shadowSize() { const r = gfxPreset().shadowRes; return MOBILE ? Math.min(2048, r / 2) : r; }
 on("quality", applyQuality);
 onGraphics(applyQuality);

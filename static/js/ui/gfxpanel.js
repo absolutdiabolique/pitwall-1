@@ -1,4 +1,4 @@
-// The graphics settings button and its panel: a quality preset slider (Potato, Low, Medium, Ultra, Photo), then
+// The graphics settings button and its panel: a quality preset slider (Potato, Low, Medium, High, Ultra, Photo), then
 // resolution, shadows, ambient occlusion and bloom on top of it (js/graphics.js), independent of the Auto/High/Low stream-quality button beside it (js/quality.js controls what the
 // feed itself sends; this only controls how the 3D view draws it). Used by js/ui/broadcast.js (camera bar).
 import { prefs, setGraphicsPref, resetGraphics, onGraphics, PRESETS, preset, setPreset, customised } from "../graphics.js";
