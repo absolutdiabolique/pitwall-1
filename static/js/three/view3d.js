@@ -1028,7 +1028,7 @@ function syncCars(cars, dt) {
     const isSel = c.id === S.selected;
     if (m.lodMeshes) {   // level of detail by how big the car is on screen; the followed car is always full detail up close
       const k = camera.position.distanceTo(m.g.position) * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-      // Low quality and phones skip the 265 k model but keep the rigged mid model, so wheels, steering and DRS still move
+      // Phones skip the 265 k model but keep the rigged mid model, so wheels, steering and DRS still move
       novaLod(m, k, isSel && k < 20, isSel && curShot() === "cockpit", v3.low || MOBILE ? 1 : 0);   // no helmet in the onboard camera's face
       poseNova(m, c, dt);
       m.xrayK = Math.max(0, Math.min(1, (m.xrayK || 0) + (isSel && v3.xray ? dt : -dt) * 2.5));
@@ -1651,13 +1651,14 @@ function govern(dt, now) {
   else if (now - gov.at > 1500) gov.at = now - 1000;
 }
 v3.gov = gov;
-// Low quality (a bad connection, or the viewer's choice; js/quality.js): a lighter picture. Lower resolution, no
-// shadow map, ambient occlusion, bloom or speed blur, the low-poly car at every distance, one pit crew drawn.
-// The graphics settings panel (js/graphics.js) layers manual overrides on top: a resolution scale rescales the
-// governor's own min/max before the bases above are touched, so it still won't exceed what Low allows, and
-// shadows/AO/bloom can each be forced off regardless of tier.
+// v3.low is the old lighter-picture tier: lower resolution, no shadow map, ambient occlusion, bloom or speed blur, the
+// low-poly car at every distance, one pit crew drawn. Stream quality (js/quality.js) is about the feed and no longer
+// sets it: a slow connection says nothing about the GPU, and the frame-time governor above already backs the
+// resolution and AO off on a slow machine. How the picture is drawn is the graphics settings panel's job
+// (js/graphics.js): a preset and its resolution scale rescale the governor's own min/max, and shadows/AO/bloom can
+// each be forced off. Nothing sets v3.low now.
 function applyQuality() {
-  v3.low = S.quality === "low";
+  v3.low = false;
   if (gov.preset !== gfx.preset) { gov.preset = gfx.preset; gov.aoOff = false; }   // a newly picked preset gets its AO back; the governor may drop it again
   const base = v3.low ? gov.lo : gov.hi, scale = Math.max(0.5, Math.min(1.5, gfx.resolution));
   gov.max = base.max * scale; gov.min = Math.min(gov.max, base.min * scale);
@@ -1677,7 +1678,6 @@ function applyQuality() {
 }
 // sun shadow map size from the quality preset (Potato/Low 1024, Medium 2048, High and Photo 4096, Ultra 8192); phones get half, at most 2048
 function shadowSize() { const r = gfxPreset().shadowRes; return MOBILE ? Math.min(2048, r / 2) : r; }
-on("quality", applyQuality);
 onGraphics(applyQuality);
 // Photo builds different ground materials, trees and grass, so moving into or out of it reloads the page
 // (a ?photo= in the URL overrides the preset, so it never reloads then)

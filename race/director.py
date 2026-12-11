@@ -359,6 +359,12 @@ class Director:
         for owner, path in list(self.pending.items()):
             self.pending.pop(owner)
             sim.add_team(owner, path)
+        bench = getattr(S, "bench_sweep", None)   # accounts not verified by the deadline sit this one out (server.py)
+        if bench is not None:
+            try:
+                bench()
+            except Exception:
+                S.traceback.print_exc()
         with sim.lock:
             self.phase = "quali"
             self.t_phase = sim.clock()

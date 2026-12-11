@@ -3,13 +3,14 @@ import { S, emit, local, myCars } from "../store.js";
 import { api } from "../net.js";
 import { modal, toast, toastErr, teamStyle } from "./components.js";
 import { esc } from "../fmt.js";
+import { authConfig, googleButton } from "./google.js";
 
 export async function refreshMe() {
   if (!S.auth.token) { S.auth.user = null; S.auth.admin = false; return emit("auth", S.auth); }
   try {
     const me = await api("/api/me");
     if (!me.user) { S.auth.token = null; local.set("pw_token", null); }
-    S.auth.user = me.user || null; S.auth.admin = !!me.admin;
+    S.auth.user = me.user || null; S.auth.admin = !!me.admin; S.auth.verified = !!me.verified; S.auth.benched = !!me.benched;
   } catch { /* offline: keep the token */ }
   emit("auth", S.auth);
 }
@@ -22,18 +23,27 @@ setInterval(async () => {   // your bot's print() output and errors, while you'r
 export function openLogin(signup = false) {
   const m = modal(`<form class="acct" novalidate>
     <div class="modal__h"><h2></h2></div>
+    <div data-gwrap hidden><div class="gsi" data-g style="display:flex;justify-content:center;min-height:44px"></div>
+      <p class="muted" data-gnote style="margin:6px 0 0;font-size:13px;text-align:center"></p>
+      <p class="muted" data-gor style="margin:10px 0 0;font-size:12px;text-align:center">or with your username and password</p></div>
     <label class="field">Username<input class="input" name="user" autocomplete="username" spellcheck="false" autocapitalize="off" maxlength="16" required></label>
-    <label class="field">Password<input class="input" name="pass" type="password" required></label>
-    <label class="field" data-su>Confirm password<input class="input" name="pass2" type="password" autocomplete="new-password"></label>
-    <p class="muted" data-su style="margin:0;font-size:13px">3–16 letters, numbers or _ · password 8+ characters. You get 2 cars, both driven by the script you upload.</p>
+    <label class="field" data-pw>Password<input class="input" name="pass" type="password" required></label>
+    <label class="field" data-su data-pw>Confirm password<input class="input" name="pass2" type="password" autocomplete="new-password"></label>
+    <p class="muted" data-su style="margin:0;font-size:13px">3–16 letters, numbers or _<span data-pw> · password 8+ characters</span>. You get 2 cars, both driven by the script you upload.</p>
     <p class="err" hidden></p>
     <div class="modal__actions"><button type="button" class="btn btn--ghost" data-close>Cancel</button><button type="submit" class="btn btn--primary"></button></div>
     <p class="muted" style="margin:0;font-size:13px"><span data-sw></span> <a href="#" data-toggle></a></p></form>`, { label: "Log in" });
   const f = m.el.querySelector("form");
+  let gOn = false, gOnly = false, cred = null;   // Google sign-in on; sign-ups Google-only; a credential waiting for a username
   const set = (on) => {
     signup = on;
     f.querySelector("h2").textContent = on ? "Create an account" : "Log in";
     f.querySelectorAll("[data-su]").forEach((x) => { x.hidden = !on; });
+    const noPw = on && (gOnly || cred);   // a Google sign-up has no password
+    f.querySelectorAll("[data-pw]").forEach((x) => { x.hidden = noPw || (x.hasAttribute("data-su") && !on); });
+    f.querySelector("[data-gor]").hidden = !!noPw;
+    f.querySelector("[data-gnote]").textContent = cred ? "Google account picked. Choose your username and press Sign up."
+      : on && gOnly ? "Pick a username, then continue with Google. One account per person." : on ? "Signing up with Google verifies your account." : "";
     f.querySelector('[type="submit"]').textContent = on ? "Sign up" : "Log in";
     f.pass.autocomplete = on ? "new-password" : "current-password";
     f.querySelector("[data-sw]").textContent = on ? "Have an account?" : "New here?";
@@ -41,25 +51,70 @@ export function openLogin(signup = false) {
   };
   set(signup);
   f.user.focus();
+  const done = (j) => {
+    S.auth = { token: j.token, user: j.user, admin: !!j.admin, verified: !!j.verified };
+    local.set("pw_token", j.token);
+    m.close(); emit("auth", S.auth);
+    toast(myCars().length ? `Welcome back, ${j.user}` : `Logged in as ${j.user}. Open My script and deploy to put your cars on track.`);
+  };
+  const showErr = (x) => { const err = f.querySelector(".err"); err.hidden = false; err.textContent = x.message || String(x); };
+  const googleSignup = async () => {
+    if (!f.user.value.trim()) { set(true); f.user.focus(); return showErr(new Error("Pick a username for your new account, then press Sign up")); }
+    done(await api("/api/signup/google", { user: f.user.value, credential: cred }));
+  };
+  authConfig().then(async (c) => {
+    gOnly = !!c.google_signup_only;
+    gOn = await googleButton(f.querySelector("[data-g]"), async (credential) => {
+      f.querySelector(".err").hidden = true;
+      try {
+        if (signup) { cred = credential; set(true); return await googleSignup(); }
+        try { return done(await api("/api/login/google", { credential })); }
+        catch (x) {
+          if (!(x.status === 404 || /no Pitwall account/.test(x.message))) throw x;
+          cred = credential; set(true); f.user.focus();   // a new player: same Google pick, now choose a name
+        }
+      } catch (x) { showErr(x); }
+    }, "continue_with").catch((x) => { showErr(x); return false; });
+    f.querySelector("[data-gwrap]").hidden = !gOn;
+    set(signup);
+  });
   f.querySelector("[data-close]").addEventListener("click", m.close);
   f.querySelector("[data-toggle]").addEventListener("click", (e) => { e.preventDefault(); set(!signup); });
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = f.querySelector(".err");
     try {
+      if (signup && cred) return await googleSignup();
+      if (signup && gOnly) throw new Error("Press Continue with Google to finish signing up");
       if (signup && f.pass.value !== f.pass2.value) throw new Error("Passwords don't match");
-      const j = await api(signup ? "/api/signup" : "/api/login", { user: f.user.value, password: f.pass.value });
-      S.auth = { token: j.token, user: j.user, admin: !!j.admin };
-      local.set("pw_token", j.token);
-      m.close(); emit("auth", S.auth);
-      toast(myCars().length ? `Welcome back, ${j.user}` : `Logged in as ${j.user}. Open My script and deploy to put your cars on track.`);
+      done(await api(signup ? "/api/signup" : "/api/login", { user: f.user.value, password: f.pass.value }));
     } catch (x) { err.hidden = false; err.textContent = x.message; }
   });
 }
 
+/** Verify an existing account by linking a Google account (one Pitwall account per Google account). */
+export async function openVerify() {
+  if (!S.auth.user) return openLogin(false);
+  const m = modal(`<div class="acct">
+    <div class="modal__h"><h2>Verify your account</h2></div>
+    <p class="muted" style="margin:0;font-size:14px">Link a Google account to <b>${esc(S.auth.user)}</b>. Each Google account can verify one Pitwall account, which keeps alts out. Verified players can send coins and log in with Google. We keep only an anonymous id, not your email.</p>
+    <div data-g style="display:flex;justify-content:center;min-height:44px;margin:14px 0 4px"></div>
+    <p class="err" hidden></p>
+    <div class="modal__actions"><button type="button" class="btn btn--ghost" data-close>Close</button></div></div>`, { label: "Verify your account" });
+  const err = m.el.querySelector(".err");
+  m.el.querySelector("[data-close]").addEventListener("click", m.close);
+  const on = await googleButton(m.el.querySelector("[data-g]"), async (credential) => {
+    try {
+      await api("/api/my/verify/google", { credential });
+      const was = S.auth.benched; S.auth.verified = true; S.auth.benched = false; emit("auth", S.auth); m.close(); toast(was ? "Verified ✓ Your team is back from the next qualifying" : "Verified ✓ Your account is linked to Google");
+    } catch (x) { err.hidden = false; err.textContent = x.message; }
+  }).catch((x) => { err.hidden = false; err.textContent = x.message; return true; });
+  if (!on) { err.hidden = false; err.textContent = "Google sign-in isn't switched on yet."; }
+}
+
 export async function logout() {
   await api("/api/logout", {}).catch(() => {});
-  S.auth = { token: null, user: null, admin: false }; S.myStatus = null; local.set("pw_token", null);
+  S.auth = { token: null, user: null, admin: false, verified: false }; S.myStatus = null; local.set("pw_token", null);
   emit("auth", S.auth);
 }
 
