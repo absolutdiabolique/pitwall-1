@@ -19,7 +19,7 @@ import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { S, interpCars, select, emit, on } from "../store.js";
 import { liveryTexture } from "./livery.js";
-import { loadNova, novaReady, novaLodArrived, buildNova, novaLod, poseNova, setXray, NOVA } from "./nova.js";
+import { loadNova, novaReady, novaLodArrived, buildNova, novaLod, poseNova, setXray, NOVA, PAINT } from "./nova.js";
 
 const CAMS = [
   ["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["heli", "Heli"],
@@ -27,6 +27,16 @@ const CAMS = [
 ];
 const TYRE_HEX = { soft: 0xff2a2a, medium: 0xffd21f, hard: 0xf4f4f4 };
 const MOBILE = matchMedia("(max-width: 760px), (pointer: coarse)").matches;
+// ?photo=1: the photoreal look (js/three/photoreal.js). PBR ground built from procedural blade / aggregate textures
+// (grass blades around the camera, packed-aggregate asphalt, gravel), leaf-card trees with light transmission, a sky
+// environment with ground bounce, AgX tone mapping with a restrained grade, and metallic-lacquer paint. Opt-in and
+// heavier than the default view; photoreal.js isn't even fetched without it. Extra dials: ?grass=0 (no blade grass),
+// ?grassd= (blade density, 1), ?trees= (tree density, 1), ?mb=1 (camera motion blur, off by default), ?mblur= (its
+// shutter in ms, 3).
+const PQ = new URLSearchParams(location.search);
+const PHOTO = PQ.get("photo") === "1";
+const PH = PHOTO ? await import("./photoreal.js") : null;
+const pnum = (k, d) => { const v = parseFloat(PQ.get(k)); return Number.isFinite(v) ? v : d; };
 const v3 = { on: false, cam: "auto", shot: "tv", built: false, cars: new Map(), orbit: { yaw: 0.8, pitch: 0.55, dist: 40 } };
 window.v3 = v3;
 v3.setCam = (k) => setCam(k); v3.set3d = (on) => set3d(on);
@@ -184,15 +194,15 @@ function build() {
   renderer.setPixelRatio(MOBILE ? Math.min(1.25, window.devicePixelRatio || 1) : Math.min(2, Math.max(1, window.devicePixelRatio || 1)));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.66;
+  renderer.toneMapping = PHOTO ? THREE.AgXToneMapping : THREE.ACESFilmicToneMapping;   // AgX keeps saturated highlights from clipping to cartoon colours
+  renderer.toneMappingExposure = PHOTO ? 0.72 : 0.66;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(60, 1, 0.1, 9000);
   v3.camera = camera;   // the sound's listener (js/sound/index.js)
 
   // sky + sun (late afternoon), image-based lighting from the same sky
   sky = new Sky(); sky.scale.setScalar(8000);
-  const sun = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(73), THREE.MathUtils.degToRad(228));
+  const sun = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(PHOTO ? 62 : 73), THREE.MathUtils.degToRad(228));   // photo: a higher, less orange afternoon sun
   Object.assign(sky.material.uniforms, {});
   sky.material.uniforms.turbidity.value = 6.5; sky.material.uniforms.rayleigh.value = 2.4;
   sky.material.uniforms.mieCoefficient.value = 0.003; sky.material.uniforms.mieDirectionalG.value = 0.86;
@@ -227,13 +237,15 @@ function build() {
   const envScene = new THREE.Scene(); const sky2 = new Sky(); sky2.scale.setScalar(100); sky2.material.uniforms.sunPosition.value.copy(sun);
   for (const k of ["turbidity", "rayleigh", "mieCoefficient", "mieDirectionalG"]) sky2.material.uniforms[k].value = sky.material.uniforms[k].value;
   envScene.add(sky2);
+  if (PHOTO) envScene.add(PH.groundBounceMesh());   // sunlit grass bouncing light back up into every downward-facing surface
   scene.environment = pmrem.fromScene(envScene, 0, 0.1, 1000).texture;
-  const hemi = new THREE.HemisphereLight(0xa9c6ff, 0x3a4628, 0.6);
+  const hemi = new THREE.HemisphereLight(0xa9c6ff, 0x3a4628, PHOTO ? 0.3 : 0.6);
   scene.add(hemi);
-  WX.hemi = hemi;
-  sunLight = new THREE.DirectionalLight(0xffcf9a, 6.4);
-  sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(MOBILE ? 1024 : 2048, MOBILE ? 1024 : 2048);
+  WX.hemi = hemi; hemi.userData.base = hemi.intensity;
+  sunLight = new THREE.DirectionalLight(PHOTO ? 0xffe2bc : 0xffcf9a, PHOTO ? 5.2 : 6.4);
+  sunLight.castShadow = true; sunLight.userData.base = sunLight.intensity;
+  const shadowRes = MOBILE ? 1024 : PHOTO ? 4096 : 2048;   // photo: crisper contact shadows under the cars and trees
+  sunLight.shadow.mapSize.set(shadowRes, shadowRes);
   Object.assign(sunLight.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 900 });
   sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.03;
   sunLight.userData.dir = sun.clone();
@@ -259,7 +271,7 @@ function build() {
   };
 
   // ground: one huge grass plane; the shader breaks up tiling (macro colour, dry patches, mowing stripes up close)
-  const grassTex = canvasTex(512, 512, (x, w, h) => {
+  const grassTex = PHOTO ? null : canvasTex(512, 512, (x, w, h) => {
     x.fillStyle = "#56813a"; x.fillRect(0, 0, w, h);
     for (let i = 0; i < 60000; i++) {
       const g = 60 + Math.random() * 90;
@@ -267,7 +279,7 @@ function build() {
       x.fillRect(Math.random() * w, Math.random() * h, 1, 1 + Math.random() * 3);
     }
   });
-  const grassMat = worldShader(std({ map: grassTex, roughness: 0.97 }), `
+  const grassMat = PHOTO ? PH.grassMaterial() : worldShader(std({ map: grassTex, roughness: 0.97 }), `
     vec2 wp = vWP.xz;
     vec3 g = mix(texture2D(map, wp * 0.11).rgb, texture2D(map, wp * 0.017).rgb, 0.45) / max(sampledDiffuseColor.rgb, vec3(0.001));
     float dcam = length(vWP - cameraPosition);
@@ -283,7 +295,7 @@ function build() {
   // asphalt with the telemetry-baked rubber line and brake marks
   // asphalt: soft mottling + fine, low-contrast aggregate (high contrast reads as grain/shimmer at speed)
   const AS = 1024;
-  const aspTex = canvasTex(AS, AS, (x, w, h) => {
+  const aspTex = PHOTO ? null : canvasTex(AS, AS, (x, w, h) => {
     x.fillStyle = "#3e4044"; x.fillRect(0, 0, w, h);
     for (let i = 0; i < 1400; i++) {   // large soft patches
       const px = Math.random() * w, py = Math.random() * h, r = 20 + Math.random() * 70, lt = Math.random() < 0.5;
@@ -296,7 +308,7 @@ function build() {
       x.fillStyle = `rgba(${v},${v},${v + 2},0.45)`; x.fillRect(Math.random() * w | 0, Math.random() * h | 0, 1 + (Math.random() < 0.15), 1 + (Math.random() < 0.15));
     }
   });
-  const aspNrm = (() => {   // gentle bump from blurred noise (no per-texel sparkle)
+  const aspNrm = PHOTO ? null : (() => {   // gentle bump from blurred noise (no per-texel sparkle)
     const N = 256, hgt = new Float32Array(N * N);
     for (let i = 0; i < N * N; i++) hgt[i] = Math.random();
     for (let pass = 0; pass < 2; pass++) {
@@ -318,8 +330,8 @@ function build() {
   })();
   const rubTex = new THREE.TextureLoader().load("/assets/rubber.png");
   rubTex.colorSpace = THREE.NoColorSpace; rubTex.anisotropy = 8; rubTex.wrapS = THREE.RepeatWrapping;
-  const aspMat = layer(std({ map: aspTex, normalMap: aspNrm, normalScale: new THREE.Vector2(0.12, 0.12), roughness: 0.9, metalness: 0 }), 2);
-  aspMat.onBeforeCompile = (sh) => {
+  const aspMat = layer(PHOTO ? PH.asphaltMaterial(rubTex, { trackLen: L }) : std({ map: aspTex, normalMap: aspNrm, normalScale: new THREE.Vector2(0.12, 0.12), roughness: 0.9, metalness: 0 }), 2);
+  if (!PHOTO) aspMat.onBeforeCompile = (sh) => {
     sh.uniforms.rubber = { value: rubTex };
     sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 uvR; varying vec2 vUvR;")
       .replace("#include <uv_vertex>", "#include <uv_vertex>\nvUvR = uvR;");
@@ -333,7 +345,7 @@ function build() {
   const asphalt = new THREE.Mesh(strip(cl, T.s, L, hw, -hw, 0.02, 0.02, { su: 1 / 9, sv: 1 / 9, rub: true }), aspMat);
   WX.mats = [[aspMat, 0.9, 0.5, 0.55, 0.45], [grassMat, 0.97, 0.88, 0.25, 0.0]];   // [material, dry rough, wet rough, darken, extra env]
   asphalt.receiveShadow = true; scene.add(asphalt);
-  const white = layer(std({ color: 0xeeeeee, roughness: 0.6 }), 4);
+  const white = layer(PHOTO ? worldShader(std({ color: 0xdcdcd6, roughness: 0.74 }), "diffuseColor.rgb *= mix(0.74, 1.04, fbm(vWP.xz * 1.3)) * mix(0.88, 1.0, fbm(vWP.xz * 11.0));") : std({ color: 0xeeeeee, roughness: 0.6 }), 4);
   for (const sd of [1, -1]) scene.add(new THREE.Mesh(strip(cl, T.s, L, sd * (hw - 0.35), sd * (hw - 0.1), 0.026, 0.026), white));
   // start/finish + grid boxes
   {
@@ -345,7 +357,7 @@ function build() {
 
   // kerbs: red/white blocks on corners, slightly raised on the outside edge
   {
-    const pos = [], col = [], red = new THREE.Color(0xd1202b), wht = new THREE.Color(0xf3f3f3);
+    const pos = [], col = [], red = new THREE.Color(PHOTO ? 0xa92a2e : 0xd1202b), wht = new THREE.Color(PHOTO ? 0xe4e2dc : 0xf3f3f3);
     const on = new Uint8Array(n);
     for (let i = 0; i < n; i++) if (Math.abs(T.curvature[i]) > 0.0055) for (let k = -6; k <= 6; k++) on[(i + k + n) % n] = 1;
     for (const sd of [1, -1]) for (let i = 0; i < n; i++) {
@@ -360,14 +372,15 @@ function build() {
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     g.computeVertexNormals();
-    const m = new THREE.Mesh(g, layer(std({ vertexColors: true, roughness: 0.55 }), 3)); m.receiveShadow = true; scene.add(m);
+    const m = new THREE.Mesh(g, layer(PHOTO ? worldShader(std({ vertexColors: true, roughness: 0.5 }), "diffuseColor.rgb *= mix(0.74, 1.06, fbm(vWP.xz * 2.5)) * mix(0.9, 1.04, fbm(vWP.xz * 26.0));") : std({ vertexColors: true, roughness: 0.55 }), 3)); m.receiveShadow = true; scene.add(m);
   }
   // run-off: gravel on the outside of corners, a strip of tarmac everywhere so the track reads cleanly
   {
-    const tarm = layer(std({ map: aspTex, color: 0xc8c8c8, roughness: 0.95 }), 1);
-    const grav = layer(worldShader(std({ map: canvasTex(256, 256, (x, w, h) => noise(x, w, h, "#9c8c70", 1, 40000, 0.45, 2)), roughness: 1 }),
+    const tarm = layer(PHOTO ? PH.asphaltMaterial(null, { tint: 0.9 }) : std({ map: aspTex, color: 0xc8c8c8, roughness: 0.95 }), 1);
+    const grav = layer(PHOTO ? PH.gravelMaterial() : worldShader(std({ map: canvasTex(256, 256, (x, w, h) => noise(x, w, h, "#9c8c70", 1, 40000, 0.45, 2)), roughness: 1 }),
       "diffuseColor.rgb *= mix(0.8, 1.08, fbm(vWP.xz * 0.15));"), 1);
     grav.map.repeat.set(1, 1);
+    if (PHOTO) WX.mats.push([tarm, 0.9, 0.5, 0.55, 0.45]);
     for (const sd of [1, -1]) {
       scene.add(Object.assign(new THREE.Mesh(strip(cl, T.s, L, sd * (hw + kerb), sd * (hw + kerb + 2.2), 0.012, 0.012, { su: 1 / 9, sv: 1 / 9 }), tarm), { receiveShadow: true }));
       const mask = new Uint8Array(n);
@@ -381,6 +394,9 @@ function build() {
     const banner = new THREE.TextureLoader().load("/assets/banner.png");
     banner.colorSpace = THREE.SRGBColorSpace; banner.wrapS = THREE.RepeatWrapping; banner.anisotropy = 8;
     const board = std({ map: banner, roughness: 0.6, side: THREE.DoubleSide });
+    if (PHOTO) board.onBeforeCompile = (sh) => {   // seen from behind the wall the sponsor text would read mirrored
+      sh.fragmentShader = sh.fragmentShader.replace("#include <map_fragment>", "vec4 sampledDiffuseColor = texture2D(map, gl_FrontFacing ? vMapUv : vec2(-vMapUv.x, vMapUv.y)); diffuseColor *= sampledDiffuseColor;");
+    };
     const cap = std({ color: 0xc9ccd2, roughness: 0.5, metalness: 0.4 });
     const fence = std({
       map: canvasTex(64, 64, (x, w, h) => {   // fine chain-link diamonds
@@ -412,7 +428,9 @@ function build() {
     for (let i = 0; i < m; i++) pos.push(pl[i][0], 0.015, -pl[i][1], pr[i][0], 0.015, -pr[i][1]);
     for (let i = 0; i < m - 1; i++) { const a = 2 * i; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-    scene.add(Object.assign(new THREE.Mesh(g, layer(std({ color: 0x55585e, roughness: 0.9 }), 1)), { receiveShadow: true }));
+    const pitMat = PHOTO ? PH.asphaltMaterial(null, { tint: 0.95 }) : std({ color: 0x55585e, roughness: 0.9 });
+    if (PHOTO) WX.mats.push([pitMat, 0.9, 0.5, 0.55, 0.45]);
+    scene.add(Object.assign(new THREE.Mesh(g, layer(pitMat, 1)), { receiveShadow: true }));
     const bx = T.pit.boxes;
     if (bx && bx.length) {
       // garages: one pit building, every part instanced (a handful of draw calls for all boxes)
@@ -429,6 +447,7 @@ function build() {
       for (const [k, [g, mat]] of Object.entries(parts)) {
         im[k] = new THREE.InstancedMesh(g, mat, bx.length);
         im[k].castShadow = k === "shell" || k === "roof"; im[k].receiveShadow = true;
+        if (PHOTO && (k === "shell" || k === "floor")) im[k].userData.cover = true;   // blade grass stays out of the garages
       }
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0), ps = new THREE.Vector3(), col = new THREE.Color();
       const teamCols = ["#ff2d3f", "#00c2ff", "#ffd60a", "#2bd96b", "#a259ff", "#ff8a3d", "#f2f2f2"];
@@ -467,7 +486,12 @@ function build() {
   const flagSpots = [];
   {
     const seat = std({ color: 0x3b4352, roughness: 0.8 });
-    const crowdTex = canvasTex(512, 64, (x, w, h) => {
+    const photoCrowd = (x, w, h) => {   // photo: muted clothing and small heads instead of saturated confetti
+      x.fillStyle = "#383b42"; x.fillRect(0, 0, w, h);
+      const cols = ["#8a8d93", "#5d6678", "#7c4a44", "#b3a58a", "#2e3138", "#6f5b4c", "#4c6a55", "#a0654a", "#c9c6bd", "#3f4a63"];
+      for (let i = 0; i < 5200; i++) { const px = Math.random() * w, py = Math.random() * (h - 6); x.fillStyle = cols[(Math.random() * cols.length) | 0]; x.fillRect(px, py + 2, 3, 4); x.fillStyle = "#b98f74"; x.fillRect(px + 0.5, py, 2, 2); }
+    };
+    const crowdTex = canvasTex(512, 64, PHOTO ? photoCrowd : (x, w, h) => {
       x.fillStyle = "#2a2f39"; x.fillRect(0, 0, w, h);
       const cols = ["#e8e8e8", "#d23c3c", "#3c7bd2", "#f2c14e", "#2b2b2b", "#9a6b4f", "#5cc06d", "#ff8a3d"];
       for (let i = 0; i < 2600; i++) { x.fillStyle = cols[Math.floor(Math.random() * cols.length)]; x.fillRect(Math.random() * w, Math.random() * h, 2, 3); }
@@ -499,9 +523,19 @@ function build() {
       }
     }
   }
+  // photo: blade grass around the camera. Everything laid on top of the ground plane (asphalt, kerbs, runoff, gravel,
+  // pit lane, garages) is what keeps it off the road, so those meshes are handed over as the cover mask. Not on phones.
+  if (PHOTO && !MOBILE && PQ.get("grass") !== "0") {
+    const cover = [];
+    scene.updateMatrixWorld(true);
+    scene.traverse((o) => { if (o.isMesh && o !== ground && !o.userData.noAO && ([].concat(o.material).some((m) => m.polygonOffset) || o.userData.cover)) cover.push(o); });
+    v3.grass = PH.buildGrass({ scene, renderer, cover, time: TIME, density: pnum("grassd", 1), ground: grassMat });
+  }
   // trees: lumpy instanced canopies (broadleaf + conifer), split into spatial chunks so the camera AND the
-  // shadow map only draw the chunks they can see
-  {
+  // shadow map only draw the chunks they can see (photo: leaf-card broadleaf and spruce, see photoreal.js)
+  if (PHOTO) {
+    v3.trees = PH.buildTrees({ scene, span, cx, cy, W, clearOf, rnd, count: MOBILE ? 2500 : 8000, time: TIME, mobile: MOBILE, density: pnum("trees", 1) });
+  } else {
     const lump = (r, ox, oy, oz) => {
       const g = new THREE.IcosahedronGeometry(r, 1), p = g.attributes.position;
       for (let i = 0; i < p.count; i++) {
@@ -685,12 +719,14 @@ function build() {
     ao.overrideVisibility = () => { ov(); scene.traverse((o) => { if (o.isSprite || o.isPoints || o.userData.noAO) o.visible = false; }); };
     composer.addPass(ao); v3.ao = ao;
   }
-  v3.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.35, 0.4, 2.6); composer.addPass(v3.bloom);
+  v3.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), PHOTO ? 0.12 : 0.35, PHOTO ? 0.35 : 0.4, PHOTO ? 1.7 : 2.6); composer.addPass(v3.bloom);
   composer.addPass(new OutputPass());
   composer.addPass(v3.grade = new ShaderPass({   // speed blur + sun glare + grade + vignette, broadcast look
-    uniforms: { tDiffuse: { value: null }, blur: { value: 0 }, sunUv: { value: new THREE.Vector2(-9, -9) }, sunVis: { value: 0 }, aspect: { value: 1.6 } },
+    uniforms: { tDiffuse: { value: null }, blur: { value: 0 }, sunUv: { value: new THREE.Vector2(-9, -9) }, sunVis: { value: 0 }, aspect: { value: 1.6 },
+      // photo: a restrained grade - less saturation, a flatter curve, lighter vignette / split tone / glare
+      sat: { value: PHOTO ? 0.97 : 1.12 }, curve: { value: PHOTO ? 0.2 : 0.35 }, vig: { value: PHOTO ? 0.14 : 0.2 }, split: { value: PHOTO ? 0.7 : 1 }, glare: { value: PHOTO ? 0.55 : 1 } },
     vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
-    fragmentShader: `uniform sampler2D tDiffuse; uniform float blur, sunVis, aspect; uniform vec2 sunUv; varying vec2 vUv;
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float blur, sunVis, aspect, sat, curve, vig, split, glare; uniform vec2 sunUv; varying vec2 vUv;
       void main(){
         vec4 c = texture2D(tDiffuse, vUv);
         if (blur > 0.0) {   // radial motion blur toward the edges at speed (onboard/chase)
@@ -700,20 +736,61 @@ function build() {
         }
         if (sunVis > 0.0) {   // low sun: soft glare + a faint horizontal streak
           vec2 q = (vUv - sunUv) * vec2(aspect, 1.0); float r = length(q);
-          c.rgb += vec3(1.0, 0.78, 0.5) * sunVis * (0.12 * exp(-r * 10.0) + 0.025 * exp(-r * 2.5) + 0.03 * exp(-abs(q.y) * 110.0) * exp(-abs(q.x) * 3.0));
+          c.rgb += vec3(1.0, 0.78, 0.5) * sunVis * glare * (0.12 * exp(-r * 10.0) + 0.025 * exp(-r * 2.5) + 0.03 * exp(-abs(q.y) * 110.0) * exp(-abs(q.x) * 3.0));
         }
         float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-        c.rgb = mix(vec3(l), c.rgb, 1.12);                                   // a touch more colour
-        c.rgb = mix(c.rgb * vec3(0.96, 1.0, 1.05), c.rgb * vec3(1.04, 1.0, 0.95), smoothstep(0.2, 0.8, l));   // cool shadows, warm highlights
-        c.rgb = c.rgb * c.rgb * (3.0 - 2.0 * c.rgb) * 0.35 + c.rgb * 0.65;   // gentle S-curve
-        vec2 d = vUv - 0.5; c.rgb *= mix(0.8, 1.0, smoothstep(0.85, 0.3, length(d * vec2(1.0, 0.8))));
+        c.rgb = mix(vec3(l), c.rgb, sat);                                    // a touch more colour (less, in photo)
+        c.rgb = mix(c.rgb * mix(vec3(1.0), vec3(0.96, 1.0, 1.05), split), c.rgb * mix(vec3(1.0), vec3(1.04, 1.0, 0.95), split), smoothstep(0.2, 0.8, l));   // cool shadows, warm highlights
+        c.rgb = c.rgb * c.rgb * (3.0 - 2.0 * c.rgb) * curve + c.rgb * (1.0 - curve);   // gentle S-curve
+        vec2 d = vUv - 0.5; c.rgb *= mix(1.0 - vig, 1.0, smoothstep(0.85, 0.3, length(d * vec2(1.0, 0.8))));
         gl_FragColor = vec4(c.rgb, 1.0); }`,
   }));
+  if (PHOTO && PQ.get("mb") === "1") {   // camera motion blur (?mb=1): reads a depth pre-pass, see renderMotionBlur()
+    mbDepthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    mbRT = new THREE.WebGLRenderTarget(1, 1);
+    v3.mb = PH.makeMotionBlur(); v3.mb.shutter = pnum("mblur", 3) / 1000;   // shutter time; fast-shutter sports TV is ~1/250 s
+    composer.addPass(v3.mb);
+  }
   composer.addPass(new SMAAPass(1, 1));
+  if (PHOTO) Object.assign(PAINT, { clearcoatRoughness: 0.03, envMapIntensity: 1.35 });   // photo: a deep, glassy lacquer that picks up the sky
   v3.gfx = { renderer, scene, camera, composer };   // for debugging from the console
   applyQuality();
   onResize();
   loadCar();
+}
+// photo ?mb=1: an unlit depth-only render into mbRT, then the previous frame's view-projection for the blur pass to
+// reproject against. A camera cut (a jump in position or angle) is not motion, so it resets instead of smearing.
+let mbRT = null, mbDepthMat = null;
+const _vp = new THREE.Matrix4(), _mbP = new THREE.Vector3();
+function renderMotionBlur(sel, dt) {
+  const mb = v3.mb;
+  if (!mb || !mb.enabled) return;
+  const prevOverride = scene.overrideMaterial, prevBg = scene.background, prevFog = scene.fog;
+  scene.overrideMaterial = mbDepthMat; scene.background = null; scene.fog = null;
+  if (v3.grass) v3.grass.group.visible = false;
+  renderer.setRenderTarget(mbRT);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  if (v3.grass) v3.grass.group.visible = !v3.low;
+  scene.overrideMaterial = prevOverride; scene.background = prevBg; scene.fog = prevFog;
+  const u = mb.uniforms;
+  camera.updateMatrixWorld();
+  _vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const last = v3.mbLast, cut = !last || last.pos.distanceTo(camera.position) > 25 || last.quat.angleTo(camera.quaternion) > 0.4;
+  u.prevVP.value.copy(cut ? _vp : last.vp);
+  u.invVP.value.copy(_vp).invert();
+  if (!last) v3.mbLast = { pos: camera.position.clone(), quat: camera.quaternion.clone(), vp: _vp.clone() };
+  else { last.pos.copy(camera.position); last.quat.copy(camera.quaternion); last.vp.copy(_vp); }
+  u.strength.value = Math.min(1.5, mb.shutter / Math.max(0.004, dt || 0.0167));   // displacement is per frame; scale it to the shutter time
+  u.tDepth.value = mbRT.texture; u.cameraNear.value = camera.near; u.cameraFar.value = camera.far; u.jitter.value = TIME.value % 7;
+  const focusMesh = sel && v3.cars.get(sel.id), focusPos = focusMesh ? focusMesh.g.position : null;
+  u.hasCar.value = focusPos ? 1 : 0;
+  if (focusPos) {   // keep the followed car sharp: an ellipse around it, in the depth band it occupies
+    _mbP.copy(focusPos); _mbP.y += 0.6;
+    const view = _mbP.clone().applyMatrix4(camera.matrixWorldInverse), dist = Math.max(1, -view.z), ndc = _mbP.project(camera);
+    const r = 0.5 * 3.6 / (dist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    u.carUv.value.set(ndc.x * 0.5 + 0.5, ndc.y * 0.5 + 0.5); u.carR.value.set(r / camera.aspect, r); u.carDepth.value = dist;
+  }
 }
 function nearestIdx(pts, x, y) { let b = 0, bd = 1e18; for (let i = 0; i < pts.length; i++) { const d = (pts[i][0] - x) ** 2 + (pts[i][1] - y) ** 2; if (d < bd) { bd = d; b = i; } } return b; }
 function mergeGeos(geos) {
@@ -801,13 +878,15 @@ function updateWeather(dt) {
     WX.drops.material.uniforms.cam.value.copy(camera.position);
   }
   WX.cover.value = gloom;
-  if (sunLight) sunLight.intensity = 6.4 * (1 - 0.72 * gloom);
-  if (WX.hemi) { WX.hemi.intensity = 0.6 + 0.25 * gloom; WX.hemi.color.setRGB(0.66 + 0.1 * gloom, 0.78 - 0.04 * gloom, 1.0 - 0.18 * gloom); }
+  if (v3.grass) v3.grass.U.uWet.value = wt;
+  if (sunLight) sunLight.intensity = sunLight.userData.base * (1 - 0.72 * gloom);
+  if (WX.hemi) { WX.hemi.intensity = WX.hemi.userData.base + 0.25 * gloom; WX.hemi.color.setRGB(0.66 + 0.1 * gloom, 0.78 - 0.04 * gloom, 1.0 - 0.18 * gloom); }
   if (scene.fog && WX.fog0) { scene.fog.density = WX.fog0 * (1 + 3.5 * gloom); scene.fog.color.setRGB(0.765 - 0.24 * gloom, 0.824 - 0.25 * gloom, 0.878 - 0.24 * gloom); }
   for (const [m, dry, wetR, dark, env] of WX.mats) {   // wet track: darker with a soft sheen (not a mirror)
     m.roughness = dry + (wetR - dry) * wt;
-    m.color.setScalar(1 - dark * wt);
-    m.envMapIntensity = 1 + env * wt;
+    m.color.setScalar((m.userData.tint ?? 1) * (1 - dark * wt));
+    m.envMapIntensity = (m.userData.envBase ?? 1) + env * wt;
+    if (m.userData.wetU) m.userData.wetU.value = wt;
   }
   if (sky) sky.material.uniforms.turbidity.value = 6.5 + 10 * gloom;
 }
@@ -1542,6 +1621,7 @@ function onResize() {
   composer.setSize(r.width, r.height);
   composer.setPixelRatio(renderer.getPixelRatio());
   camera.aspect = r.width / Math.max(1, r.height); camera.updateProjectionMatrix();
+  if (mbRT) { const pr = renderer.getPixelRatio(); mbRT.setSize(Math.max(1, Math.round(r.width * pr)), Math.max(1, Math.round(r.height * pr))); }
 }
 window.addEventListener("resize", onResize);
 
@@ -1573,6 +1653,8 @@ function applyQuality() {
   if (sunLight) sunLight.castShadow = !v3.low;
   if (v3.ao) v3.ao.enabled = !v3.low && !gov.aoOff;
   if (v3.bloom) v3.bloom.enabled = !v3.low && renderer.getPixelRatio() >= 1;
+  if (v3.grass) v3.grass.group.visible = !v3.low;   // photo: blade grass and motion blur go with the shadows on Low
+  if (v3.mb) v3.mb.enabled = !v3.low;
 }
 on("quality", applyQuality);
 applyQuality();
@@ -1595,6 +1677,8 @@ function loop(now) {
   place(sel, dt);
   TIME.value = now / 1000;
   if (clouds) clouds.position.copy(camera.position);
+  if (v3.trees) v3.trees.update(camera.position);
+  if (v3.grass) v3.grass.update(camera);
   if (v3.grade) {
     const u = v3.grade.uniforms, shot = sel ? curShot() : "orbit";
     u.blur.value = !v3.low && ["chase", "cockpit", "tcam", "wheel"].includes(shot) && sel ? Math.max(0, Math.min(1, ((sel.v || 0) - 45) / 45)) * (shot === "chase" ? 0.006 : 0.01) : 0;
@@ -1604,6 +1688,7 @@ function loop(now) {
     u.aspect.value = camera.aspect;
   }
   updateGantry();
+  renderMotionBlur(sel, dt);
   composer.render();
 }
 requestAnimationFrame(loop);

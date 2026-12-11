@@ -141,10 +141,12 @@ function palette(hex) {
   else s.setHSL((hsl.h + 0.5) % 1, 0.95, hsl.s < 0.15 ? 0.55 : 0.5);    // dark: a vivid complement (navy -> orange)
   return { primary: p, secondary: s, tertiary: new THREE.Color(0.9, 0.9, 0.9) };
 }
+// body paint finish; view3d.js deepens the lacquer for ?photo=1 before the first car is built
+export const PAINT = { clearcoatRoughness: 0.05, envMapIntensity: 0.9 };
 // the body paint: the model's own livery shader (mask R = secondary, G = bare carbon, B = tertiary) + a player's
 // uploaded livery projected on top (js/three/livery.js), + an X-ray fade for the cutaway view
 function liveryMat(pal, liv) {
-  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0.35, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 0.9 });
+  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0.35, roughness: 0.3, clearcoat: 1, clearcoatRoughness: PAINT.clearcoatRoughness, envMapIntensity: PAINT.envMapIntensity });
   m.userData.xray = { value: 0 };
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, { livMask: { value: maskTex }, livMap: { value: liv }, cPri: { value: pal.primary }, cSec: { value: pal.secondary }, cTer: { value: pal.tertiary }, xray: m.userData.xray });
