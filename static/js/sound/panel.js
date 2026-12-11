@@ -30,7 +30,7 @@ export function toggleSoundPanel(anchor, host) {
   if (open) return closeSoundPanel();
   const el = document.createElement("div");
   el.className = "snd glass"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Sound");
-  el.innerHTML = `<div class="snd__h"><b>Sound</b><label class="snd__sw"><input type="checkbox" data-on aria-label="Sound on"${prefs.on ? " checked" : ""}><i></i></label></div>
+  el.innerHTML = `<div class="snd__h"><b>Sound</b><label class="sw"><input type="checkbox" data-on aria-label="Sound on"${prefs.on ? " checked" : ""}><i></i></label></div>
     <p class="snd__st muted" data-st></p>
     ${ROWS.map(([k, n]) => { const v = Math.round(prefs[k] * 100);
       return `<label class="slider snd__row"><span>${n}</span><input type="range" min="0" max="100" step="1" data-k="${k}" value="${v}" style="--fill:${v}%" aria-label="${n}"><b>${v}</b></label>`; }).join("")}

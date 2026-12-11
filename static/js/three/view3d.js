@@ -20,6 +20,7 @@ import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { S, interpCars, select, emit, on } from "../store.js";
 import { liveryTexture } from "./livery.js";
 import { loadNova, novaReady, novaLodArrived, buildNova, novaLod, poseNova, setXray, NOVA, PAINT } from "./nova.js";
+import { prefs as gfx, onGraphics } from "../graphics.js";
 
 const CAMS = [
   ["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["heli", "Heli"],
@@ -1638,25 +1639,30 @@ function govern(dt, now) {
   if (gov.ema > 21 && pr > gov.min) next = Math.max(gov.min, pr - 0.25);
   else if (gov.ema < 13 && pr < gov.max) next = Math.min(gov.max, pr + 0.25);
   if (gov.ema > 19 && v3.ao && v3.ao.enabled) { v3.ao.enabled = false; gov.aoOff = true; gov.at = now; return; }   // AO goes before resolution does
-  if (next !== pr) { gov.at = now; renderer.setPixelRatio(next); onResize(); v3.bloom && (v3.bloom.enabled = next >= 1 && !v3.low); }
+  if (next !== pr) { gov.at = now; renderer.setPixelRatio(next); onResize(); v3.bloom && (v3.bloom.enabled = next >= 1 && !v3.low && gfx.bloom); }
   else if (now - gov.at > 1500) gov.at = now - 1000;
 }
 v3.gov = gov;
 // Low quality (a bad connection, or the viewer's choice; js/quality.js): a lighter picture. Lower resolution, no
 // shadow map, ambient occlusion, bloom or speed blur, the low-poly car at every distance, one pit crew drawn.
+// The graphics settings panel (js/graphics.js) layers manual overrides on top: a resolution scale rescales the
+// governor's own min/max before the bases above are touched, so it still won't exceed what Low allows, and
+// shadows/AO/bloom can each be forced off regardless of tier.
 function applyQuality() {
   v3.low = S.quality === "low";
-  Object.assign(gov, v3.low ? gov.lo : gov.hi);
+  const base = v3.low ? gov.lo : gov.hi, scale = Math.max(0.5, Math.min(1.5, gfx.resolution));
+  gov.max = base.max * scale; gov.min = Math.min(gov.max, base.min * scale);
   if (!renderer) return;
   const pr = renderer.getPixelRatio(), next = Math.max(gov.min, Math.min(gov.max, v3.low ? pr : gov.max));
   if (next !== pr) { renderer.setPixelRatio(next); onResize(); }
-  if (sunLight) sunLight.castShadow = !v3.low;
-  if (v3.ao) v3.ao.enabled = !v3.low && !gov.aoOff;
-  if (v3.bloom) v3.bloom.enabled = !v3.low && renderer.getPixelRatio() >= 1;
+  if (sunLight) sunLight.castShadow = !v3.low && gfx.shadows;
+  if (v3.ao) v3.ao.enabled = !v3.low && !gov.aoOff && gfx.ao;
+  if (v3.bloom) v3.bloom.enabled = !v3.low && renderer.getPixelRatio() >= 1 && gfx.bloom;
   if (v3.grass) v3.grass.group.visible = !v3.low;   // photo: blade grass and motion blur go with the shadows on Low
   if (v3.mb) v3.mb.enabled = !v3.low;
 }
 on("quality", applyQuality);
+onGraphics(applyQuality);
 applyQuality();
 function loop(now) {
   requestAnimationFrame(loop);
