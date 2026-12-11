@@ -440,12 +440,12 @@ class Markets:
             self.save()
             return rec
 
-    def transfer(self, src, dst, coins, users=None, since=None):
+    def transfer(self, src, dst, coins, users=None, since=None, exempt=False):
         """Send coins from one player's wallet to another's (from PR #1). users: the accounts that exist (dst must
         be one); since: when src's account was made (None: one of the original accounts). Coins are conserved.
         Anti-farming guards (Dec 2026, an alt sent its START and 13 resets' worth to a main): new accounts can't send,
         an account that has reset this season can't send (reset coins are free money), and at most SEND_DAY_CAP
-        coins go out per 24 hours."""
+        coins go out per 24 hours. exempt: a player race control vouches for (server TRUSTED): none of those guards."""
         with self.lock:
             try:
                 coins = round(float(coins), 2)
@@ -459,16 +459,16 @@ class Markets:
             if dst == src:
                 raise TradeError("that's you")
             now = self.clock()
-            if since is not None and now - since < SEND_MIN_AGE:
+            if not exempt and since is not None and now - since < SEND_MIN_AGE:
                 raise TradeError("new accounts can send coins once they're %d days old" % (SEND_MIN_AGE // 86400), 403)
             w = self.wallet(src)
-            if w.get("resets", 0):
+            if not exempt and w.get("resets", 0):
                 raise TradeError("you've reset this season, so you can't send coins until the next one", 403)
             if coins > w["cash"] + 1e-9:
                 raise TradeError("you only have %d coins" % int(w["cash"]))
             sent = [s for s in w.get("sent", []) if now - s[0] < 86400]
             left = SEND_DAY_CAP - sum(s[1] for s in sent)
-            if coins > left + 1e-9:
+            if not exempt and coins > left + 1e-9:
                 raise TradeError("you can send %d more coins today (%d a day)" % (max(0, int(left)), SEND_DAY_CAP), 429)
             w["sent"] = sent + [[round(now, 2), coins]]
             w["cash"] = round(w["cash"] - coins, 6)

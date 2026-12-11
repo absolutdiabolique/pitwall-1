@@ -2,7 +2,8 @@
 import { S, on, phase, serverNow, myCars } from "./store.js";
 import { start, api } from "./net.js";
 import { route, startRouter, navigate } from "./router.js";
-import { refreshMe, openLogin, openScript, openSetup, openLivery, openPractice, logout } from "./ui/account.js";
+import { refreshMe, openLogin, openScript, openSetup, openLivery, openPractice, openVerify, logout } from "./ui/account.js";
+import { authConfig } from "./ui/google.js";
 import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
 import { icon, toastErr } from "./ui/components.js";
 import "./track.js";   // site analytics (what people click and watch), see analytics.py
@@ -88,6 +89,7 @@ setInterval(paintRaceBar, 1000);
 
 // account
 const acct = bar.querySelector("#acct");
+let googleOn = false;
 function paintAcct() {
   if (!S.auth.user) {
     acct.innerHTML = `<button class="btn btn--ghost btn--sm" data-a="signup">Sign up</button><button class="btn btn--primary btn--sm" data-a="login">Log in</button>`;
@@ -98,6 +100,7 @@ function paintAcct() {
     <div class="menu__list glass" hidden role="menu">
       <button role="menuitem" data-a="script">My script</button><button role="menuitem" data-a="practice">Practice</button><button role="menuitem" data-a="setup">Car setup</button><button role="menuitem" data-a="livery">Livery</button><a role="menuitem" href="/markets">Markets</a>
       <a role="menuitem" href="/team/${encodeURIComponent(S.auth.user)}">My team</a>
+      ${S.auth.verified ? `<span role="menuitem" class="muted" aria-disabled="true">Verified ✓</span>` : googleOn ? `<button role="menuitem" data-a="verify">Verify with Google</button>` : ""}
       ${S.auth.admin ? `<hr><button role="menuitem" data-a="pause">Pause / resume</button><button role="menuitem" data-a="speed">Sim speed…</button>` : ""}
       <hr><button role="menuitem" data-a="logout">Log out</button></div></div>`;
 }
@@ -113,6 +116,7 @@ acct.addEventListener("click", async (e) => {
     case "practice": close(); return openPractice();
     case "setup": close(); return openSetup();
     case "livery": close(); return openLivery();
+    case "verify": close(); return openVerify();
     case "logout": close(); return logout();
     case "pause": close(); return api("/api/control", { action: S.latest && S.latest.paused ? "resume" : "pause" }).catch(toastErr);
     case "speed": {
@@ -129,7 +133,7 @@ on("state", () => { if (S.auth.user && !acct._colored && myCars().length) { acct
 // ---------------------------------------------------------------- boot
 paintAcct();
 startRouter(document.getElementById("view"));
-start().then(refreshMe);
+start().then(refreshMe).then(() => authConfig()).then((c) => { googleOn = !!c.google_client_id; paintAcct(); });
 if (new URLSearchParams(location.search).has("signup")) { history.replaceState(null, "", location.pathname); openLogin(true); }
 if (location.pathname === "/rules/" ) navigate("/rules", { replace: true });
 if (location.pathname === "/bets") navigate("/markets", { replace: true });

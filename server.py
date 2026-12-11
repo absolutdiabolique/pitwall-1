@@ -57,6 +57,14 @@ RESERVED_NAMES = {"admin", "root", "pitwall", "system", "bot", "bots", "api", "n
 MIN_SPEED, MAX_SPEED = 0.1, 50.0   # admin sim-speed range
 SLOTS_FILE = os.path.join(DATA_DIR, "slots.json")   # each car's permanent (random) pit box
 BANNED_FILE = os.path.join(DATA_DIR, "banned.json")   # names removed by race control (alts): can't be signed up again
+TRUSTED_FILE = os.path.join(DATA_DIR, "trusted.json")  # names race control vouches for: verified for good, see trusted()
+ALWAYS_TRUSTED = {"drdre"}   # Siddhartha's call (Dec 11 2026): a real player, verified permanently whatever the checks say
+# Sign in with Google (Dec 2026): one Google account verifies one Pitwall account, which stops alts. The OAuth "Web
+# client" ID from Google Cloud Console; empty = Google sign-in off and everything works as before.
+GOOGLE_CLIENT_ID = os.environ.get("PITWALL_GOOGLE_CLIENT_ID", "").strip()
+# With Google on, new accounts must sign up with Google (no more free password-only alts). 0 keeps password sign-ups.
+GOOGLE_SIGNUP_ONLY = os.environ.get("PITWALL_GOOGLE_SIGNUP_ONLY", "1") != "0"
+GOOGLE_TOKENINFO = os.environ.get("PITWALL_GOOGLE_TOKENINFO", "https://oauth2.googleapis.com/tokeninfo")   # tests point it at a fake
 REPLAY_DIR = os.path.join(DATA_DIR, "replay")      # full race recording: telemetry frames, events, cars, track
 SCRIPT_ARCHIVE = os.path.join(DATA_DIR, "scripts")  # every version of every uploaded bot script
 LIVE_FILE = os.path.join(DATA_DIR, "live.json")   # car positions, so a restart resumes mid-race
@@ -2256,12 +2264,66 @@ FAILS = {}
 SIGNUPS = {}   # ip -> recent sign-up times
 
 
+def trusted(user):
+    """Players race control vouches for: always verified, never kicked or banned by name, and none of the anti-alt
+    guards (transfer limits, the copied-script check) apply to them. ALWAYS_TRUSTED plus DATA_DIR/trusted.json."""
+    return bool(user) and (user in ALWAYS_TRUSTED or user in set(load_json(TRUSTED_FILE, [])))
+
+
+def verified(user):
+    """A verified account: linked to a Google account (one per Pitwall account), trusted, or an admin."""
+    acc = ACCOUNTS.get(user) or {}
+    return bool(acc) and (bool(acc.get("google")) or bool(acc.get("admin")) or trusted(user))
+
+
+def google_gid(sub):
+    """What we keep of a Google account: a hash of its stable id (no email, no name)."""
+    return hashlib.sha256(("pitwall-google:" + sub).encode()).hexdigest()[:32]
+
+
+def google_identity(credential):
+    """A Google Identity Services ID token (the 'credential' the Sign in with Google button hands the page) -> its
+    gid. Google's tokeninfo endpoint checks the signature and expiry; we check it was made for our client ID, by
+    Google, for a verified email. Raises ValueError with a message for the player."""
+    if not GOOGLE_CLIENT_ID:
+        raise ValueError("Google sign-in isn't switched on yet")
+    cred = str(credential or "")
+    if not 20 < len(cred) < 4096 or not re.match(r"^[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+$", cred):
+        raise ValueError("bad Google credential")
+    from urllib.parse import urlencode
+    try:
+        with urllib.request.urlopen(GOOGLE_TOKENINFO + "?" + urlencode({"id_token": cred}), timeout=10) as r:
+            info = json.load(r)
+    except urllib.error.HTTPError:
+        raise ValueError("Google didn't accept that sign-in, try again")
+    except Exception:
+        raise ValueError("couldn't reach Google, try again in a minute")
+    if info.get("aud") != GOOGLE_CLIENT_ID or info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise ValueError("that Google sign-in wasn't for Pitwall")
+    if str(info.get("email_verified")).lower() != "true" or not info.get("sub"):
+        raise ValueError("that Google account has no verified email")
+    try:
+        if int(info.get("exp", 0)) < time.time():
+            raise ValueError("that Google sign-in expired, try again")
+    except (TypeError, ValueError) as e:
+        raise ValueError(str(e) if "expired" in str(e) else "bad Google credential")
+    return google_gid(str(info["sub"]))
+
+
+def google_owner(gid):
+    """The account a Google identity verifies, or None."""
+    for u, acc in ACCOUNTS.items():
+        if acc.get("google") == gid:
+            return u
+    return None
+
+
 def new_session(user):
     tok = secrets.token_urlsafe(32)
     with SESS_LOCK:
         SESSIONS[hashlib.sha256(tok.encode()).hexdigest()] = user
         save_json(SESSIONS_FILE, SESSIONS)
-    return {"token": tok, "user": user, "admin": bool(ACCOUNTS[user].get("admin"))}
+    return {"token": tok, "user": user, "admin": bool(ACCOUNTS[user].get("admin")), "verified": verified(user)}
 
 
 def session_user(handler):
@@ -3710,12 +3772,16 @@ class Handler(BaseHTTPRequestHandler):
             if prof:
                 return self._send(200, json.dumps(lean_state(snap, feed_plan(prof)["drop"]), separators=(",", ":")))
             return self._send(200, snap)
+        if path == "/api/auth/config":   # what the log-in box offers
+            return self._send(200, {"google_client_id": GOOGLE_CLIENT_ID or None,
+                                    "google_signup_only": bool(GOOGLE_CLIENT_ID and GOOGLE_SIGNUP_ONLY)})
         if path == "/api/template":
             with open(TEMPLATE_FILE) as f:
                 return self._send(200, {"code": f.read()})
         if path == "/api/me":
             user = session_user(self)
             return self._send(200, {"user": user, "admin": bool(user and ACCOUNTS.get(user, {}).get("admin")),
+                                    "verified": verified(user) if user else False,
                                     "has_bot": bool(user and os.path.exists(bot_path(user))),
                                     "livery": (ACCOUNTS.get(user) or {}).get("livery") if user else None})
         if path == "/api/markets":
@@ -3958,6 +4024,8 @@ class Handler(BaseHTTPRequestHandler):
             who = str(data.get("user", "")).strip().lower()
             if who not in ACCOUNTS or ACCOUNTS[who].get("admin"):
                 return self._send(404, {"error": "no such player"})
+            if trusted(who):
+                return self._send(403, {"error": "%s is a trusted player (trusted.json / ALWAYS_TRUSTED): take them off that first" % who})
             kick_player(who)
             return self._send(200, {"ok": True, "removed": who})
         if path == "/api/admin/quali":   # skip the rest of the break: the next race's qualifying starts in a minute
@@ -3983,19 +4051,41 @@ class Handler(BaseHTTPRequestHandler):
                 dd.flag_t = SIM.t - RACE_RUNOFF_S - 1   # past the run-off already: results on the next tick, in road order
             event("flag", "CHEQUERED FLAG: race control has ended the race")
             return self._send(200, {"ok": True, "race_id": (dd.slot or {}).get("race_id")})
-        if path == "/api/signup":
+        if path == "/api/login/google":   # {credential}: log in to the account this Google account verifies
+            try:
+                gid = google_identity(data.get("credential"))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
+            owner = google_owner(gid)
+            if not owner:
+                return self._send(404, {"error": "no Pitwall account uses that Google account yet", "need_signup": True})
+            return self._send(200, new_session(owner))
+        if path in ("/api/signup", "/api/signup/google"):   # google: {user, credential}, the account is verified from the start
             user = str(data.get("user", "")).strip().lower()
             pw = str(data.get("password", ""))
+            with_google = path == "/api/signup/google"
             ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
             now = time.time()
-            if user in set(load_json(BANNED_FILE, [])):
+            gid = None
+            if with_google:
+                try:
+                    gid = google_identity(data.get("credential"))
+                except ValueError as e:
+                    return self._send(400, {"error": str(e)})
+                if google_owner(gid):
+                    return self._send(409, {"error": "that Google account already has a Pitwall account: log in with Google instead"})
+            elif GOOGLE_CLIENT_ID and GOOGLE_SIGNUP_ONLY:
+                return self._send(403, {"error": "new accounts sign up with Google (one account per person)"})
+            if user in set(load_json(BANNED_FILE, [])) and not trusted(user):
                 return self._send(403, {"error": "that username isn't available"})
             recent = [t for t in SIGNUPS.get(ip, []) if now - t < 3600]
             if len(recent) >= 5:
                 return self._send(429, {"error": "too many sign-ups from here, try again later"})
             if not NAME_RE.match(user) or user in RESERVED_NAMES:
                 return self._send(400, {"error": "username: 3-16 characters, letters/numbers/_, starting with a letter"})
-            if not 8 <= len(pw) <= 128:
+            if with_google:
+                pw = secrets.token_urlsafe(32)   # nobody knows it: this account logs in with Google
+            elif not 8 <= len(pw) <= 128:
                 return self._send(400, {"error": "password must be at least 8 characters"})
             salt = secrets.token_hex(16)
             h = hash_pw(pw, salt)
@@ -4005,11 +4095,15 @@ class Handler(BaseHTTPRequestHandler):
                 cap = track.max_boxes   # one pit box per team (qualifying decides who races)
                 if len(ACCOUNTS) >= cap:
                     return self._send(403, {"error": "the grid is full (%d players), ask sid" % cap})
+                if gid and google_owner(gid):
+                    return self._send(409, {"error": "that Google account already has a Pitwall account: log in with Google instead"})
                 ACCOUNTS[user] = {"admin": False, "color": None, "salt": salt, "hash": h, "created": round(now),
                                  "ip": ANALYTICS.ip_hash(ip)}   # salted, like the analytics: for spotting alts
+                if gid:
+                    ACCOUNTS[user].update(google=gid, verified_at=round(now))
                 save_json(ACCOUNTS_FILE, ACCOUNTS)
             SIGNUPS[ip] = recent + [now]
-            event("info", "%s signed up" % user)
+            event("info", "%s signed up%s" % (user, " (verified with Google)" if gid else ""))
             return self._send(200, new_session(user))
         if path == "/api/logout":
             auth = self.headers.get("Authorization", "")
@@ -4071,7 +4165,7 @@ class Handler(BaseHTTPRequestHandler):
                 compile(code, user + ".py", "exec")
             except SyntaxError as e:
                 return self._send(400, {"error": "SyntaxError line %s: %s" % (e.lineno, e.msg)})
-            twin = copied_from(user, code)
+            twin = None if trusted(user) else copied_from(user, code)
             if twin:
                 event("info", "%s tried to deploy a copy of %s's script (blocked)" % (user, twin))
                 return self._send(403, {"error": "that script is a copy of another player's. Write your own: one account per person."})
@@ -4100,11 +4194,28 @@ class Handler(BaseHTTPRequestHandler):
             except MKE.TradeError as e:
                 return self._send(e.status, {"error": str(e)})
             return self._send(200, {"ok": True, "trade": rec, "wallet": MARKETS.portfolio(user)})
+        if path == "/api/my/verify/google":   # {credential}: link a Google account, which verifies this account
+            try:
+                gid = google_identity(data.get("credential"))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
+            with ACC_LOCK:
+                owner = google_owner(gid)
+                if owner and owner != user:
+                    return self._send(409, {"error": "that Google account already verifies another Pitwall account (one account per person)"})
+                if (ACCOUNTS.get(user) or {}).get("google") not in (None, gid):
+                    return self._send(409, {"error": "this account is already verified with a different Google account"})
+                ACCOUNTS[user].update(google=gid, verified_at=ACCOUNTS[user].get("verified_at") or round(time.time()))
+                save_json(ACCOUNTS_FILE, ACCOUNTS)
+            event("info", "%s verified their account" % user)
+            return self._send(200, {"ok": True, "verified": True})
         if path == "/api/wallet/transfer":   # {to, coins}: send market coins to another player
+            if GOOGLE_CLIENT_ID and not verified(user):
+                return self._send(403, {"error": "verify your account with Google (menu, top right) to send coins"})
             try:
                 with MARKETS.lock:
                     rec = MARKETS.transfer(user, data.get("to"), data.get("coins"), users=set(ACCOUNTS),
-                                          since=(ACCOUNTS.get(user) or {}).get("created"))
+                                          since=(ACCOUNTS.get(user) or {}).get("created"), exempt=trusted(user))
             except MKE.TradeError as e:
                 return self._send(e.status, {"error": str(e)})
             return self._send(200, {"ok": True, "transfer": rec, "wallet": MARKETS.portfolio(user)})
